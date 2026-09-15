@@ -248,6 +248,12 @@ export function BalanceSheet() {
     paymentRequestInFlight.current = true
     const paymentSession = balanceSessionRef.current
 
+    if (isLavaProvider(provider) && !customerEmailValid) {
+      toast.error('Укажите действующую почту для оплаты через Lava')
+      focusCustomerEmail()
+      return
+    }
+
     const loadingKey = `${packageId}:${provider}`
     setReadyPayment(null)
     setManualPaymentUrl(null)
