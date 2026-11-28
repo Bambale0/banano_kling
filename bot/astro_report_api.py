@@ -1,4 +1,4 @@
-"""Owner-scoped admin Astro report queue API (no credits or user billing).
+"""Owner-scoped authenticated Astro report queue API (no credits or user billing).
 
 Requests contain only birth facts to *calculate* on the server, not LLM
 instructions or self-reported celestial positions. Every call requires
@@ -17,7 +17,8 @@ from aiohttp import web
 from bot.config import config
 from bot.services.astro_encrypted_checkpoint import EncryptedCheckpointStore
 from bot.services.astro_kie_gpt6 import KieSectionProvider
-from bot.services.astro_report_jobs import AstroReportJobs
+from bot.services.astro_access import astro_actor_allowed
+from bot.services.astro_report_jobs import AstroPublicCapacityError, AstroReportJobs
 from bot.services.astro_report_pipeline import AstroReportError, load_report_plan
 from bot.services.astro_report_store import AstroReportSqlStore
 
@@ -117,7 +118,7 @@ async def calculate_verified_facts(service: str, values: dict) -> dict:
     return build_solar_report_periods(facts)
 
 
-async def _admin_actor(request: web.Request, body: dict) -> int:
+async def _astro_actor(request: web.Request, body: dict) -> int:
     from bot.astro_api import assert_admin_astro_access
     from bot.miniapp import _get_user_context
 
@@ -154,7 +155,7 @@ async def astro_report_prices(request: web.Request) -> web.Response:
     from bot.services.preset_manager import preset_manager
 
     body = await _body(request)
-    await _admin_actor(request, body)
+    await _astro_actor(request, body)
     try:
         catalog = preset_manager.get_price_config()
         prices = {
@@ -170,7 +171,7 @@ async def astro_report_prices(request: web.Request) -> web.Response:
 async def astro_report_start(request: web.Request) -> web.Response:
     request_id = uuid4().hex
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _astro_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -185,11 +186,12 @@ async def astro_report_start(request: web.Request) -> web.Response:
     try:
         plan = load_report_plan(kind)
         facts = await asyncio.wait_for(calculate_verified_facts(kind, inputs), timeout=90)
-        if not config.is_admin(owner_id):
+        if not astro_actor_allowed(owner_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         job_id = await jobs.enqueue(
             owner_id=owner_id, plan=plan, facts=facts, consent=True,
             request_id=body.get("request_id"),
+            public_admission=not config.is_admin(owner_id),
         )
         current = await jobs.status(owner_id=owner_id, job_id=job_id)
         if current is None:
@@ -203,6 +205,9 @@ async def astro_report_start(request: web.Request) -> web.Response:
                          202 if status in ("queued", "running") else 200)
     except web.HTTPException:
         raise
+    except AstroPublicCapacityError:
+        logger.info("astro_public_capacity_rejected request_id=%s owner_id=%s", request_id, owner_id)
+        return _response({"ok": False, "error": "public_capacity_reached"}, 429)
     except (ValueError, TypeError, AstroReportError):
         logger.info("astro_report_invalid request_id=%s kind=%s", request_id, kind)
         return _response({"ok": False, "error": "invalid_input"}, 400)
@@ -215,7 +220,7 @@ async def astro_report_start(request: web.Request) -> web.Response:
 
 async def astro_report_status(request: web.Request) -> web.Response:
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _astro_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -225,7 +230,7 @@ async def astro_report_status(request: web.Request) -> web.Response:
     status = await jobs.status(owner_id=owner_id, job_id=job_id)
     if status is None:
         return _response({"ok": False, "error": "job_not_found"}, 404)
-    if not config.is_admin(owner_id):
+    if not astro_actor_allowed(owner_id, is_admin=config.is_admin):
         raise web.HTTPForbidden()
     return _response({"ok": True, **status})
 
@@ -233,7 +238,7 @@ async def astro_report_status(request: web.Request) -> web.Response:
 async def astro_report_retry(request: web.Request) -> web.Response:
     """Explicit owner-authorized retry; never re-run permanently rejected jobs."""
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _astro_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -242,9 +247,13 @@ async def astro_report_retry(request: web.Request) -> web.Response:
         return _response({"ok": False, "error": "invalid_job_id"}, 400)
     if body.get("consent") is not True:
         return _response({"ok": False, "error": "storage_consent_required"}, 400)
-    if not config.is_admin(owner_id):
+    if not astro_actor_allowed(owner_id, is_admin=config.is_admin):
         raise web.HTTPForbidden()
-    accepted = await jobs.retry_failed(owner_id=owner_id, job_id=job_id, consent=True)
+    try:
+        accepted = await jobs.retry_failed(owner_id=owner_id, job_id=job_id, consent=True,
+                                           public_admission=not config.is_admin(owner_id))
+    except AstroPublicCapacityError:
+        return _response({"ok": False, "error": "public_capacity_reached"}, 429)
     if not accepted:
         return _response({"ok": False, "error": "retry_unavailable"}, 409)
     logger.info("astro_report_manual_retry job_id=%s owner_id=%s", job_id, owner_id)
@@ -252,9 +261,9 @@ async def astro_report_retry(request: web.Request) -> web.Response:
 
 
 async def astro_report_history(request: web.Request) -> web.Response:
-    """Admin-only job metadata; never list decrypted birth facts or report text."""
+    """Owner-scoped job metadata; never list decrypted birth facts or report text."""
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _astro_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -268,7 +277,7 @@ async def astro_report_history(request: web.Request) -> web.Response:
         )
     except (TypeError, ValueError):
         return _response({"ok": False, "error": "invalid_history_config"}, 503)
-    if not config.is_admin(owner_id):
+    if not astro_actor_allowed(owner_id, is_admin=config.is_admin):
         raise web.HTTPForbidden()
     return _response({"ok": True, "jobs": history})
 
@@ -313,7 +322,7 @@ async def _astro_report_runtime(app: web.Application):
     app[ASTRO_REPORT_JOBS] = jobs
     tasks = [asyncio.create_task(AstroReportWorker(
         jobs=jobs, provider=provider, checkpoints=checkpoints,
-        is_admin=config.is_admin,
+        is_admin=astro_actor_allowed,
     ).run_forever(stop), name=f"astro-report-worker-{index}")
         for index in range(count)]
     tasks.append(asyncio.create_task(
@@ -322,7 +331,7 @@ async def _astro_report_runtime(app: web.Application):
     ))
     if app.get("bot") is not None:
         delivery = AstroTelegramDelivery(jobs=jobs, telegram_bot=app["bot"],
-                                         is_admin=config.is_admin)
+                                         is_admin=astro_actor_allowed)
         tasks.append(asyncio.create_task(delivery.run_forever(stop),
                                          name="astro-telegram-delivery"))
     logger.info("astro_report_queue_started workers=%s", count)
