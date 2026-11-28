@@ -3687,10 +3687,13 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             kling4_public=kling4_public_enabled,
             kling4_entry=kling4_catalog_entry,
         )
+        from bot.services.astro_access import astro_actor_allowed
+
         data = {
             "ok": True,
             "telegram_id": telegram_id,
             "credits": user.credits,
+            "astro_enabled": (ctx.get("platform") == "telegram" and astro_actor_allowed(telegram_id)),
             "first_name": telegram_user.get("first_name", ""),
             "last_name": telegram_user.get("last_name", ""),
             "telegram_username": telegram_user.get("username", ""),
