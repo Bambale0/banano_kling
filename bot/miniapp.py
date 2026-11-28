@@ -3693,7 +3693,8 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             "ok": True,
             "telegram_id": telegram_id,
             "credits": user.credits,
-            "astro_enabled": (ctx.get("platform") == "telegram" and astro_actor_allowed(telegram_id)),
+            "astro_enabled": (str(ctx.get("platform") or "telegram") == "telegram"
+                              and astro_actor_allowed(telegram_id)),
             "first_name": telegram_user.get("first_name", ""),
             "last_name": telegram_user.get("last_name", ""),
             "telegram_username": telegram_user.get("username", ""),
