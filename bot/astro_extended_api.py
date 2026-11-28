@@ -16,6 +16,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from bot.config import config
+from bot.services.astro_access import astro_actor_allowed
 from bot.services.astro_chart_core import (
     AstroChartInputError,
     AstroChartUnavailable,
@@ -146,7 +147,7 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
             )
 
         # Revocation during a long calculation must never expose results.
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
 
         response = web.json_response(
