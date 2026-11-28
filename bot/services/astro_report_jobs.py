@@ -230,13 +230,15 @@ class AstroReportJobs:
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN owner_id=? THEN 1 ELSE 0 END), 0) "
             "FROM astro_public_admissions WHERE admitted_at >= ?", (owner_id, now - 86400),
         )
-        total, own = await cursor.fetchone()
+        row = await cursor.fetchone()
+        total, own = int(row[0]), int(row[1])
         cursor = await conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN owner_id=? THEN 1 ELSE 0 END), 0) "
             "FROM astro_report_jobs WHERE status IN ('queued', 'running') AND expires_at > ?",
             (owner_id, now),
         )
-        active, own_active = await cursor.fetchone()
+        row = await cursor.fetchone()
+        active, own_active = int(row[0]), int(row[1])
         if total >= global_daily or own >= per_owner or active >= global_active or own_active >= 1:
             raise AstroPublicCapacityError("Astro free-report capacity reached")
         await conn.execute(
