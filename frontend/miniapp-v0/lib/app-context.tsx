@@ -226,7 +226,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const applyBootstrap = useCallback((data: BootstrapResponse, accessRevision: number) => {
-    if (data.is_admin !== true) {
+    if ((data.astro_enabled ?? data.is_admin) !== true) {
       setActiveTabState(current => current === ASTRO_TAB_ID ? 0 : current)
     }
     setSelectedTask((current) => {
@@ -265,6 +265,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : prev.user.telegramBotStartRequired,
         credits: data.credits,
         isAdmin: data.is_admin,
+        astroEnabled: data.astro_enabled,
       },
       imageModels: normalizeImageModels(data.image_models),
       videoModels: normalizeVideoModels(data.video_models),
@@ -389,7 +390,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setViewedProfileCode(null)
     }
     setActiveTabState(tab)
-  }, [cancelStartNavigation, state.mode, state.user.isAdmin])
+  }, [cancelStartNavigation, state.mode, state.user.isAdmin, state.user.astroEnabled])
 
   const openProfile = useCallback((referralCode?: string | null) => {
     cancelStartNavigation()
