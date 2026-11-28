@@ -161,7 +161,7 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0, p
         setAvailability(response.status === 503 ? 'ready' : 'disabled')
         setMessage(response.status === 503
           ? 'Отчёты временно недоступны. Попробуйте ещё раз чуть позже.'
-          : 'Откройте раздел в Telegram с правами администратора.')
+          : 'Откройте раздел в Telegram с доступом к Astro.')
         return
       }
       const data = await response.json()
@@ -284,7 +284,11 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0, p
       })
       if (epoch !== requestEpoch.current) return
       if (response.status === 401 || response.status === 403) {
-        setMessage('Для создания отчёта откройте приложение Telegram с правами администратора.')
+        setMessage('Для создания отчёта откройте приложение Telegram с доступом к Astro.')
+        return
+      }
+      if (response.status === 429) {
+        setMessage('Сейчас достигнут лимит бесплатных отчётов. Попробуйте позже. Баланс не списан.')
         return
       }
       if (response.status === 503) {
@@ -343,7 +347,11 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0, p
       })
       if (epoch !== requestEpoch.current) return
       if (response.status === 401 || response.status === 403) {
-        setMessage('Повторить отчёт можно только из Telegram с правами администратора.')
+        setMessage('Повторить отчёт можно только из Telegram с доступом к Astro.')
+        return
+      }
+      if (response.status === 429) {
+        setMessage('Сейчас достигнут лимит бесплатных отчётов. Попробуйте позже. Баланс не списан.')
         return
       }
       if (response.status === 503) {
