@@ -163,3 +163,56 @@ def test_astro_prices_read_current_catalog_without_billing_or_public_access():
                 assert invalid.status == 503
 
     asyncio.run(run())
+
+
+
+def test_public_report_lifecycle_is_owner_scoped_and_capacity_bounded(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASTRO_PUBLIC_ENABLED", "1")
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_PER_USER_24H", "2")
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_GLOBAL_24H", "3")
+    monkeypatch.setenv("ASTRO_PUBLIC_MAX_ACTIVE_REPORTS", "2")
+
+    async def run():
+        async def actor(_app, token):
+            if token in ("one", "two", "three"):
+                return {"one": 101, "two": 202, "three": 303}[token], {"platform": "telegram"}
+            raise ValueError("bad signature")
+
+        async def verified(_service, _input):
+            return {"schema_version": "astro.natal-facts.v1", "chart": {"bodies": {"Sun": {"lon": 3}}}}
+
+        app = web.Application()
+        astro_report_api.setup_astro_report_routes(app, "/mini-app", initialize_worker=False)
+        app[astro_report_api.ASTRO_REPORT_JOBS] = AstroReportJobs(
+            db_path=str(tmp_path / "public.db"), data_key=Fernet.generate_key(),
+            fingerprint_secret="synthetic-public-secret",
+        )
+        with (patch.object(miniapp, "_get_user_context", actor),
+              patch.object(config, "is_admin", lambda _: False),
+              patch.object(astro_report_api, "calculate_verified_facts", verified)):
+            async with TestClient(TestServer(app)) as client:
+                root = "/mini-app/api/astro/reports/"
+                data = {"init_data": "one", "service_id": "natal", "input": {},
+                        "consent": True, "request_id": "a" * 32}
+                prices = await client.post(root + "prices", json={"init_data": "one"})
+                assert prices.status == 200
+                assert (await prices.json())["billing_enabled"] is False
+                first = await client.post(root + "start", json=data)
+                assert first.status == 202, await first.text()
+                job_id = (await first.json())["job_id"]
+                replay = await client.post(root + "start", json=data)
+                assert replay.status == 202 and (await replay.json())["job_id"] == job_id
+                limited = await client.post(root + "start", json={**data, "request_id": "b" * 32})
+                assert limited.status == 429
+                second = await client.post(root + "start", json={**data, "init_data": "two"})
+                assert second.status == 202
+                full = await client.post(root + "start", json={**data, "init_data": "three"})
+                assert full.status == 429
+                for token, status in (("one", 200), ("two", 404), ("bad", 401)):
+                    result = await client.post(root + "status", json={"init_data": token, "job_id": job_id})
+                    assert result.status == status
+                other = await client.post(root + "history", json={"init_data": "three"})
+                assert other.status == 200 and (await other.json())["jobs"] == []
+                retry = await client.post(root + "retry", json={"init_data": "two", "job_id": job_id, "consent": True})
+                assert retry.status == 409
+    asyncio.run(run())
