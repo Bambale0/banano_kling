@@ -232,6 +232,7 @@ export interface BootstrapResponse {
   telegram_bot_start_required?: boolean
   credits: number
   is_admin: boolean
+  astro_enabled?: boolean
   mini_app_url: string
   actions?: string[]
   payment_packages?: PaymentPackage[]
@@ -423,6 +424,7 @@ export interface AppState {
     telegramBotStartRequired: boolean
     credits: number
     isAdmin: boolean
+    astroEnabled?: boolean
   }
   imageModels: ImageModel[]
   videoModels: VideoModel[]
