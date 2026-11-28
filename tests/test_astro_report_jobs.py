@@ -289,3 +289,46 @@ def test_repeated_fresh_generations_use_distinct_checkpoint_namespaces(tmp_path)
             owner_id=1, plan=plan, facts=facts(), secret=jobs.fingerprint_secret,
         )
     asyncio.run(check())
+
+
+
+def test_public_admission_serializes_concurrent_clicks_and_replays(tmp_path, monkeypatch):
+    from bot.services.astro_report_jobs import AstroPublicCapacityError
+
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_PER_USER_24H", "2")
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_GLOBAL_24H", "2")
+    monkeypatch.setenv("ASTRO_PUBLIC_MAX_ACTIVE_REPORTS", "2")
+
+    async def check():
+        jobs = store(tmp_path)
+        await jobs.initialize()
+        other = AstroReportJobs(db_path=jobs.db_path, data_key=jobs.data_key,
+                                fingerprint_secret=jobs.fingerprint_secret, policy=jobs.policy)
+        await other.initialize()
+        plan = load_report_plan("natal")
+
+        async def submit(queue, request_id):
+            return await queue.enqueue(owner_id=11, plan=plan, facts=facts(),
+                                       consent=True, request_id=request_id, now=100,
+                                       public_admission=True)
+
+        first = await submit(jobs, "a" * 32)
+        assert await submit(other, "a" * 32) == first
+        with pytest.raises(AstroPublicCapacityError):
+            await submit(other, "b" * 32)
+        claim = await jobs.claim(worker_id="w", now=101)
+        assert claim.job_id == first
+        assert await jobs.reschedule(job_id=first, worker_id="w", retry=False,
+                                     error_code="temporary_provider_failure", now=102)
+        results = await asyncio.gather(submit(jobs, "b" * 32), submit(other, "c" * 32),
+                                       return_exceptions=True)
+        assert sum(isinstance(x, str) for x in results) == 1
+        assert sum(isinstance(x, AstroPublicCapacityError) for x in results) == 1
+        assert await submit(other, "a" * 32) == first
+        with pytest.raises(AstroPublicCapacityError):
+            await jobs.retry_failed(owner_id=11, job_id=first, consent=True, now=103,
+                                    public_admission=True)
+        with pytest.raises(AstroPublicCapacityError):
+            await jobs.enqueue(owner_id=22, plan=plan, facts=facts(), consent=True,
+                               now=103, public_admission=True)
+    asyncio.run(check())
