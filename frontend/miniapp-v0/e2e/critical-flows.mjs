@@ -284,7 +284,7 @@ try {
       assert.equal(request.method(), 'POST')
       assert.equal(typeof request.postDataJSON().init_data, 'string')
       astroPriceRequests++
-      const allowed = bootstrapPayload.is_admin
+      const allowed = bootstrapPayload.astro_enabled ?? bootstrapPayload.is_admin
       await route.fulfill({ status: allowed ? 200 : 403, contentType: 'application/json',
         body: JSON.stringify(allowed ? { ok: true, prices: astroPrices, billing_enabled: false }
           : { ok: false, error: 'forbidden' }) })
@@ -293,7 +293,7 @@ try {
     if (path.endsWith('/astro/places')) {
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(typeof body.init_data, 'string')
-      if (!bootstrapPayload.is_admin) {
+      if (!(bootstrapPayload.astro_enabled ?? bootstrapPayload.is_admin)) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -325,7 +325,7 @@ try {
       assert.equal(body.timezone, undefined, 'authoritative timezone must come from server-side GeoNames')
       assert.equal(body.latitude, undefined, 'client-supplied coordinates must not be trusted')
       assert.equal(body.longitude, undefined, 'client-supplied coordinates must not be trusted')
-      if (!bootstrapPayload.is_admin) {
+      if (!(bootstrapPayload.astro_enabled ?? bootstrapPayload.is_admin)) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -394,7 +394,7 @@ try {
       assert.equal(body.person_b.timezone, undefined)
       assert.equal(body.person_a.place, undefined)
       assert.equal(body.person_b.place, undefined)
-      if (!bootstrapPayload.is_admin) {
+      if (!(bootstrapPayload.astro_enabled ?? bootstrapPayload.is_admin)) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -1304,14 +1304,15 @@ try {
   await page.getByRole('button', { name: 'Закрыть студию' }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
 
-  // Astro: authenticated admin-only catalog, no wallet debits or real provider calls.
+  // Astro: server-owned rollout flag, then real non-admin browser flow.
   bootstrapPayload.is_admin = false
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
   assert.equal(await page.locator('.astro-shell').count(), 0)
   assert.equal(astroPriceRequests, 0)
-  bootstrapPayload.is_admin = true
+  bootstrapPayload.astro_enabled = true
+  // Deliberately keep is_admin=false during the entire public Astro flow.
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Астро', exact: true }).waitFor()
   await page.setViewportSize({ width: 414, height: 896 })
@@ -1393,6 +1394,7 @@ try {
   await page.getByRole('button', { name: 'Получить разбор' }).click()
   await page.getByRole('heading', { name: 'Межкартные аспекты' }).waitFor()
   await page.locator('[aria-label="Рассчитанные межкартные аспекты"]').getByText('Солнце — дом 3').waitFor()
+  bootstrapPayload.astro_enabled = false
   bootstrapPayload.is_admin = false
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
