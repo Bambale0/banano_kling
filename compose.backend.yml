@@ -15,6 +15,8 @@ services:
     stop_grace_period: 30s
 
     env_file:
+      - path: config/astro-public.defaults.env
+        required: true
       - path: .env
         required: true
       - path: .env.postgres
