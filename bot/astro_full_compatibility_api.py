@@ -14,6 +14,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from bot.config import config
+from bot.services.astro_access import astro_actor_allowed
 from bot.services.astro_chart_core import (
     AstroChartInputError,
     AstroChartUnavailable,
@@ -80,7 +81,7 @@ async def astro_full_compatibility_facts(request: web.Request) -> web.Response:
             asyncio.to_thread(build_full_synastry_facts, first, second),
             timeout=55.0,
         )
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         response = web.json_response(
             {"ok": True, "result": result, "request_id": request_id},
