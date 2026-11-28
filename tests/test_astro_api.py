@@ -93,3 +93,29 @@ def test_unsupported_ephemeris_returns_503_not_fake_calendar(monkeypatch):
     response = invoke({"init_data": "valid", "period": "2024-03", "timezone": "UTC"})
     assert response.status == 503
     assert json.loads(response.text)["error"] == "engine_unavailable"
+
+
+
+def test_public_rollout_uses_authenticated_actor_not_client_role(monkeypatch):
+    async def actor(_app, token):
+        if token == "valid":
+            return 321, {"platform": "telegram"}
+        if token == "foreign":
+            return 321, {"platform": "web"}
+        raise ValueError("invalid signature")
+
+    monkeypatch.setattr(miniapp, "_get_user_context", actor)
+    monkeypatch.setattr(astro_api.config, "is_admin", lambda _: False)
+    monkeypatch.setattr(astro_api, "build_lunar_calendar",
+                        lambda period, zone: {"period": period, "days": []})
+    body = {"init_data": "valid", "period": "2024-03", "timezone": "UTC", "is_admin": True}
+    monkeypatch.setenv("ASTRO_PUBLIC_ENABLED", "0")
+    with pytest.raises(web.HTTPForbidden):
+        invoke(body)
+    monkeypatch.setenv("ASTRO_PUBLIC_ENABLED", "1")
+    assert invoke(body).status == 200
+    with pytest.raises(web.HTTPForbidden):
+        invoke({**body, "init_data": "foreign"})
+    for token in ("bad", "", "vk_session:fake"):
+        with pytest.raises(web.HTTPUnauthorized):
+            invoke({**body, "init_data": token})
