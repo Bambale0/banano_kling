@@ -36,7 +36,7 @@ try {
     if (url.pathname.includes('/mini-app/api/')) {
       let body = { ok: true }
       if (url.pathname.endsWith('/bootstrap')) body = { ok: true, telegram_id: 424242,
-        first_name: 'QA', credits: 220, is_admin: true, telegram_chat_available: true,
+        first_name: 'QA', credits: 220, is_admin: false, astro_enabled: true, telegram_chat_available: true,
         telegram_bot_start_required: false, bot_username: 'qa_bot', mini_app_url: base + '/mini-app/',
         image_models: [], video_models: [], recent_tasks: [], saved_references: [], actions: [],
         payment_packages: [] }
