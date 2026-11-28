@@ -10,6 +10,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from bot.config import config
+from bot.services.astro_access import astro_actor_allowed
 from bot.services.astro_chart_core import (
     AstroChartInputError,
     AstroChartUnavailable,
@@ -35,7 +36,7 @@ def assert_admin_astro_access(init_data: object, telegram_id: int, platform: str
     """Backend authorization, independent of client-side isAdmin and tab state."""
     if not isinstance(init_data, str) or not init_data or init_data.startswith("vk_session:"):
         raise web.HTTPUnauthorized()
-    if platform != "telegram" or not config.is_admin(telegram_id):
+    if platform != "telegram" or not astro_actor_allowed(telegram_id, is_admin=config.is_admin):
         raise web.HTTPForbidden()
 
 
@@ -73,9 +74,9 @@ async def astro_lunar_calendar(request: web.Request) -> web.Response:
             asyncio.to_thread(build_lunar_calendar, period, zone),
             timeout=20.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         logger.info(
             "astro_lunar_complete request_id=%s actor_id=%s period=%s latency_ms=%.1f",
@@ -147,9 +148,9 @@ async def astro_natal_facts(request: web.Request) -> web.Response:
             ),
             timeout=20.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         logger.info(
             "astro_natal_complete request_id=%s actor_id=%s time_known=%s latency_ms=%.1f",
@@ -219,9 +220,9 @@ async def astro_compatibility_facts(request: web.Request) -> web.Response:
             ),
             timeout=25.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         logger.info(
             "astro_compatibility_complete request_id=%s actor_id=%s latency_ms=%.1f",
@@ -260,7 +261,7 @@ async def astro_compatibility_facts(request: web.Request) -> web.Response:
 
 
 async def astro_search_places(request: web.Request) -> web.Response:
-    """Bounded offline city lookup, Telegram-admin only, no birth data or billing."""
+    """Bounded offline city lookup, authenticated Astro access, no birth data or billing."""
     request_id = uuid4().hex
     started = time.monotonic()
     try:
@@ -292,7 +293,7 @@ async def astro_search_places(request: web.Request) -> web.Response:
             asyncio.to_thread(search_places, body.get("query"), limit=10),
             timeout=4.0,
         )
-        if not config.is_admin(actor_id):
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
         logger.info(
             "astro_places_complete request_id=%s actor_id=%s results=%s latency_ms=%.1f",
@@ -334,7 +335,7 @@ async def astro_full_natal_facts(request: web.Request) -> web.Response:
     """Precise Placidus natal from a SERVER-RESOLVED GeoNames place ID.
 
     No client coordinates/timezone accepted, no birth data stored, Telegram
-    admin authorization checked before and after the CPU-bound calculation.
+    actor authorization checked before and after the CPU-bound calculation.
     """
     request_id = uuid4().hex
     started = time.monotonic()
@@ -380,8 +381,8 @@ async def astro_full_natal_facts(request: web.Request) -> web.Response:
             asyncio.to_thread(build_full_natal_facts, profile),
             timeout=25.0,
         )
-        # An administrator can lose access while a report is processing.
-        if not config.is_admin(actor_id):
+        # An actor can lose access while a report is processing.
+        if not astro_actor_allowed(actor_id, is_admin=config.is_admin):
             raise web.HTTPForbidden()
 
         response = web.json_response(
