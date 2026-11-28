@@ -32,6 +32,10 @@ _RECOVERABLE_ERRORS = frozenset({
 })
 
 
+class AstroPublicCapacityError(RuntimeError):
+    """The configurable free-report admission budget has been exhausted."""
+
+
 @dataclass(frozen=True)
 class AstroJobPolicy:
     max_attempts: int = 4
@@ -195,13 +199,56 @@ class AstroReportJobs:
                 """)
                 await _create_astro_table(conn, "CREATE INDEX IF NOT EXISTS idx_astro_deliveries_due "
                                    "ON astro_report_deliveries (status, next_run_at, lease_until)")
+                await _create_astro_table(conn, """
+                    CREATE TABLE IF NOT EXISTS astro_public_admission_lock (
+                        id INTEGER PRIMARY KEY
+                    )
+                """)
+                await conn.execute("INSERT INTO astro_public_admission_lock (id) VALUES (1) "
+                                   "ON CONFLICT (id) DO NOTHING")
+                await _create_astro_table(conn, """
+                    CREATE TABLE IF NOT EXISTS astro_public_admissions (
+                        admission_id TEXT PRIMARY KEY, owner_id BIGINT NOT NULL,
+                        admitted_at BIGINT NOT NULL
+                    )
+                """)
+                await _create_astro_table(conn, "CREATE INDEX IF NOT EXISTS idx_astro_public_admissions "
+                                          "ON astro_public_admissions (admitted_at, owner_id)")
                 await conn.commit()
             self._initialized = True
+
+    async def _public_admission_lock(self, conn):
+        # Serialize admission across processes in the same DB transaction.
+        await conn.execute("UPDATE astro_public_admission_lock SET id=id WHERE id=1")
+
+    async def _admit_public(self, conn, owner_id: int, now: int):
+        from bot.services.astro_access import astro_public_limits
+
+        per_owner, global_daily, global_active = astro_public_limits()
+        await conn.execute("DELETE FROM astro_public_admissions WHERE admitted_at < ?", (now - 86400,))
+        cursor = await conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN owner_id=? THEN 1 ELSE 0 END), 0) "
+            "FROM astro_public_admissions WHERE admitted_at >= ?", (owner_id, now - 86400),
+        )
+        total, own = await cursor.fetchone()
+        cursor = await conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN owner_id=? THEN 1 ELSE 0 END), 0) "
+            "FROM astro_report_jobs WHERE status IN ('queued', 'running') AND expires_at > ?",
+            (owner_id, now),
+        )
+        active, own_active = await cursor.fetchone()
+        if total >= global_daily or own >= per_owner or active >= global_active or own_active >= 1:
+            raise AstroPublicCapacityError("Astro free-report capacity reached")
+        await conn.execute(
+            "INSERT INTO astro_public_admissions (admission_id, owner_id, admitted_at) VALUES (?, ?, ?)",
+            (uuid4().hex, owner_id, now),
+        )
 
     async def enqueue(
         self, *, owner_id: int, plan: ReportPlan, facts: dict,
         consent: bool, now: int | None = None,
         request_id: str | None = None,
+        public_admission: bool = False,
     ) -> str:
         if consent is not True:
             raise ValueError("Explicit Astro birth-data storage consent required")
@@ -232,6 +279,19 @@ class AstroReportJobs:
         # Deduplicate only HTTP replays of the same click, not birth facts.
         await self.purge_expired(now=now)
         async with self._connect() as conn:
+            if public_admission:
+                await self._public_admission_lock(conn)
+                previous = await conn.execute(
+                    "SELECT fingerprint FROM astro_report_jobs WHERE job_id=? AND owner_id=?",
+                    (job_id, owner_id),
+                )
+                existing = await previous.fetchone()
+                if existing:
+                    if str(existing[0]) != fingerprint:
+                        raise ValueError("Astro request id reused with different source facts")
+                    await conn.commit()
+                    return job_id
+                await self._admit_public(conn, owner_id, now)
             await conn.execute("""
                 INSERT INTO astro_report_jobs (
                     job_id, owner_id, fingerprint, service_id, facts_sealed,
@@ -255,6 +315,7 @@ class AstroReportJobs:
     async def retry_failed(
         self, *, owner_id: int, job_id: str, consent: bool,
         now: int | None = None,
+        public_admission: bool = False,
     ) -> bool:
         """Bounded explicit retry after failed generation, preserving checkpoints.
 
@@ -268,6 +329,15 @@ class AstroReportJobs:
         await self.initialize()
         now = int(time.time()) if now is None else now
         async with self._connect() as conn:
+            if public_admission:
+                await self._public_admission_lock(conn)
+                previous = await conn.execute(
+                    "SELECT 1 FROM astro_report_jobs WHERE job_id=? AND owner_id=? AND status='failed' AND expires_at > ?",
+                    (job_id, owner_id, now),
+                )
+                if not await previous.fetchone():
+                    return False
+                await self._admit_public(conn, owner_id, now)
             cursor = await conn.execute("""
                 UPDATE astro_report_jobs
                 SET status='queued', attempts=0, next_run_at=?, updated_at=?,
@@ -290,6 +360,9 @@ class AstroReportJobs:
                     ) < ?
             """, (now, now, job_id, owner_id, now, self.policy.max_manual_retries))
             accepted = cursor.rowcount == 1
+            if public_admission and not accepted:
+                await conn.rollback()
+                return False
             if accepted:
                 used_before = await conn.execute(
                     "SELECT 1 FROM astro_report_manual_retry WHERE job_id=?", (job_id,)
