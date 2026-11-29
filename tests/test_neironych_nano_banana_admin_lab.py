@@ -223,3 +223,20 @@ async def test_recovery_http_failure_does_not_unlock_ambiguous_job(monkeypatch):
     await lab._run(AsyncMock(), 111, job, recovery=True)
     assert job["status"] == "unknown"
     update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_status, expected", [("completed", "failed"), ("running", "unknown")])
+async def test_expired_replay_requires_terminal_confirmation(monkeypatch, provider_status, expected):
+    from bot.handlers import admin_neironych_nano_lab as lab
+
+    monkeypatch.setattr(lab.config, "ADMIN_IDS_STR", "111")
+    monkeypatch.setattr(lab.service, "generate", AsyncMock(
+        side_effect=NanoLabError("HTTP 410", status=410)
+    ))
+    monkeypatch.setattr(lab.service, "status", AsyncMock(return_value={"status": provider_status}))
+    monkeypatch.setattr(lab, "_update_job", AsyncMock())
+    job = {"id": str(uuid.uuid4()), "body": {"model": "nano-banana-pro"},
+           "path": "/v1/images/generations", "status": "unknown"}
+    await lab._run(AsyncMock(), 111, job, recovery=True)
+    assert job["status"] == expected
