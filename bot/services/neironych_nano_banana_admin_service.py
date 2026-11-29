@@ -115,7 +115,7 @@ class NeironychNanoBananaAdminService:
                         raw.extend(chunk)
                         if len(raw) > self.MAX_RESPONSE_BYTES:
                             raise NanoLabError("Ответ слишком большой. Сохраните ID запроса.")
-                    result = json.loads(raw)
+                    result = await asyncio.to_thread(json.loads, raw)
                     if not isinstance(result, dict):
                         raise NanoLabError("Некорректный ответ Нейроныча.")
                     return result, response.headers.get("X-Request-Id", "")
@@ -164,6 +164,10 @@ class NeironychNanoBananaAdminService:
             "POST", path, body=body,
             headers={"Idempotency-Key": key, "X-Client-Request-Id": key},
         )
+        return await asyncio.to_thread(self._decode_result, result, provider_id)
+
+    @staticmethod
+    def _decode_result(result: dict[str, Any], provider_id: str) -> NanoLabResult:
         try:
             rows = result["data"]
             if result.get("error") or not isinstance(rows, list) or len(rows) != 1:
