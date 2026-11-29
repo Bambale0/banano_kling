@@ -45,6 +45,7 @@ def trusted_native_result_url(url: str) -> bool:
         parsed = urlsplit(url)
         return bool(
             parsed.scheme == expected.scheme == "https"
+            and bool(parsed.hostname)
             and parsed.hostname == expected.hostname
             and parsed.port in (None, 443) and expected.port in (None, 443)
             and not parsed.username and not parsed.password
