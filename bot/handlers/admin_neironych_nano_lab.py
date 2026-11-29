@@ -15,14 +15,16 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from bot.services.neironych_nano_banana_admin_service import (
+    NanoLabError,
+)
+from bot.services.neironych_nano_banana_admin_service import (
+    neironych_nano_banana_admin_service as service,
+)
 
 from bot.config import config
 from bot.database import get_bot_setting, set_bot_setting
 from bot.handlers.generation import _save_reference_image_from_message
-from bot.services.neironych_nano_banana_admin_service import (
-    NanoLabError,
-    neironych_nano_banana_admin_service as service,
-)
 
 router = Router(name="admin_neironych_nano_lab")
 logger = logging.getLogger(__name__)
@@ -357,7 +359,7 @@ async def handle_callback(callback: types.CallbackQuery, state: FSMContext):
             await _save(admin_id, data)
             await state.set_state(None)
             await _show(callback.message, data, admin_id)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             await callback.message.answer(str(exc), reply_markup=_back())
         except (RuntimeError, TelegramAPIError):
             logger.warning("neironych_nano action_failed admin_id=%s action=%s", admin_id, action)
