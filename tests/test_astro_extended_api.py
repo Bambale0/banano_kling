@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
-from bot import astro_extended_api, miniapp
+from bot import astro_api, astro_extended_api, miniapp
 from bot.services.astro_chart_core import AstroChartInputError, AstroChartUnavailable
 from bot.services.astro_places import AstroPlacesUnavailable
 
@@ -37,7 +37,7 @@ def actor(monkeypatch):
 
     monkeypatch.setattr(miniapp, "_get_user_context", context)
     monkeypatch.setattr(
-        astro_extended_api.config,
+        astro_api.config,
         "is_admin",
         lambda user_id: user_id == 101 and active["allowed"],
     )

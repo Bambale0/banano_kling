@@ -1,4 +1,4 @@
-"""Signed, admin-only two-person JPL synastry with server-resolved GeoNames IDs.
+"""Signed Telegram two-person JPL synastry with server-resolved GeoNames IDs.
 
 No user birth data stored, no wallet debit and no inference from free-text cities.
 Legacy compatibility API remains unchanged for backward compatibility.
@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from aiohttp import web
 
-from bot.config import config
+from bot.astro_api import astro_facts_allowed, astro_to_thread
 from bot.services.astro_chart_core import (
     AstroChartInputError,
     AstroChartUnavailable,
@@ -56,31 +56,32 @@ async def astro_full_compatibility_facts(request: web.Request) -> web.Response:
         if not isinstance(init_data, str) or not init_data or init_data.startswith("vk_session:"):
             raise web.HTTPUnauthorized()
 
-        from bot.astro_api import assert_admin_astro_access
+        from bot.astro_api import assert_astro_facts_access
         from bot.miniapp import _get_user_context
 
         try:
             actor_id, context = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(init_data, actor_id, str(context.get("platform") or "telegram"))
+        actor_platform = ("web" if context.get("webstudio_session_verified") else str(context.get("platform") or "telegram"))
+        assert_astro_facts_access(init_data, actor_id, actor_platform)
 
         a_id, first = _person(body.get("person_a"))
         b_id, second = _person(body.get("person_b"))
         city_a, city_b = await asyncio.wait_for(
             asyncio.gather(
-                asyncio.to_thread(get_place, a_id),
-                asyncio.to_thread(get_place, b_id),
+                astro_to_thread(get_place, a_id),
+                astro_to_thread(get_place, b_id),
             ),
             timeout=5.0,
         )
         first.update({key: city_a[key] for key in ("latitude", "longitude", "timezone")})
         second.update({key: city_b[key] for key in ("latitude", "longitude", "timezone")})
         result = await asyncio.wait_for(
-            asyncio.to_thread(build_full_synastry_facts, first, second),
+            astro_to_thread(build_full_synastry_facts, first, second),
             timeout=55.0,
         )
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
         response = web.json_response(
             {"ok": True, "result": result, "request_id": request_id},

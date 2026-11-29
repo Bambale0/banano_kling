@@ -30,9 +30,14 @@ const FeedTab = dynamicTab(() => import('./tabs/feed-tab').then((module) => ({ d
 const TrendsTab = dynamicTab(() => import('./tabs/trends-tab').then((module) => ({ default: module.TrendsTab })))
 const ServicesTab = dynamicTab(() => import('./tabs/services-tab').then((module) => ({ default: module.ServicesTab })))
 const ProfileTab = dynamicTab(() => import('./tabs/profile-tab').then((module) => ({ default: module.ProfileTab })))
-const AstroTab = dynamicTab(() => import('./tabs/astro-tab').then((module) => ({ default: module.AstroTab })))
+const AstroTab = dynamic(() => import('./tabs/astro-tab').then((module) => module.AstroTab), { loading: TabLoading })
 
-const tabComponents = [StudioTab, PhotoTab, VideoTab, MotionTab, FeedTab, TrendsTab, ServicesTab, ProfileTab, AstroTab]
+function AstroTabContent() {
+  const { state } = useApp()
+  return <AstroTab reportsAllowed={state.mode === 'live' && state.user.isAdmin === true} />
+}
+
+const tabComponents = [StudioTab, PhotoTab, VideoTab, MotionTab, FeedTab, TrendsTab, ServicesTab, ProfileTab, AstroTabContent]
 
 export function TabContent() {
   const { activeTab, setActiveTab, state } = useApp()
