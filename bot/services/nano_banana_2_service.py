@@ -340,9 +340,9 @@ class NanoBanana2Service:
         return bool(self.neironych_primary_enabled and self.neironych_provider and self.neironych_provider.configured)
 
     async def submit_neironych_primary(
-        self, prompt: str, aspect_ratio: str, resolution: str, image_input: List[str] | None,
+        self, prompt: str, aspect_ratio: str, resolution: str, image_input: list[str] | None,
         *, local_task_id: str, before_submit: Callable[[str], Awaitable[None]] | None = None,
-    ) -> Optional[Dict]:
+    ) -> dict | None:
         if not self.neironych_primary_active or self.neironych_provider is None:
             return None
         clean_prompt, _ = _normalize_apiyi_prompt(prompt)
