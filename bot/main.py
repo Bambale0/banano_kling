@@ -2125,10 +2125,14 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
 
         if status == "completed":
             provider_name = str(request_data.get("provider") or "").strip().lower()
-            provider_candidates = [
-                getattr(service, "primary_provider", None),
-                getattr(service, "fallback_provider", None),
-            ]
+            provider_candidates = (
+                [getattr(service, "neironych_provider", None)]
+                if provider_name == "neironych"
+                else [
+                    getattr(service, "primary_provider", None),
+                    getattr(service, "fallback_provider", None),
+                ]
+            )
             provider = next(
                 (
                     candidate
@@ -2185,6 +2189,25 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
                     reason=f"{provider_name or 'provider'} returned an empty image payload",
                 )
                 return
+            if provider_name == "neironych":
+                from bot.services.neironych_nano_banana_provider import native_client_id
+                from bot.web_media_delivery import archive_web_result
+
+                key = native_client_id(provider_task_id)
+                if not key:
+                    return
+                try:
+                    # Signed links expire; retain a durable original before any
+                    # Telegram delivery or completion of the user's generation.
+                    result_url = await archive_web_result(
+                        result_url, f"neironych_{key}", "image", "image",
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "neironych_nano result archive retry client_request_id=%s error_type=%s",
+                        key, type(exc).__name__,
+                    )
+                    return
             await _send_polled_nexus_image_result(
                 bot_instance,
                 task,
