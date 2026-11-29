@@ -6,11 +6,12 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
+
 from bot.services.neironych_nano_banana_admin_service import (
     NanoLabError,
     NeironychNanoBananaAdminService,
 )
-from PIL import Image
 
 
 @pytest.mark.parametrize("model", ["nano-banana-2.1", "nano-banana-pro"])
@@ -129,7 +130,6 @@ async def test_malformed_success_cannot_trigger_new_charge():
 
 def test_both_menu_buttons_and_model_selection():
     from bot.handlers.admin_neironych_nano_lab import _dashboard
-
     from bot.handlers.admin_test_lab import get_admin_test_lab_keyboard
 
     callbacks = [
