@@ -681,3 +681,23 @@ it('offers all local facts but no report or price API calls to a regular viewer'
     Object.defineProperty(global, 'fetch', { configurable: true, value: originalFetch })
   }
 })
+
+it('shows the current report tariffs to public viewers without enabling report creation', async () => {
+  const originalFetch = global.fetch
+  const prices = Object.fromEntries(ASTRO_SERVICES.map(({ id }) => [id, 50]))
+  const fetchMock = jest.fn().mockResolvedValue({
+    ok: true, json: async () => ({ ok: true, prices, billing_enabled: false }),
+  })
+  Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
+  try {
+    render(<AstroTab reportsAllowed={false} pricesAllowed />)
+    await waitFor(() => expect(screen.getAllByText('50 🍌')).toHaveLength(7))
+    fireEvent.click(screen.getByText('Натальная карта'))
+    await screen.findByText('Тариф отчёта: 50 🍌')
+    expect(screen.getByText('Покупка пока недоступна · расчёт бесплатный')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Полный персональный ИИ-разбор')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.every(([url]) => url === '/mini-app/api/astro/reports/prices')).toBe(true)
+  } finally {
+    Object.defineProperty(global, 'fetch', { configurable: true, value: originalFetch })
+  }
+})

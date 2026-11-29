@@ -34,7 +34,7 @@ const AstroTab = dynamic(() => import('./tabs/astro-tab').then((module) => modul
 
 function AstroTabContent() {
   const { state } = useApp()
-  return <AstroTab reportsAllowed={state.mode === 'live' && state.user.isAdmin === true} />
+  return <AstroTab pricesAllowed={state.mode === 'live' && (state.user.isAdmin === true || state.user.astroFactsEnabled === true)} reportsAllowed={state.mode === 'live' && state.user.isAdmin === true} />
 }
 
 const tabComponents = [StudioTab, PhotoTab, VideoTab, MotionTab, FeedTab, TrendsTab, ServicesTab, ProfileTab, AstroTabContent]

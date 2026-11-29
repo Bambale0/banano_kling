@@ -284,7 +284,7 @@ try {
       assert.equal(request.method(), 'POST')
       assert.equal(typeof request.postDataJSON().init_data, 'string')
       astroPriceRequests++
-      const allowed = bootstrapPayload.is_admin
+      const allowed = bootstrapPayload.is_admin || bootstrapPayload.astro_facts_enabled
       await route.fulfill({ status: allowed ? 200 : 403, contentType: 'application/json',
         body: JSON.stringify(allowed ? { ok: true, prices: astroPrices, billing_enabled: false }
           : { ok: false, error: 'forbidden' }) })
@@ -1321,7 +1321,7 @@ try {
   await publicAstro.waitFor()
   assert.equal(await page.getByRole('button', { name: 'Motion', exact: true }).count(), 1)
   await publicAstro.click()
-  await page.getByRole('button', { name: 'Натальная карта', exact: true }).click()
+  await page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true }).click()
   await page.getByLabel('person: дата рождения').fill('29.02.2000')
   await page.getByLabel('person: время рождения').fill('12:00')
   await page.getByLabel('person: место рождения').fill('Москва')
@@ -1330,7 +1330,13 @@ try {
   await page.getByRole('heading', { name: 'Дома Плацидуса' }).waitFor()
   await page.getByText('ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.').waitFor()
   assert.equal(await page.getByLabel('Полный персональный ИИ-разбор').count(), 0)
-  assert.equal(astroPriceRequests, 0)
+  assert.ok(astroPriceRequests > 0)
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/bootstrap') && r.ok())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await refreshed
+  await page.waitForTimeout(600)
+  assert.equal(await publicAstro.getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByRole('heading', { name: 'Дома Плацидуса' }).count(), 1)
   assert.equal(await page.locator('nav[aria-label="Разделы приложения"]').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
   bootstrapPayload.astro_facts_enabled = false
   bootstrapPayload.is_admin = true

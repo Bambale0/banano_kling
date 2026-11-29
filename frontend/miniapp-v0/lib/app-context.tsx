@@ -226,7 +226,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const applyBootstrap = useCallback((data: BootstrapResponse, accessRevision: number) => {
-    if (data.is_admin !== true) {
+    if (data.is_admin !== true && data.astro_facts_enabled !== true) {
       setActiveTabState(current => current === ASTRO_TAB_ID ? 0 : current)
     }
     setSelectedTask((current) => {
