@@ -7,6 +7,7 @@ import base64
 import binascii
 import io
 import json
+import math
 import os
 import uuid
 from dataclasses import dataclass
@@ -50,7 +51,12 @@ class NeironychNanoBananaAdminService:
             os.getenv("NEIRONYCH_API_BASE_URL", NeironychSeedanceAdminService.API_BASE)
             if base_url is None else base_url
         ).rstrip("/")
-        self.timeout = max(15.0, float(os.getenv("NEIRONYCH_HTTP_TIMEOUT_SECONDS", "120")))
+        raw_timeout = os.getenv("NEIRONYCH_HTTP_TIMEOUT_SECONDS", "").strip()
+        try:
+            timeout = float(raw_timeout or "120")
+        except ValueError:
+            timeout = 120.0
+        self.timeout = max(15.0, timeout) if math.isfinite(timeout) else 120.0
 
     @property
     def enabled(self) -> bool:
