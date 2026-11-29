@@ -241,3 +241,12 @@ async def test_expired_replay_requires_terminal_confirmation(monkeypatch, provid
            "path": "/v1/images/generations", "status": "unknown"}
     await lab._run(AsyncMock(), 111, job, recovery=True)
     assert job["status"] == expected
+
+
+@pytest.mark.parametrize("configured, expected", [
+    ("", 120.0), ("   ", 120.0), ("bad", 120.0), ("nan", 120.0),
+    ("inf", 120.0), ("5", 15.0), ("180", 180.0),
+])
+def test_optional_timeout_does_not_prevent_bot_startup(monkeypatch, configured, expected):
+    monkeypatch.setenv("NEIRONYCH_HTTP_TIMEOUT_SECONDS", configured)
+    assert NeironychNanoBananaAdminService(api_key="").timeout == expected
