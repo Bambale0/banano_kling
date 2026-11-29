@@ -1,3 +1,10 @@
+## 2026-11-29 — isolated Neironych Nano Banana admin lab
+
+- Baseline: `978352ffb0c49ff09f3277e3270f80f060b07d84`; confirmed running production image revision matches. Both `nano-banana-2.1` and `nano-banana-pro` returned by live GET /v1/models from bot container.
+- Contract verified against Bambale0/ooo app/contracts/registry.py, catalog.json and live inference/replay source: native synchronous JSON POST /v1/images/generations or /v1/images/edits with images[{image_url}], 1K/2K/4K, 14 references, b64_json. Durable client UUID + exact same body/key for explicit recovery; GET /api/v1/generations/by-client-request-id/{UUID}. No video polling/webhook contract assumed for images.
+- Private Telegram-only lab, no user balance debit or public model/routing/tariff change. Reuse existing reference storage and bot settings persistence; no migration or credentials. Persist immutable job before paid POST, nonce rejects stale launch, no automatic POST retry or alternate provider; recover by same key; redeliver original document from replay within upstream retention. Do not log prompts, reference URLs or raw responses.
+- Verification plan: payload/routing/validation and UI/auth/idempotency tests; protected CI and native squash auto-merge; exact deploy SHA and paid smoke of both models plus delivery. Release status pending.
+
 ## 2026-11-23 — Telegram responsiveness / FSM isolation production hotfix
 
 - **Baseline:** production `tanyapi` commit `553aa50e`. Release branch: `fix/telegram-fsm-latency-no-replay-20261123`; application runtime stays on `tanyapi` until reviewed CI and exact-SHA deploy.
