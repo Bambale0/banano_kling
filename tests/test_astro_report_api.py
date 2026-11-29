@@ -121,7 +121,8 @@ def test_report_start_requires_consent_and_creates_fresh_jobs_per_click(tmp_path
     asyncio.run(run())
 
 
-def test_astro_prices_read_current_catalog_without_billing_or_public_access():
+def test_astro_prices_read_current_catalog_without_billing_or_public_access(monkeypatch):
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "0")
     from bot.services.astro_pricing import ASTRO_SERVICE_LABELS
     from bot.services.preset_manager import preset_manager
 
@@ -155,6 +156,18 @@ def test_astro_prices_read_current_catalog_without_billing_or_public_access():
                 assert payload["prices"]["natal"] == 50
                 assert payload["prices"]["month"] == 30.25
                 assert payload["prices"]["solar"] is None
+                monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "1")
+                public = await client.post(path, json={"init_data": "other"})
+                assert public.status == 200 and await public.json() == payload
+                for token, status in (("", 401), ("bad", 401), ("web", 403)):
+                    denied = await client.post(path, json={"init_data": token})
+                    assert denied.status == status
+                denied_start = await client.post("/mini-app/api/astro/reports/start",
+                                                 json={"init_data": "other"})
+                assert denied_start.status == 403
+                monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "0")
+                denied_again = await client.post(path, json={"init_data": "other"})
+                assert denied_again.status == 403
                 prices["natal"] = 51.5
                 updated = await client.post(path, json={"init_data": "admin"})
                 assert (await updated.json())["prices"]["natal"] == 51.5

@@ -154,7 +154,19 @@ async def astro_report_prices(request: web.Request) -> web.Response:
     from bot.services.preset_manager import preset_manager
 
     body = await _body(request)
-    await _admin_actor(request, body)
+    from bot.astro_api import assert_astro_facts_access
+    from bot.miniapp import _get_user_context
+
+    token = body.get("init_data")
+    if not isinstance(token, str) or not token or token.startswith("vk_session:"):
+        raise web.HTTPUnauthorized()
+    try:
+        owner_id, context = await _get_user_context(request.app, token)
+    except (PermissionError, ValueError) as exc:
+        raise web.HTTPUnauthorized() from exc
+    if context.get("webstudio_session_verified") or context.get("platform", "telegram") != "telegram":
+        raise web.HTTPForbidden()
+    assert_astro_facts_access(token, owner_id, "telegram")
     try:
         catalog = preset_manager.get_price_config()
         prices = {
