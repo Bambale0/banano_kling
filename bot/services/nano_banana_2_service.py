@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -12,6 +13,10 @@ from bot.services.kie_market_service import kie_market_service
 from bot.services.media_input_utils import (
     image_sources_to_data_uris,
     image_sources_to_supported_image_urls,
+)
+from bot.services.neironych_nano_banana_provider import (
+    NeironychNanoBananaProvider,
+    native_client_id,
 )
 from bot.services.nexus_image_provider import NexusImageProvider
 from bot.utils.user_facing_errors import sanitize_provider_log_payload
@@ -327,6 +332,24 @@ class NanoBanana2Service:
     ):
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
+        self.neironych_provider: NeironychNanoBananaProvider | None = None
+        self.neironych_primary_enabled = False
+
+    @property
+    def neironych_primary_active(self) -> bool:
+        return bool(self.neironych_primary_enabled and self.neironych_provider and self.neironych_provider.configured)
+
+    async def submit_neironych_primary(
+        self, prompt: str, aspect_ratio: str, resolution: str, image_input: List[str] | None,
+        *, local_task_id: str, before_submit: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Optional[Dict]:
+        if not self.neironych_primary_active or self.neironych_provider is None:
+            return None
+        clean_prompt, _ = _normalize_apiyi_prompt(prompt)
+        return await self.neironych_provider.submit(
+            clean_prompt, aspect_ratio, _normalize_resolution(resolution), image_input,
+            local_task_id=local_task_id, before_submit=before_submit,
+        )
 
     async def _post(self, endpoint: str, payload: Dict) -> Optional[Dict]:
         response = None
@@ -449,6 +472,8 @@ class NanoBanana2Service:
         return task_id
 
     async def get_task_status(self, task_id: str) -> Optional[Dict]:
+        if native_client_id(task_id):
+            return await self.neironych_provider.get_task_status(task_id) if self.neironych_provider else None
         if hasattr(self.primary_provider, "get_task_status"):
             primary_status = await self.primary_provider.get_task_status(task_id)
             if primary_status is not None:
@@ -474,6 +499,8 @@ class NanoBanana2Service:
         output_format: str = "png",
         callback_url: str = None,
         model: str = "nano-banana-2",
+        *, local_task_id: str | None = None,
+        before_submit: Callable[[str], Awaitable[None]] | None = None,
     ) -> Optional[Dict]:
         clean_prompt, stripped = _normalize_apiyi_prompt(prompt)
         if stripped:
@@ -500,6 +527,20 @@ class NanoBanana2Service:
                 if task_id
                 else None
             )
+
+        if local_task_id and self.neironych_primary_active:
+            native_result = await self.submit_neironych_primary(
+                clean_prompt, aspect_ratio, resolution, image_input,
+                local_task_id=local_task_id, before_submit=before_submit,
+            )
+            if native_result is not None:
+                return native_result
+            # Only a pre-submission miss is safe to route to KIE.
+            task_id = await self.create_task(
+                clean_prompt, image_input, aspect_ratio, resolution,
+                output_format, callback_url, model=model,
+            )
+            return {"task_id": task_id, "provider": "kie", "provider_model": "nano-banana-2"} if task_id else None
 
         primary_result: Optional[Dict] = None
         if hasattr(self.primary_provider, "generate_image"):
