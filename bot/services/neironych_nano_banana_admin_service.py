@@ -78,7 +78,7 @@ class NeironychNanoBananaAdminService:
             raise ValueError("Допустимо до 14 референсов.")
         for ref in references:
             if not isinstance(ref, str):
-                raise ValueError("Референс должен быть HTTPS URL.")
+                raise TypeError("Референс должен быть HTTPS URL.")
             parts = urlsplit(ref)
             if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
                 raise ValueError("Референс должен быть HTTPS URL без учётных данных.")
@@ -98,28 +98,30 @@ class NeironychNanoBananaAdminService:
         request_headers = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json"}
         request_headers.update(headers or {})
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout)) as session:
-                async with session.request(
+            async with (
+                aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout)) as session,
+                session.request(
                     method, self.base_url + path, json=body, headers=request_headers,
                     allow_redirects=False,
-                ) as response:
-                    if response.status != 200:
-                        # Conflict/timeout/5xx are ambiguous; never replace the key automatically.
-                        raise NanoLabError(
-                            f"Нейроныч: HTTP {response.status}.",
-                            definitive=response.status in {400, 401, 402, 403, 404, 422},
-                            status=response.status,
-                        )
-                    raw = bytearray()
-                    async for chunk in response.content.iter_chunked(65536):
-                        raw.extend(chunk)
-                        if len(raw) > self.MAX_RESPONSE_BYTES:
-                            raise NanoLabError("Ответ слишком большой. Сохраните ID запроса.")
-                    result = await asyncio.to_thread(json.loads, raw)
-                    if not isinstance(result, dict):
-                        raise NanoLabError("Некорректный ответ Нейроныча.")
-                    return result, response.headers.get("X-Request-Id", "")
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                ) as response,
+            ):
+                if response.status != 200:
+                    # Conflict/timeout/5xx are ambiguous; never replace the key automatically.
+                    raise NanoLabError(
+                        f"Нейроныч: HTTP {response.status}.",
+                        definitive=response.status in {400, 401, 402, 403, 404, 422},
+                        status=response.status,
+                    )
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    raw.extend(chunk)
+                    if len(raw) > self.MAX_RESPONSE_BYTES:
+                        raise NanoLabError("Ответ слишком большой. Сохраните ID запроса.")
+                result = await asyncio.to_thread(json.loads, raw)
+                if not isinstance(result, dict):
+                    raise NanoLabError("Некорректный ответ Нейроныча.")
+                return result, response.headers.get("X-Request-Id", "")
+        except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
             raise NanoLabError("Ответ Нейроныча не получен. Проверьте статус или восстановите запрос.") from exc
 
     async def available_models(self) -> set[str]:
