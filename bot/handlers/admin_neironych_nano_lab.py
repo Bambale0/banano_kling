@@ -272,11 +272,13 @@ async def handle_callback(callback: types.CallbackQuery, state: FSMContext):
                 await state.set_state(None)
             elif action == "model" and value in LABELS:
                 data["model"] = value
+                data["nonce"] = _nonce()
                 if data["ratio"] not in service.ratios(value):
                     data["ratio"] = "1:1"
             elif action in {"prompt", "prompt_clear"}:
                 if action == "prompt_clear":
                     data["prompt"] = ""
+                    data["nonce"] = _nonce()
                     await _save(admin_id, data)
                 await state.set_state(NanoLabStates.prompt)
                 await callback.message.answer(
@@ -289,6 +291,7 @@ async def handle_callback(callback: types.CallbackQuery, state: FSMContext):
                     data["references"] = []
                 elif action == "refs_pop":
                     data["references"] = data["references"][:-1]
+                data["nonce"] = _nonce()
                 await _save(admin_id, data)
                 await state.set_state(NanoLabStates.references)
                 await callback.message.answer(
@@ -304,8 +307,10 @@ async def handle_callback(callback: types.CallbackQuery, state: FSMContext):
                 return
             elif action == "ratio" and value in service.ratios(data["model"]):
                 data["ratio"] = value
+                data["nonce"] = _nonce()
             elif action == "resolution" and value in service.RESOLUTIONS:
                 data["resolution"] = value
+                data["nonce"] = _nonce()
             elif action == "info":
                 await callback.message.answer(
                     "Nano Banana 2.1 и Pro: 1K/2K/4K, до 14 фото. Один результат за запуск. "
@@ -324,6 +329,8 @@ async def handle_callback(callback: types.CallbackQuery, state: FSMContext):
                 await state.set_state(None)
                 await _save(admin_id, data)  # Durable before any paid POST.
                 _start(admin_id, _run(callback.bot, admin_id, job, recovery=False))
+                await _show(callback.message, data, admin_id)
+                return
             elif action in {"status", "recover"}:
                 if admin_id in _ACTIVE:
                     raise ValueError("Операция уже выполняется. Дождитесь ответа.")
