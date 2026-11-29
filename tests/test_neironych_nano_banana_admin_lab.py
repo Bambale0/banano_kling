@@ -6,12 +6,11 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
-
 from bot.services.neironych_nano_banana_admin_service import (
-    NeironychNanoBananaAdminService,
     NanoLabError,
+    NeironychNanoBananaAdminService,
 )
+from PIL import Image
 
 
 @pytest.mark.parametrize("model", ["nano-banana-2.1", "nano-banana-pro"])
@@ -44,8 +43,8 @@ def test_native_text_and_edit_contract(model):
     {"references": [f"https://cdn.example/{i}.png" for i in range(15)]},
 ])
 def test_invalid_contract_rejected_before_provider(changes):
-    fields = dict(model="nano-banana-pro", prompt="Test", ratio="1:1",
-                  resolution="1K", references=[])
+    fields = {"model": "nano-banana-pro", "prompt": "Test", "ratio": "1:1",
+              "resolution": "1K", "references": []}
     fields.update(changes)
     with pytest.raises(ValueError):
         NeironychNanoBananaAdminService.build_payload(**fields)
@@ -129,8 +128,9 @@ async def test_malformed_success_cannot_trigger_new_charge():
 
 
 def test_both_menu_buttons_and_model_selection():
-    from bot.handlers.admin_test_lab import get_admin_test_lab_keyboard
     from bot.handlers.admin_neironych_nano_lab import _dashboard
+
+    from bot.handlers.admin_test_lab import get_admin_test_lab_keyboard
 
     callbacks = [
         button.callback_data
@@ -174,6 +174,7 @@ def test_job_freezes_payload_and_rejects_stale_or_ambiguous_launch():
 @pytest.mark.asyncio
 async def test_non_admin_callback_and_message_never_load_or_submit(monkeypatch):
     from types import SimpleNamespace
+
     from bot.handlers import admin_neironych_nano_lab as lab
 
     monkeypatch.setattr(lab.config, "ADMIN_IDS_STR", "111")
