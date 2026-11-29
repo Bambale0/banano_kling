@@ -124,10 +124,15 @@ class AstroReportWorker:
 
         provider_call_count = 0
 
+        async def owner_authorized():
+            return self.is_admin(job.owner_id) or (
+                await self.jobs.paid_state(owner_id=job.owner_id, job_id=job.job_id) == "reserved"
+            )
+
         class AuthorizedProvider:
             async def analyze_text(_, **kwargs):
                 nonlocal provider_call_count
-                if not self.is_admin(job.owner_id):
+                if not await owner_authorized():
                     raise PermissionError("Astro owner role revoked")
                 if not await self.jobs.heartbeat(job_id=job.job_id, worker_id=self.worker_id):
                     raise PermissionError("Astro job lease unavailable")
@@ -164,7 +169,7 @@ class AstroReportWorker:
                     job.job_id, job.service_id, call_no, section_id,
                     round((time.monotonic() - call_started) * 1000),
                 )
-                if not self.is_admin(job.owner_id):
+                if not await owner_authorized():
                     raise PermissionError("Astro owner role revoked")
                 if not await self.jobs.heartbeat(job_id=job.job_id, worker_id=self.worker_id):
                     raise PermissionError("Astro job lease unavailable")
@@ -175,7 +180,7 @@ class AstroReportWorker:
                 return response
 
         try:
-            if not self.is_admin(job.owner_id):
+            if not await owner_authorized():
                 raise PermissionError("Astro owner role revoked")
             plan, generation_id = resolve_astro_job_plan(
                 job, self.jobs.fingerprint_secret,
@@ -185,7 +190,7 @@ class AstroReportWorker:
                 secret=self.jobs.fingerprint_secret, store=self.checkpoints,
                 provider=AuthorizedProvider(), generation_id=generation_id,
             ), timeout=self.job_timeout_seconds)
-            if not self.is_admin(job.owner_id):
+            if not await owner_authorized():
                 raise PermissionError("Astro owner role revoked")
             if not await self.jobs.complete(job_id=job.job_id, worker_id=self.worker_id,
                                             report=report, now=now):

@@ -272,3 +272,30 @@ def test_timed_out_render_stops_before_next_delivery_attempt(tmp_path):
         assert peak == 1 and calls == 2 and len(bot.documents) == 1
         assert bot.documents[0][1].filename == 'astro_neuromix.pdf'
     asyncio.run(run())
+
+
+def test_paid_nonadmin_delivery_and_refund_notice(tmp_path):
+    from tests.test_astro_paid_queue import balance, create_wallet, purchase
+    from tests.test_astro_report_jobs import store
+
+    async def run():
+        jobs = store(tmp_path)
+        await create_wallet(jobs)
+        ident = await purchase(jobs, "a", cents=2500)
+        assert await jobs.claim(worker_id="gen", now=101)
+        assert await jobs.complete(job_id=ident, worker_id="gen", now=102, report={
+            "status": "completed", "service_id": "natal",
+            "sections": [{"id": "intro", "title": "Тест", "text": "Готовый отчёт."}],
+        })
+        bot = TelegramFixture()
+        delivery = AstroTelegramDelivery(jobs=jobs, telegram_bot=bot, is_admin=lambda _: False)
+        assert await delivery.run_once(now=103)
+        assert len(bot.documents) == 1 and bot.documents[0][0] == 1
+        other = await purchase(jobs, "b", owner=2, cents=2500, now=104)
+        assert await jobs.claim(worker_id="gen2", now=105)
+        assert await jobs.reschedule(job_id=other, worker_id="gen2", retry=False,
+                                     error_code="temporary_provider_failure", now=106)
+        assert await delivery.run_once(now=107)
+        assert bot.messages[0][0] == 2 and "возвращены" in bot.messages[0][1]
+        assert await balance(jobs, 2) == 100 and await balance(jobs) == 75
+    asyncio.run(run())

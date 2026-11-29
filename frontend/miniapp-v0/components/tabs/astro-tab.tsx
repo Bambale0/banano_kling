@@ -510,8 +510,8 @@ function BirthFields({ prefix, heading, requireTimezone = false, onPlaceSelect }
   )
 }
 
-function AstroForm({ service, onBack, priceLabel, reportsAllowed, pricesAllowed }: {
-  service: AstroService; onBack: () => void; priceLabel: string; reportsAllowed: boolean; pricesAllowed: boolean
+function AstroForm({ service, onBack, priceLabel, reportsAllowed, pricesAllowed, publicPaid, publicHistory, priceCents }: {
+  service: AstroService; onBack: () => void; priceLabel: string; reportsAllowed: boolean; pricesAllowed: boolean; publicPaid: boolean; publicHistory: boolean; priceCents?: number
 }) {
   const [message, setMessage] = useState('')
   const [period, setPeriod] = useState('')
@@ -751,7 +751,7 @@ function AstroForm({ service, onBack, priceLabel, reportsAllowed, pricesAllowed 
       <div className="astro-kicker"><span /> ASTRO <span /></div>
       <h1 className="astro-detail-title">{service.title}</h1>
       <p className="astro-detail-description">{service.description}</p>
-      {pricesAllowed && <p className="astro-detail-price">Тариф отчёта: {priceLabel}<small>{reportsAllowed ? "Списаний пока нет" : "Покупка пока недоступна · расчёт бесплатный"}</small></p>}
+      {pricesAllowed && <p className="astro-detail-price">Тариф отчёта: {priceLabel}<small>{reportsAllowed ? "Списаний пока нет" : publicPaid ? "Расчёт бесплатный · оплата только за ИИ-отчёт" : "Покупка пока недоступна · расчёт бесплатный"}</small></p>}
       <div className="astro-wheel-scene" aria-hidden="true">
         <div className="astro-orbit astro-orbit-left">☾</div>
         <ZodiacWheel />
@@ -897,8 +897,9 @@ function AstroForm({ service, onBack, priceLabel, reportsAllowed, pricesAllowed 
         </button>
         {message && <p className="astro-form-message" role="status">{message}</p>}
       </form>
-      {reportsAllowed ? <AstroReportPanel service={service.id} formRef={reportFormRef}
-        period={period} formRevision={reportFormRevision} priceLabel={priceLabel} />
+      {reportsAllowed || publicPaid || publicHistory ? <AstroReportPanel service={service.id} formRef={reportFormRef}
+        period={period} formRevision={reportFormRevision} priceLabel={priceLabel}
+        paidMode={!reportsAllowed} purchaseAvailable={reportsAllowed || publicPaid} priceCents={priceCents} />
         : <p className="astro-form-message">ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.</p>}
       {compatibilityReport && (
         <div className="astro-lunar-result" aria-label="Рассчитанные межкартные аспекты">
@@ -1132,7 +1133,7 @@ function AstroForm({ service, onBack, priceLabel, reportsAllowed, pricesAllowed 
 
 type AstroPriceState =
   | { status: 'loading' | 'error' }
-  | { status: 'ready'; prices: Record<AstroKind, number | null> }
+  | { status: 'ready'; prices: Record<AstroKind, number | null>; billing: boolean }
 
 function formatAstroPrice(state: AstroPriceState, id: AstroKind): string {
   if (state.status === 'loading') return 'Загрузка цены…'
@@ -1146,6 +1147,8 @@ function formatAstroPrice(state: AstroPriceState, id: AstroKind): string {
 export function AstroTab({ reportsAllowed = false, pricesAllowed = reportsAllowed }: { reportsAllowed?: boolean; pricesAllowed?: boolean }) {
   const [selected, setSelected] = useState<AstroKind | null>(null)
   const [priceState, setPriceState] = useState<AstroPriceState>({ status: 'loading' })
+  const [publicHistory, setPublicHistory] = useState(false)
+  const publicPaid = !reportsAllowed && priceState.status === 'ready' && priceState.billing
 
   useEffect(() => {
     if (!pricesAllowed) return
@@ -1154,7 +1157,7 @@ export function AstroTab({ reportsAllowed = false, pricesAllowed = reportsAllowe
       controller?.abort()
       const current = new AbortController()
       controller = current
-      setPriceState({ status: 'loading' })
+      setPriceState(previous => previous.status === 'ready' ? previous : { status: 'loading' })
       try {
         const response = await fetch('/mini-app/api/astro/reports/prices', {
           method: 'POST',
@@ -1166,13 +1169,16 @@ export function AstroTab({ reportsAllowed = false, pricesAllowed = reportsAllowe
         if (!response.ok) throw new Error('Astro prices unavailable')
         const data = await response.json()
         const prices = data?.prices
-        if (data?.ok !== true || data.billing_enabled !== false || !prices ||
+        if (data?.ok !== true || typeof data.billing_enabled !== 'boolean' || !prices ||
           typeof prices !== 'object' || Array.isArray(prices) ||
           !ASTRO_SERVICES.every(({ id }) => prices[id] === null ||
             (typeof prices[id] === 'number' && Number.isFinite(prices[id]) && prices[id] > 0))) {
           throw new Error('Invalid Astro price catalog')
         }
-        if (!current.signal.aborted) setPriceState({ status: 'ready', prices })
+        if (!current.signal.aborted) {
+          setPriceState({ status: 'ready', prices, billing: data.billing_enabled === true })
+          if (data.billing_enabled === true || data.history_enabled === true) setPublicHistory(true)
+        }
       } catch {
         if (!current.signal.aborted) setPriceState({ status: 'error' })
       }
@@ -1220,12 +1226,13 @@ export function AstroTab({ reportsAllowed = false, pricesAllowed = reportsAllowe
     <section className="astro-shell" aria-label="Раздел Astro">
       {service ? (
         <AstroForm key={service.id} service={service} onBack={handleBack}
-          priceLabel={formatAstroPrice(priceState, service.id)} reportsAllowed={reportsAllowed} pricesAllowed={pricesAllowed} />
+          priceLabel={formatAstroPrice(priceState, service.id)} reportsAllowed={reportsAllowed} pricesAllowed={pricesAllowed}
+          publicPaid={publicPaid} publicHistory={publicHistory} priceCents={priceState.status === 'ready' && priceState.prices[service.id] !== null ? Math.round(priceState.prices[service.id]! * 100) : undefined} />
       ) : (
         <div className="astro-menu">
           <div className="astro-mark"><Sparkles size={28} /></div>
           <div className="astro-kicker"><span /> ASTRO <span /></div>
-          <p className="astro-price-note">{reportsAllowed ? "Тарифы ИИ-отчётов · списаний пока нет" : "Расчёты бесплатны · тарифы ИИ-отчётов справочные, покупка пока недоступна"}</p>
+          <p className="astro-price-note">{reportsAllowed ? "Тарифы ИИ-отчётов · списаний пока нет" : publicPaid ? "Расчёты бесплатны · ИИ-отчёты по указанным тарифам" : "Расчёты бесплатны · тарифы ИИ-отчётов справочные, покупка пока недоступна"}</p>
           <div className="astro-menu-list">
             {ASTRO_SERVICES.map((item) => (
               <button key={item.id} className="astro-menu-card" type="button" onClick={() => setSelected(item.id)}>
