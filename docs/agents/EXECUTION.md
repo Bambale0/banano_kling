@@ -1,3 +1,10 @@
+## 2026-11-29 — public Nano Banana 2.1 / Neironych primary
+
+- Start from tanyapi ae40b57f9c4995131df514e41a29b5260e00a7da. Existing admin-only native adapter shipped via #720; public ID banana_2 currently routed through separate KIE/RenderGrid/Nexus paths; browser directly uses queued create_task. Do not change Pro/Lite, pricing, catalog IDs or legacy pending-task polling.
+- Verified native 2.1 model contract, provider persists single image and authenticated GET by-client-request-id issues a fresh signed /api/v1/media/results URL. No KIE-compatible image job API. Reuse native adapter; deterministic UUID from local task ID, persist provider intent before POST, no alternate paid call after POST/uncertain result. Only pre-submit unavailable/unsupported input routes to existing KIE queue. Keep prior route as environment rollback and drain legacy jobs.
+- Telegram/Mini App and native web must use common public provider selection; prefix identifies native task and binds status to original UUID. Web recovery must retain submitted ID after lease expiry rather than submit again. Archive signed result via bounded HTTPS + S3 before delivering; trust exact configured Neironych origin and signed result path only.
+- Validation: contract, route, fallback, nonce/idempotency/restart/legacy queue and delivery tests; protected CI, merge/deploy exact SHA, non-paid production checks. Actual paid smoke pending (previous tool denied; no bypass).
+
 ## 2026-11-29 — isolated Neironych Nano Banana admin lab
 
 - Baseline: `978352ffb0c49ff09f3277e3270f80f060b07d84`; confirmed running production image revision matches. Both `nano-banana-2.1` and `nano-banana-pro` returned by live GET /v1/models from bot container.

@@ -1026,6 +1026,26 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
         if model == "banana_2":
             from bot.services.nano_banana_2_service import nano_banana_2_service
 
+            async def persist_native_intent(provider_task_id: str) -> None:
+                async with db_backend.connect() as db:
+                    cursor = await db.execute(
+                        """UPDATE web_generation_tasks SET provider_task_id=?,updated_at_epoch=?
+                           WHERE task_id=? AND status='pending' AND phase='submitting'
+                           AND (provider_task_id IS NULL OR provider_task_id=?)""",
+                        (provider_task_id, int(time.time()), task_id, provider_task_id),
+                    )
+                    if cursor.rowcount != 1:
+                        raise RuntimeError("native_web_intent_not_persisted")
+                    await db.commit()
+
+            if nano_banana_2_service.neironych_primary_active:
+                native = await nano_banana_2_service.submit_neironych_primary(
+                    prompt, ratio, quality or "2K", reference_urls,
+                    local_task_id=task_id, before_submit=persist_native_intent,
+                )
+                if native is not None:
+                    return native.get("task_id"), native.get("error") == "provider_rejected"
+
             return identifier_from(await nano_banana_2_service.create_task(
                 prompt, image_input=reference_urls, aspect_ratio=ratio,
                 resolution=quality or "2K", callback_url=callback or None,
@@ -1251,6 +1271,15 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
 
 
 async def _provider_check(task_id: str, provider_task_id: str, model: str) -> tuple[str, str | list[str] | None]:
+    if model == "banana_2":
+        from bot.services.nano_banana_2_service import nano_banana_2_service
+        from bot.services.neironych_nano_banana_provider import native_client_id
+
+        if native_client_id(provider_task_id):
+            data = await nano_banana_2_service.get_task_status(provider_task_id)
+            if not isinstance(data, dict):
+                return "pending", None
+            return str(data.get("status") or "pending"), data.get("result_url")
     if model == "seedream_55_layers":
         from bot.services.seedream55_results import extract_layers
 
@@ -1468,6 +1497,13 @@ async def _process_task(row, *, claimed_from: str) -> None:
         await _release_failed(row, "deadline_exceeded")
         return
     if phase == "submitting" and claimed_from != "queued":
+        from bot.services.neironych_nano_banana_provider import native_client_id
+
+        if str(row[3]) == "banana_2" and native_client_id(str(row[6] or "")):
+            # The provider intent was committed before the native POST. Recover
+            # by the original UUID; never resubmit or release an unknown debit.
+            await _task_update(task_id, "provider", until=now)
+            return
         # Provider POST outcome cannot be known after a crashed process.
         # Never submit twice without a provider idempotency contract.
         await _release_failed(row, "provider_submission_unconfirmed")
