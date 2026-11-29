@@ -76,6 +76,8 @@ def _short(text: Any, limit: int = 220) -> str:
 def get_admin_test_lab_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🖼 GPT Image 2.5", callback_data="admin_test_gpt25")
+    builder.button(text="🍌 Nano Banana 2.1 · Нейроныч", callback_data="admin_nano:model:nano-banana-2.1")
+    builder.button(text="🍌 Nano Banana Pro · Нейроныч", callback_data="admin_nano:model:nano-banana-pro")
     builder.button(text="🍌 Gemini 3 Pro Image · OpenRouter", callback_data="admin_gmi:open")
     builder.button(text="🎬 Seedance API", callback_data="admin_seedance_lab")
     builder.button(text="🎬 WAN 3.0 · Нейроныч", callback_data="admin_wan3:open")
@@ -91,7 +93,8 @@ def _test_lab_text() -> str:
         "Закрытый контур для проверки новых моделей. "
         "Он доступен только Telegram-админам и не списывает бананы.\n\n"
         "Сейчас подключено: <b>GPT Image 2.5</b>, <b>Gemini 3 Pro Image · OpenRouter</b> "
-        "<b>Seedance API</b> и <b>WAN 3.0 · Нейроныч</b>."
+        "<b>Seedance API</b>, <b>WAN 3.0 · Нейроныч</b>, "
+        "<b>Nano Banana 2.1 / Pro · Нейроныч</b> и <b>Kling 4</b>."
     )
 
 
