@@ -104,7 +104,8 @@ def _dashboard(data: dict, active: bool):
         "Бананы не списываются. Генерация расходует баланс аккаунта Нейроныча."
     )
     if job.get("id"):
-        text += f"\nID: <code>{html.escape(job['id'])}</code>"
+        last_model = LABELS.get(job.get("body", {}).get("model"), "—")
+        text += f"\nМодель задачи: {last_model}\nID: <code>{html.escape(job['id'])}</code>"
     if job.get("provider_id"):
         text += f"\nID Нейроныча: <code>{html.escape(job['provider_id'])}</code>"
     if job.get("error"):
@@ -181,12 +182,21 @@ async def _run(bot, admin_id: int, job: dict, *, recovery: bool):
         if job.get("status") not in {"ready", "delivered"}:
             job["status"] = "failed" if exc.definitive and not recovery else "unknown"
         job["error"] = str(exc)
+        if recovery and exc.status == 410 and job.get("status") != "delivered":
+            # Replay retention can expire. Only a confirmed terminal state may unlock a new request.
+            try:
+                record = await service.status(request_id)
+            except NanoLabError:
+                pass
+            else:
+                if record.get("status") in {"completed", "failed", "cancelled", "canceled", "expired"}:
+                    job.update(status="failed", error="Срок хранения результата у Нейроныча истёк; можно создать новую задачу.")
         await _update_job(admin_id, job)
         logger.warning(
             "neironych_nano provider_error admin_id=%s client_request_id=%s model=%s http=%s status=%s",
             admin_id, request_id, model, exc.status, job["status"],
         )
-        await _notify(bot, admin_id, f"{exc}\nID: {request_id}")
+        await _notify(bot, admin_id, f"{job['error']}\nID: {request_id}")
         return
     except TelegramAPIError:
         await _notify(bot, admin_id, "Не удалось повторно отправить оригинал. Попробуйте позже.")
