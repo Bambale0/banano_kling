@@ -293,7 +293,7 @@ try {
     if (path.endsWith('/astro/places')) {
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(typeof body.init_data, 'string')
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -325,7 +325,7 @@ try {
       assert.equal(body.timezone, undefined, 'authoritative timezone must come from server-side GeoNames')
       assert.equal(body.latitude, undefined, 'client-supplied coordinates must not be trusted')
       assert.equal(body.longitude, undefined, 'client-supplied coordinates must not be trusted')
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -353,6 +353,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/start')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(body.service_id, 'natal')
       assert.equal(body.consent, true)
@@ -365,6 +366,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/history')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         ok: true, jobs: [{ job_id: 'e'.repeat(32), service_id: 'natal',
           status: 'completed', created_at: 1794931200, attempts: 1 }],
@@ -372,6 +374,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/status')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(body.job_id, 'e'.repeat(32))
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
@@ -394,7 +397,7 @@ try {
       assert.equal(body.person_b.timezone, undefined)
       assert.equal(body.person_a.place, undefined)
       assert.equal(body.person_b.place, undefined)
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -1311,6 +1314,25 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
   assert.equal(await page.locator('.astro-shell').count(), 0)
   assert.equal(astroPriceRequests, 0)
+  // Public facts are enabled independently of admin privileges and report billing.
+  bootstrapPayload.astro_facts_enabled = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const publicAstro = page.getByRole('button', { name: 'Астро', exact: true })
+  await publicAstro.waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Motion', exact: true }).count(), 1)
+  await publicAstro.click()
+  await page.getByRole('button', { name: 'Натальная карта', exact: true }).click()
+  await page.getByLabel('person: дата рождения').fill('29.02.2000')
+  await page.getByLabel('person: время рождения').fill('12:00')
+  await page.getByLabel('person: место рождения').fill('Москва')
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).click()
+  await page.getByRole('button', { name: 'Построить натальную карту' }).click()
+  await page.getByRole('heading', { name: 'Дома Плацидуса' }).waitFor()
+  await page.getByText('ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.').waitFor()
+  assert.equal(await page.getByLabel('Полный персональный ИИ-разбор').count(), 0)
+  assert.equal(astroPriceRequests, 0)
+  assert.equal(await page.locator('nav[aria-label="Разделы приложения"]').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  bootstrapPayload.astro_facts_enabled = false
   bootstrapPayload.is_admin = true
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Астро', exact: true }).waitFor()

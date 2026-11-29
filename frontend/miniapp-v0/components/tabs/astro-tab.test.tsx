@@ -4,7 +4,7 @@ import { AstroTab, ASTRO_SERVICES } from './astro-tab'
 
 describe('Astro concept screens', () => {
   it('shows all seven functions and keeps them selectable', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     for (const service of ASTRO_SERVICES) {
       expect(screen.getByText(service.title)).toBeInTheDocument()
     }
@@ -28,7 +28,7 @@ describe('Astro concept screens', () => {
     const offClick = jest.fn()
     webApp.BackButton = { show, hide, onClick, offClick }
     try {
-      const { unmount } = render(<AstroTab />)
+      const { unmount } = render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       expect(show).toHaveBeenCalledTimes(1)
       expect(onClick).toHaveBeenCalledTimes(1)
@@ -47,7 +47,7 @@ describe('Astro concept screens', () => {
   })
 
   it('adds date separators automatically while typing and normalizes pasted dates', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Натальная карта'))
     const birthDate = screen.getByLabelText('person: дата рождения')
     for (const [typed, expected] of [
@@ -73,7 +73,7 @@ describe('Astro concept screens', () => {
   })
 
   it('masks both birth dates independently on compatibility', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Совместимость'))
     const first = screen.getByLabelText('person: дата рождения')
     const second = screen.getByLabelText('partner: дата рождения')
@@ -84,7 +84,7 @@ describe('Astro concept screens', () => {
   })
 
   it('validates birth date instead of submitting fictional astro results', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Натальная карта'))
     fireEvent.click(screen.getByRole('button', { name: /Построить натальную карту/ }))
     expect(screen.getByRole('status')).toHaveTextContent('корректную дату рождения')
@@ -133,7 +133,7 @@ describe('Astro concept screens', () => {
     const originalFetch = global.fetch
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '29.02.2000' } })
       fireEvent.change(screen.getByLabelText('person: время рождения'), { target: { value: '13:45' } })
@@ -184,7 +184,7 @@ describe('Astro concept screens', () => {
     ))
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '29.02.2000' } })
       fireEvent.change(screen.getByLabelText('person: место рождения'), { target: { value: 'Санкт-Петербург' } })
@@ -222,7 +222,7 @@ describe('Astro concept screens', () => {
     }))
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '29.02.2000' } })
       fireEvent.change(screen.getByLabelText('person: место рождения'), { target: { value: 'Санкт-Петербург' } })
@@ -253,7 +253,7 @@ describe('Astro concept screens', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       const date = screen.getByLabelText('person: дата рождения')
       fireEvent.change(date, { target: { value: '29.02.2000' } })
@@ -286,7 +286,7 @@ describe('Astro concept screens', () => {
   })
 
   it('collects two distinct birth profiles for compatibility', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Совместимость'))
     expect(screen.getByText('Первый человек')).toBeInTheDocument()
     expect(screen.getByText('Второй человек')).toBeInTheDocument()
@@ -314,7 +314,7 @@ describe('Astro concept screens', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Совместимость'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '20.03.2024' } })
       fireEvent.change(screen.getByLabelText('partner: дата рождения'), { target: { value: '01.02.1995' } })
@@ -360,7 +360,7 @@ describe('Astro concept screens', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Совместимость'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '20.03.2024' } })
       fireEvent.change(screen.getByLabelText('partner: дата рождения'), { target: { value: '01.02.1995' } })
@@ -381,7 +381,7 @@ describe('Astro concept screens', () => {
   })
 
   it('has a separate month picker for the lunar calendar', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Лунный календарь'))
     expect(screen.getByLabelText('Месяц календаря')).toHaveAttribute('type', 'month')
     expect(screen.queryByText('Дата рождения')).not.toBeInTheDocument()
@@ -407,7 +407,7 @@ describe('Astro concept screens', () => {
     const originalFetch = global.fetch
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Лунный календарь'))
       fireEvent.change(screen.getByLabelText('Месяц календаря'), { target: { value: '2024-03' } })
       fireEvent.change(screen.getByLabelText('Часовой пояс'), { target: { value: 'Europe/Moscow' } })
@@ -431,7 +431,7 @@ describe('Astro concept screens', () => {
       configurable: true, value: jest.fn().mockResolvedValue({ ok: false, status: 403 }),
     })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Лунный календарь'))
       fireEvent.change(screen.getByLabelText('Месяц календаря'), { target: { value: '2024-03' } })
       fireEvent.click(screen.getByRole('button', { name: /Открыть лунный календарь/ }))
@@ -443,7 +443,7 @@ describe('Astro concept screens', () => {
   })
 
   it('requests the solar-return location separately from birthplace', () => {
-    render(<AstroTab />)
+    render(<AstroTab reportsAllowed />)
     fireEvent.click(screen.getByText('Соляр'))
     expect(screen.getByLabelText('person: место рождения')).toBeInTheDocument()
     expect(screen.getByLabelText('solar: место рождения')).toBeInTheDocument()
@@ -469,7 +469,7 @@ describe('Astro concept screens', () => {
     const original = global.fetch
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       fireEvent.change(screen.getByLabelText('person: место рождения'), { target: { value: 'Москва' } })
       await waitFor(() => expect(screen.getByRole('option', { name: 'Выбрать Москва, Россия' })).toBeInTheDocument())
@@ -499,7 +499,7 @@ describe('Astro concept screens', () => {
       configurable: true, value: jest.fn().mockResolvedValue({ ok: false, status: 403 }),
     })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Совместимость'))
       fireEvent.change(screen.getByLabelText('person: место рождения'), { target: { value: 'Москва' } })
       await waitFor(() => expect(screen.getByText(/Нет доступа к справочнику городов/)).toBeInTheDocument())
@@ -523,7 +523,7 @@ describe('Astro concept screens', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Натальная карта'))
       const city = screen.getByLabelText('person: место рождения')
       fireEvent.change(city, { target: { value: 'Са' } })
@@ -561,7 +561,7 @@ describe('Astro concept screens', () => {
     }))
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Кармический разбор'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '29.02.2000' } })
       fireEvent.click(screen.getByRole('button', { name: 'Получить разбор' }))
@@ -600,7 +600,7 @@ describe('Astro concept screens', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       fireEvent.click(screen.getByText('Соляр'))
       fireEvent.change(screen.getByLabelText('person: дата рождения'), { target: { value: '29.02.2000' } })
       fireEvent.change(screen.getByLabelText('Период прогноза'), { target: { value: '2028' } })
@@ -634,7 +634,7 @@ describe('Astro runtime tariffs', () => {
     })
     Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       await waitFor(() => expect(screen.getByText('30,25 🍌')).toBeInTheDocument())
       expect(screen.getAllByText('50 🍌')).toHaveLength(5)
       expect(screen.getByText('Цена не настроена')).toBeInTheDocument()
@@ -656,11 +656,28 @@ describe('Astro runtime tariffs', () => {
     Object.defineProperty(global, 'fetch', { configurable: true,
       value: jest.fn().mockResolvedValue({ ok: false, status: 503 }) })
     try {
-      render(<AstroTab />)
+      render(<AstroTab reportsAllowed />)
       await waitFor(() => expect(screen.getAllByText('Цена недоступна')).toHaveLength(7))
       expect(screen.queryByText('0 🍌')).not.toBeInTheDocument()
     } finally {
       Object.defineProperty(global, 'fetch', { configurable: true, value: original })
     }
   })
+})
+
+
+it('offers all local facts but no report or price API calls to a regular viewer', () => {
+  const originalFetch = global.fetch
+  const fetchMock = jest.fn()
+  Object.defineProperty(global, 'fetch', { configurable: true, value: fetchMock })
+  try {
+    render(<AstroTab reportsAllowed={false} />)
+    for (const service of ASTRO_SERVICES) expect(screen.getByText(service.title)).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Натальная карта'))
+    expect(screen.getByText('ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.')).toBeInTheDocument()
+    expect(screen.queryByText(/Тариф отчёта/)).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  } finally {
+    Object.defineProperty(global, 'fetch', { configurable: true, value: originalFetch })
+  }
 })

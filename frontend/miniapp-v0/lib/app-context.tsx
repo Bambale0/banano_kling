@@ -265,6 +265,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : prev.user.telegramBotStartRequired,
         credits: data.credits,
         isAdmin: data.is_admin,
+        astroFactsEnabled: data.astro_facts_enabled === true,
       },
       imageModels: normalizeImageModels(data.image_models),
       videoModels: normalizeVideoModels(data.video_models),
@@ -389,7 +390,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setViewedProfileCode(null)
     }
     setActiveTabState(tab)
-  }, [cancelStartNavigation, state.mode, state.user.isAdmin])
+  }, [cancelStartNavigation, state.mode, state.user.isAdmin, state.user.astroFactsEnabled])
 
   const openProfile = useCallback((referralCode?: string | null) => {
     cancelStartNavigation()

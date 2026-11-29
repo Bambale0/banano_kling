@@ -510,8 +510,8 @@ function BirthFields({ prefix, heading, requireTimezone = false, onPlaceSelect }
   )
 }
 
-function AstroForm({ service, onBack, priceLabel }: {
-  service: AstroService; onBack: () => void; priceLabel: string
+function AstroForm({ service, onBack, priceLabel, reportsAllowed }: {
+  service: AstroService; onBack: () => void; priceLabel: string; reportsAllowed: boolean
 }) {
   const [message, setMessage] = useState('')
   const [period, setPeriod] = useState('')
@@ -751,7 +751,7 @@ function AstroForm({ service, onBack, priceLabel }: {
       <div className="astro-kicker"><span /> ASTRO <span /></div>
       <h1 className="astro-detail-title">{service.title}</h1>
       <p className="astro-detail-description">{service.description}</p>
-      <p className="astro-detail-price">Тариф отчёта: {priceLabel}<small>Списаний пока нет</small></p>
+      {reportsAllowed && <p className="astro-detail-price">Тариф отчёта: {priceLabel}<small>Списаний пока нет</small></p>}
       <div className="astro-wheel-scene" aria-hidden="true">
         <div className="astro-orbit astro-orbit-left">☾</div>
         <ZodiacWheel />
@@ -897,8 +897,9 @@ function AstroForm({ service, onBack, priceLabel }: {
         </button>
         {message && <p className="astro-form-message" role="status">{message}</p>}
       </form>
-      <AstroReportPanel service={service.id} formRef={reportFormRef}
+      {reportsAllowed ? <AstroReportPanel service={service.id} formRef={reportFormRef}
         period={period} formRevision={reportFormRevision} priceLabel={priceLabel} />
+        : <p className="astro-form-message">ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.</p>}
       {compatibilityReport && (
         <div className="astro-lunar-result" aria-label="Рассчитанные межкартные аспекты">
           <h2>Межкартные аспекты</h2>
@@ -1142,11 +1143,12 @@ function formatAstroPrice(state: AstroPriceState, id: AstroKind): string {
     : new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(value) + ' 🍌'
 }
 
-export function AstroTab() {
+export function AstroTab({ reportsAllowed = false }: { reportsAllowed?: boolean }) {
   const [selected, setSelected] = useState<AstroKind | null>(null)
   const [priceState, setPriceState] = useState<AstroPriceState>({ status: 'loading' })
 
   useEffect(() => {
+    if (!reportsAllowed) return
     let controller: AbortController | undefined
     const refresh = async () => {
       controller?.abort()
@@ -1186,7 +1188,7 @@ export function AstroTab() {
       window.removeEventListener('focus', onVisible)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [selected])
+  }, [selected, reportsAllowed])
   const service = ASTRO_SERVICES.find((item) => item.id === selected)
   const handleBack = useCallback(() => {
     setSelected(null)
@@ -1218,12 +1220,12 @@ export function AstroTab() {
     <section className="astro-shell" aria-label="Раздел Astro">
       {service ? (
         <AstroForm key={service.id} service={service} onBack={handleBack}
-          priceLabel={formatAstroPrice(priceState, service.id)} />
+          priceLabel={formatAstroPrice(priceState, service.id)} reportsAllowed={reportsAllowed} />
       ) : (
         <div className="astro-menu">
           <div className="astro-mark"><Sparkles size={28} /></div>
           <div className="astro-kicker"><span /> ASTRO <span /></div>
-          <p className="astro-price-note">Тарифы ИИ-отчётов · списаний пока нет</p>
+          <p className="astro-price-note">{reportsAllowed ? "Тарифы ИИ-отчётов · списаний пока нет" : "Астрологические расчёты · без списаний"}</p>
           <div className="astro-menu-list">
             {ASTRO_SERVICES.map((item) => (
               <button key={item.id} className="astro-menu-card" type="button" onClick={() => setSelected(item.id)}>
@@ -1231,7 +1233,7 @@ export function AstroTab() {
                 <span className="astro-card-label">
                   <span>{item.title}</span>
                   {item.subtitle && <small>{item.subtitle}</small>}
-                  <span className="astro-card-price">{formatAstroPrice(priceState, item.id)}</span>
+                  {reportsAllowed && <span className="astro-card-price">{formatAstroPrice(priceState, item.id)}</span>}
                 </span>
                 <ChevronRight className="astro-card-chevron" size={27} strokeWidth={2.5} aria-hidden="true" />
               </button>
