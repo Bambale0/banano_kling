@@ -1557,6 +1557,32 @@ async def _start_image_generation_task(
         except Exception:
             logger.exception("Image local task notification failed: local_task_id=%s", local_task_id)
 
+    async def persist_native_image_intent(provider_task_id: str) -> None:
+        # Keep the canonical local ID until normal queue binding; aliases make
+        # a submitted native job recoverable by the poller after process loss.
+        async with db_backend.connect() as db:
+            db.row_factory = db_backend.Row
+            row = await (await db.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=? AND user_id=? AND status='pending'",
+                (local_task_id, user.id),
+            )).fetchone()
+            if not row:
+                raise RuntimeError("native_image_intent_missing")
+            metadata = _merge_task_id_aliases(
+                json.loads(row["request_data"] or "{}"), local_task_id, provider_task_id,
+            )
+            metadata.update(
+                provider="neironych", provider_model="nano-banana-2.1",
+                provider_task_id=provider_task_id,
+            )
+            updated = await db.execute(
+                "UPDATE generation_tasks SET request_data=? WHERE task_id=? AND user_id=? AND status='pending'",
+                (json.dumps(metadata, ensure_ascii=False), local_task_id, user.id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("native_image_intent_not_persisted")
+            await db.commit()
+
     if runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
         image_callback_url = (
             config.kie_market_notification_url
@@ -1570,6 +1596,10 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=image_callback_url,
             model=_get_image_provider_model(runtime_img_service, reference_images),
+            **({
+                "local_task_id": local_task_id,
+                "before_submit": persist_native_image_intent,
+            } if runtime_img_service == "banana_2" and nano_banana_2_service.neironych_primary_active else {}),
         )
     elif runtime_img_service in {"banana_pro", "nanobanana"}:
         result = await nano_banana_pro_service.generate_image(
