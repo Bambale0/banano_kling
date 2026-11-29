@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from bot.services.neironych_nano_banana_admin_service import NanoLabError
+from bot.services.nano_banana_2_service import NanoBanana2Service
+from bot.services.neironych_nano_banana_admin_service import (
+    NanoLabError,
+    NeironychNanoBananaAdminService,
+)
 from bot.services.neironych_nano_banana_provider import (
     NeironychNanoBananaProvider,
     native_task_id,
@@ -18,8 +22,6 @@ async def test_native_model_and_intent_persisted_before_paid_post():
     provider.api = AsyncMock()
     provider.api.enabled = True
     provider.api.available_models.return_value = {"nano-banana-2.1"}
-    from bot.services.neironych_nano_banana_admin_service import NeironychNanoBananaAdminService
-
     provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
     intent = AsyncMock()
 
@@ -48,8 +50,6 @@ async def test_ambiguous_paid_post_must_keep_original_id_and_never_fallback():
     provider.api = AsyncMock()
     provider.api.enabled = True
     provider.api.available_models.return_value = {"nano-banana-2.1"}
-    from bot.services.neironych_nano_banana_admin_service import NeironychNanoBananaAdminService
-
     provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
     provider.api.generate.side_effect = NanoLabError("timeout")
     result = await provider.submit("Test", "1:1", "1K", [], local_task_id="local")
@@ -63,8 +63,6 @@ async def test_missing_model_is_safe_before_submit_fallback():
     provider.api = AsyncMock()
     provider.api.enabled = True
     provider.api.available_models.return_value = set()
-    from bot.services.neironych_nano_banana_admin_service import NeironychNanoBananaAdminService
-
     provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
     intent = AsyncMock()
     assert await provider.submit(
@@ -75,7 +73,8 @@ async def test_missing_model_is_safe_before_submit_fallback():
 
 
 @pytest.mark.asyncio
-async def test_native_status_must_match_client_id_and_model():
+async def test_native_status_must_match_client_id_and_model(monkeypatch):
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://api.example")
     provider = NeironychNanoBananaProvider()
     provider.api = AsyncMock()
     task = native_task_id("task")
@@ -87,7 +86,12 @@ async def test_native_status_must_match_client_id_and_model():
     provider.api.status.return_value = {
         "client_request_id": key, "model_slug": "nano-banana-2.1", "status": "completed",
     }
-    assert (await provider.get_task_status(task))["status"] == "completed"
+    assert (await provider.get_task_status(task))["status"] == "pending"
+    url = "https://api.example/api/v1/media/results/gen_123/123/" + "a" * 64
+    provider.api.status.return_value.update(id="gen_123", result_url=url)
+    assert await provider.get_task_status(task) == {"status": "completed", "result_url": url}
+    provider.api.status.return_value["id"] = "other"
+    assert (await provider.get_task_status(task))["status"] == "pending"
 
 
 def test_signed_result_url_trust_is_exact_origin_and_path(monkeypatch):
@@ -96,3 +100,85 @@ def test_signed_result_url_trust_is_exact_origin_and_path(monkeypatch):
     assert not trusted_native_result_url("https://api.example.evil.org/api/v1/media/results/id/123/" + "a" * 64)
     assert not trusted_native_result_url("https://api.example/admin")
     assert not trusted_native_result_url("https://api.example/api/v1/media/results/id/123/" + "a" * 64 + "?x=1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native_result", [
+    {"task_id": "native", "provider": "neironych", "provider_model": "nano-banana-2.1"},
+    {"error": "provider_rejected", "retryable": False},
+    None,
+])
+async def test_service_uses_kie_only_if_native_never_submitted(native_result):
+    legacy = Mock()
+    legacy.generate_image = AsyncMock()
+    service = NanoBanana2Service(legacy)
+    service.neironych_provider = Mock(configured=True)
+    service.neironych_provider.submit = AsyncMock(return_value=native_result)
+    service.neironych_primary_enabled = True
+    service.create_task = AsyncMock(return_value="kie-task")
+    result = await service.generate_image(
+        "Prompt", "1:1", "2K", [], local_task_id="task1"
+    )
+    service.neironych_provider.submit.assert_awaited_once()
+    legacy.generate_image.assert_not_awaited()
+    if native_result is None:
+        service.create_task.assert_awaited_once()
+        assert result["provider"] == "kie"
+    else:
+        service.create_task.assert_not_awaited()
+        assert result == native_result
+
+
+@pytest.mark.asyncio
+async def test_lite_and_legacy_polling_unchanged():
+    legacy = Mock()
+    legacy.get_task_status = AsyncMock(return_value={"status": "running"})
+    service = NanoBanana2Service(legacy)
+    service.neironych_provider = Mock(configured=True)
+    service.neironych_provider.submit = AsyncMock()
+    service.neironych_provider.get_task_status = AsyncMock(return_value={"status": "pending"})
+    service.neironych_primary_enabled = True
+    service.create_task = AsyncMock(return_value="lite-task")
+    result = await service.generate_image("Prompt", model="nano-banana-2-lite", local_task_id="task")
+    assert result["provider"] == "kie_market"
+    service.neironych_provider.submit.assert_not_awaited()
+    assert await service.get_task_status("legacy-id") == {"status": "running"}
+    legacy.get_task_status.assert_awaited_once_with("legacy-id")
+    service.neironych_primary_enabled = False
+    task_id = native_task_id("old-native-task")
+    assert await service.get_task_status(task_id) == {"status": "pending"}
+    service.neironych_provider.get_task_status.assert_awaited_once_with(task_id)
+
+
+@pytest.mark.asyncio
+async def test_native_web_poll_uses_original_id(monkeypatch):
+    from bot import web_generation
+    from bot.services.nano_banana_2_service import nano_banana_2_service
+
+    task_id = native_task_id("web_123")
+    status = AsyncMock(return_value={"status": "completed", "result_url": "https://example.test/image"})
+    monkeypatch.setattr(nano_banana_2_service, "get_task_status", status)
+    assert await web_generation._provider_check("web_123", task_id, "banana_2") == (
+        "completed", "https://example.test/image",
+    )
+    status.assert_awaited_once_with(task_id)
+
+
+@pytest.mark.asyncio
+async def test_web_submitting_lease_recovery_does_not_resubmit_or_release(monkeypatch):
+    import time
+
+    from bot import web_generation
+
+    update = AsyncMock()
+    submit = AsyncMock()
+    release = AsyncMock()
+    monkeypatch.setattr(web_generation, "_task_update", update)
+    monkeypatch.setattr(web_generation, "_submit_to_provider", submit)
+    monkeypatch.setattr(web_generation, "_release_failed", release)
+    row = ["web_123", 123, "image", "banana_2", "pending", "submitting",
+           native_task_id("web_123"), "{}", 1, "reservation", int(time.time()) + 600]
+    await web_generation._process_task(row, claimed_from="submitting")
+    assert update.await_args.args == ("web_123", "provider")
+    submit.assert_not_awaited()
+    release.assert_not_awaited()
