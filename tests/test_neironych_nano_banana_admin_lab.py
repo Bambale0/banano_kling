@@ -126,3 +126,100 @@ async def test_malformed_success_cannot_trigger_new_charge():
         await service.generate(path, body, str(uuid.uuid4()), recovery=True)
     assert not exc.value.definitive
     assert service._json.await_count == 1
+
+
+def test_both_menu_buttons_and_model_selection():
+    from bot.handlers.admin_test_lab import get_admin_test_lab_keyboard
+    from bot.handlers.admin_neironych_nano_lab import _dashboard
+
+    callbacks = [
+        button.callback_data
+        for row in get_admin_test_lab_keyboard().inline_keyboard for button in row
+    ]
+    assert "admin_nano:model:nano-banana-2.1" in callbacks
+    assert "admin_nano:model:nano-banana-pro" in callbacks
+    data = {"model": "nano-banana-pro", "prompt": "test", "ratio": "1:1",
+            "resolution": "4K", "references": [], "nonce": "abc", "job": {}}
+    text, markup = _dashboard(data, False)
+    assert "Nano Banana Pro · Нейроныч" in text
+    assert any(b.callback_data == "admin_nano:generate:abc"
+               for row in markup.inline_keyboard for b in row)
+
+
+def test_job_freezes_payload_and_rejects_stale_or_ambiguous_launch():
+    from bot.handlers.admin_neironych_nano_lab import _prepare_job
+
+    data = {"model": "nano-banana-pro", "prompt": "test", "ratio": "1:1",
+            "resolution": "4K", "references": ["https://cdn.example/a.png"],
+            "nonce": "abc", "job": {}}
+    job = _prepare_job(data, "abc")
+    assert job["status"] == "running"
+    assert job["body"]["model"] == "nano-banana-pro"
+    assert data["nonce"] != "abc"
+    data["references"].clear()
+    assert job["body"]["images"] == [{"image_url": "https://cdn.example/a.png"}]
+    with pytest.raises(ValueError):
+        _prepare_job(data, data["nonce"])
+    job["status"] = "unknown"
+    with pytest.raises(ValueError):
+        _prepare_job(data, data["nonce"])
+    job["status"] = "ready"
+    with pytest.raises(ValueError):
+        _prepare_job(data, data["nonce"])
+    job["status"] = "delivered"
+    with pytest.raises(ValueError):
+        _prepare_job(data, "abc")
+
+
+@pytest.mark.asyncio
+async def test_non_admin_callback_and_message_never_load_or_submit(monkeypatch):
+    from types import SimpleNamespace
+    from bot.handlers import admin_neironych_nano_lab as lab
+
+    monkeypatch.setattr(lab.config, "ADMIN_IDS_STR", "111")
+    load = AsyncMock()
+    monkeypatch.setattr(lab, "_load", load)
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=222),
+        message=SimpleNamespace(chat=SimpleNamespace(type="private")),
+        answer=AsyncMock(), data="admin_nano:generate:anything",
+    )
+    state = AsyncMock()
+    await lab.handle_callback(callback, state)
+    callback.answer.assert_awaited_once()
+    await lab.receive_message(SimpleNamespace(from_user=callback.from_user,
+                                            chat=callback.message.chat), state)
+    state.clear.assert_awaited_once()
+    load.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recover_delivered_uses_telegram_file_id_without_provider(monkeypatch):
+    from bot.handlers import admin_neironych_nano_lab as lab
+
+    monkeypatch.setattr(lab.config, "ADMIN_IDS_STR", "111")
+    generate = AsyncMock()
+    monkeypatch.setattr(lab.service, "generate", generate)
+    bot = AsyncMock()
+    job = {"id": str(uuid.uuid4()), "body": {"model": "nano-banana-pro"},
+           "status": "delivered", "telegram_file_id": "file-id"}
+    await lab._run(bot, 111, job, recovery=True)
+    generate.assert_not_awaited()
+    assert bot.send_document.await_args.args[:2] == (111, "file-id")
+
+
+@pytest.mark.asyncio
+async def test_recovery_http_failure_does_not_unlock_ambiguous_job(monkeypatch):
+    from bot.handlers import admin_neironych_nano_lab as lab
+
+    monkeypatch.setattr(lab.config, "ADMIN_IDS_STR", "111")
+    monkeypatch.setattr(lab.service, "generate", AsyncMock(
+        side_effect=NanoLabError("HTTP 401", definitive=True, status=401)
+    ))
+    update = AsyncMock()
+    monkeypatch.setattr(lab, "_update_job", update)
+    job = {"id": str(uuid.uuid4()), "body": {"model": "nano-banana-pro"},
+           "path": "/v1/images/generations", "status": "unknown"}
+    await lab._run(AsyncMock(), 111, job, recovery=True)
+    assert job["status"] == "unknown"
+    update.assert_awaited_once()
