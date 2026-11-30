@@ -84,6 +84,7 @@ def get_main_menu_keyboard(user_credits: int = 0, telegram_id: int | None = None
     )
     builder.row(
         InlineKeyboardButton(text="🍌 " + get_image_model_label("banana_2"), callback_data="main_img_banana_2"),
+        InlineKeyboardButton(text="🍌 " + get_image_model_label("banana_2_classic"), callback_data="main_img_banana_2_classic"),
     )
     if config.mini_app_url:
         builder.row(
@@ -278,6 +279,7 @@ IMAGE_MODEL_LABELS = {
     "flux_pro": "GPT Image 2",
     "banana_pro": "Nano Banana Pro",
     "banana_2": "Nano Banana 2.1",
+    "banana_2_classic": "Nano Banana 2",
     "nano-banana-2-lite": "Nano Banana 2 Lite 🔥 НОВИНКА",
     "seedream_edit": "Seedream 4.5",
     "seedream_5_pro": "Seedream 5 Pro 🔥 НОВИНКА",
@@ -778,6 +780,7 @@ def get_image_model_selection_keyboard(
         ("seedream_55", "model_seedream_55", "✨ Seedream 5.5", seedream_55_cost),
         ("banana_pro", "model_banana_pro", "💎 Nano Banana Pro", banana_pro_cost),
         ("banana_2", "model_banana_2", "🍌 Nano Banana 2.1", banana_2_cost),
+        ("banana_2_classic", "model_banana_2_classic", "🍌 Nano Banana 2", banana_2_cost),
         ("seedream_edit", "model_seedream_edit", "🖌 Seedream 4.5", preset_manager.get_generation_cost("seedream_edit")),
         ("grok_imagine_i2i", "model_grok_i2i", "🧠 Grok Imagine", preset_manager.get_generation_cost("grok_imagine_i2i")),
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),
@@ -818,7 +821,7 @@ def get_create_image_keyboard(
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:])
     else:
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:6]); builder.row(*ratio_buttons[6:])
-    if current_service in {"banana_pro", "banana_2", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
+    if current_service in {"banana_pro", "banana_2", "banana_2_classic", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
         q = str(img_quality or "2K").upper()
         builder.row(
             InlineKeyboardButton(text=("◉ 1K" if q == "1K" else "○ 1K"), callback_data="img_quality_1k"),

@@ -145,7 +145,7 @@ async def check_task_with_provider(
                     return "completed"
                 if status and str(status).lower() in ("failed", "fail", "error", "rejected"):
                     return "failed"
-        elif normalized_service in {"banana_2", "nano-banana-2", "nano_banana_2"}:
+        elif normalized_service in {"banana_2", "banana_2_classic", "nano-banana-2", "nano_banana_2"}:
             from bot.services.nano_banana_2_service import nano_banana_2_service
             result = await nano_banana_2_service.get_task_status(external_task_id)
             if result:

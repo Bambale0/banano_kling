@@ -106,7 +106,8 @@ class NeironychNanoBananaProvider:
         if before_submit is not None:
             # Await the durable correlation write before any provider debit.
             await before_submit(task_id)
-        logger.info("neironych_nano public submit local_task_id=%s client_request_id=%s", local_task_id, key)
+        logger.info("neironych_nano public submit local_task_id=%s client_request_id=%s refs=%s",
+                    local_task_id, key, len(references))
         queued = {"task_id": task_id, "provider_task_id": task_id, "provider": "neironych", "provider_model": MODEL}
         try:
             # The catalog has already been checked; use the exact same-key

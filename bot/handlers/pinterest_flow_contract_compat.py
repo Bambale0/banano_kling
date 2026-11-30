@@ -227,7 +227,7 @@ def install_pinterest_flow_contract_compat(generation_module: Any) -> None:
             img_service = str(kwargs.get("img_service") or "")
             if (
                 _is_pinterest_prompt(prompt)
-                and img_service in {"banana_pro", "nanobanana", "banana_2", "nano-banana-2-lite"}
+                and img_service in {"banana_pro", "nanobanana", "banana_2", "banana_2_classic", "nano-banana-2-lite"}
                 and len(references) >= 2
             ):
                 scene_reference = references[0]

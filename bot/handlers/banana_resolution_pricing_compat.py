@@ -60,7 +60,7 @@ def _refresh_loaded_miniapp_catalog() -> None:
         if model.get("id") == "seedream_5_pro":
             model["cost"] = SEEDREAM_5_PRO_QUALITY_COSTS["basic"]
             model["quality_costs"] = {q: SEEDREAM_5_PRO_QUALITY_COSTS[q] for q in ("basic", "high")}
-        if model.get("id") not in {"banana_pro", "banana_2"}:
+        if model.get("id") not in {"banana_pro", "banana_2", "banana_2_classic"}:
             continue
         model["cost"] = QUALITY_COSTS["2K"]
         model["quality_costs"] = dict(quality_costs)
@@ -212,8 +212,8 @@ async def admin_banana_quality_prices(
     await state.clear()
     costs = _quality_costs()
     await callback.message.edit_text(
-        "🍌 <b>Nano Banana Pro / Nano Banana 2.1</b>\n\n"
-        "Цены общие для обеих моделей, задаются отдельно для каждого разрешения и сразу применяются "
+        "🍌 <b>Nano Banana Pro / Nano Banana 2.1 / Nano Banana 2</b>\n\n"
+        "Цены общие для этих моделей, задаются отдельно для каждого разрешения и сразу применяются "
         "к Telegram и Mini App.\n\n"
         f"• 1K → <code>{_format_cost(costs['1K'])}</code> 🍌\n"
         f"• 2K → <code>{_format_cost(costs['2K'])}</code> 🍌\n"

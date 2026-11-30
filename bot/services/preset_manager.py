@@ -12,6 +12,7 @@ CANONICAL_IMAGE_ALIASES = {
     "gemini-3-pro": "gemini_3_pro",
     "gemini-3-pro-image-preview": "gemini_3_pro",
     "banana_2": "banana_2",
+    "banana_2_classic": "banana_2",
     "nanobanana": "banana_2",
     "gemini_2_5_flash": "gemini_2_5_flash",
     "gemini-2.5-flash": "gemini_2_5_flash",

@@ -426,6 +426,7 @@ SENSITIVE_FASHION_KEYWORDS = {
 BANANA_IMAGE_SERVICES = {
     "banana_pro",
     "banana_2",
+    "banana_2_classic",
     "nanobanana",
     "nano-banana-2-lite",
 }
@@ -435,7 +436,7 @@ def _get_image_provider_model(img_service: str, reference_images: list[str]) -> 
     """Return provider-facing model identifier for routing logs."""
     if img_service == "nano-banana-2-lite":
         return "nano-banana-2-lite"
-    if img_service == "banana_2":
+    if img_service in {"banana_2", "banana_2_classic"}:
         return "nano-banana-2"
     if img_service in {"banana_pro", "nanobanana"}:
         return "nano-banana-pro"
@@ -504,6 +505,12 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 
 def _get_max_image_references(img_service: str | None) -> int:
     normalized = str(img_service or "").strip()
+    if normalized == "banana_2":
+        from bot.services.neironych_nano_banana_admin_service import (
+            NeironychNanoBananaAdminService,
+        )
+
+        return NeironychNanoBananaAdminService.MAX_REFERENCES
     if normalized == "seedream_55":
         return 10
     if normalized == "seedream_55_layers":
@@ -1259,7 +1266,7 @@ def _prepare_banana_reference_images(
     max_refs = (
         5 if img_service in {"seedream_edit", "seedream_5_pro"}
         else _get_max_image_references(img_service)
-        if img_service in {"seedream_55", "seedream_55_layers"}
+        if img_service in {"seedream_55", "seedream_55_layers", "banana_2"}
         else 8
     )
     direct_refs = [
@@ -1297,6 +1304,7 @@ def _resolve_image_unit_cost(
         "nano_banana_pro",
         "nano-banana-pro",
         "banana_2",
+        "banana_2_classic",
         "nanobanana",
     }:
         return QUALITY_COSTS.get(quality_upper, 2)
@@ -1473,6 +1481,9 @@ async def _start_image_generation_task(
         ref for ref in reference_images if not is_reference_contact_sheet_url(ref)
     ]
     original_reference_count = len(reference_images)
+    if runtime_img_service in {"banana_2", "banana_2_classic"} and len(source_reference_images) > _get_max_image_references(runtime_img_service):
+        return {"status": "failed", "task_id": None, "runtime_img_service": runtime_img_service,
+                "error": "reference_limit_exceeded"}
     reference_images = _prepare_banana_reference_images(
         runtime_img_service, reference_images, prompt
     )
@@ -1599,7 +1610,7 @@ async def _start_image_generation_task(
                 raise RuntimeError("native_image_intent_not_persisted")
             await db.commit()
 
-    if runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
+    if runtime_img_service in {"banana_2", "banana_2_classic", "nano-banana-2-lite"}:
         image_callback_url = (
             config.kie_market_notification_url
             if runtime_img_service == "nano-banana-2-lite" and config.WEBHOOK_HOST
@@ -3585,6 +3596,11 @@ async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContex
     })
     await _show_image_references_screen(callback, state)
     await callback.answer()
+
+
+@router.callback_query(F.data == "main_img_banana_2_classic")
+async def show_main_img_banana_2_classic(callback: types.CallbackQuery, state: FSMContext):
+    await _open_image_model_from_main(callback, state, model="banana_2_classic")
 
 
 @router.callback_query(F.data == "main_img_nano_banana_2_lite")
@@ -6101,6 +6117,18 @@ async def handle_model_banana_pro(callback: types.CallbackQuery, state: FSMConte
 async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext):
     """Выбор модели Nano Banana 2.1."""
     await state.update_data(img_service="banana_2")
+    data = await state.get_data()
+    if data.get("img_flow_step") == "select_model":
+        await state.update_data(img_flow_step="upload_refs")
+        await _show_image_references_screen(callback, state)
+    else:
+        await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "model_banana_2_classic")
+async def handle_model_banana_2_classic(callback: types.CallbackQuery, state: FSMContext):
+    await state.update_data(img_service="banana_2_classic")
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
         await state.update_data(img_flow_step="upload_refs")
