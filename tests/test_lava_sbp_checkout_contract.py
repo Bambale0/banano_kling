@@ -171,7 +171,7 @@ def test_miniapp_payment_ui_has_separate_card_and_sbp_actions() -> None:
     assert "handleTopup(pkg.id, 'lava_sbp')" in source
     assert "handleTopup(pkg.id, 'lava_foreign_card')" in source
     assert "handleTopup(pkg.id, 'lava_foreign_paypal')" in source
-    assert "Картой" in source
+    assert "handleTopup(pkg.id, 'freekassa_card')" not in source
     assert "СБП" in source
     assert "Зарубежная / СНГ" in source
     assert "Резерв · зарубежная" in source
@@ -190,7 +190,6 @@ def test_text_bot_uses_lava_first_robokassa_hidden_and_kassa_reserve() -> None:
     for callback in (
         'callback_data=f"buy_lava_card_{package_id}"',
         'callback_data=f"buy_lava_sbp_{package_id}"',
-        'callback_data=f"freekassa_card_{package_id}"',
         'callback_data=f"freekassa_sbp_{package_id}"',
         'callback_data=f"buy_lava_foreign_card_{package_id}"',
         'callback_data=f"buy_lava_foreign_paypal_{package_id}"',
@@ -199,9 +198,7 @@ def test_text_bot_uses_lava_first_robokassa_hidden_and_kassa_reserve() -> None:
     assert "💳 Lava.top · карта" in source
     assert "⚡ Lava.top · СБП" in source
     assert "💳 СБП / карта · Robokassa" not in source
-    assert source.index("💳 Lava.top · карта") < source.index(
-        "↩️ Резерв · KASSA · карта"
-    )
+    assert 'callback_data=f"freekassa_card_{package_id}"' not in source
     assert source.index("⚡ Lava.top · СБП") < source.index(
         "↩️ Резерв · KASSA · СБП"
     )
@@ -226,7 +223,7 @@ def test_freekassa_legacy_provider_keyboard_prefers_lava_and_preserves_reserve()
     assert source.index('text="💳 Lava.top"') < source.index(
         'text="↩️ Резерв · KASSA"'
     )
-    assert 'callback_data=f"freekassa_card_{package_id}"' in source
+    assert 'callback_data=f"freekassa_card_{package_id}"' not in source
     assert 'callback_data=f"freekassa_sbp_{package_id}"' in source
     assert 'provider="freekassa"' in callback_block
     assert "create_transaction(" in callback_block
