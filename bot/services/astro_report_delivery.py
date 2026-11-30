@@ -110,7 +110,7 @@ class AstroTelegramDelivery:
             await self._finish(job_id=job_id, event_kind=event_kind, now=now,
                                status="cancelled", attempts=attempts)
             return True
-        if owner_id <= 0 or not self.is_admin(owner_id):
+        if owner_id <= 0 or not (self.is_admin(owner_id) or state.get("payment_state") in ("captured", "refunded")):
             await self._finish(job_id=job_id, event_kind=event_kind, now=now,
                                status="failed", attempts=attempts,
                                error_code="owner_not_authorized")
@@ -134,7 +134,8 @@ class AstroTelegramDelivery:
                 # Rendering yields the loop: recheck deletion, expiry and revocation.
                 current_now = now + int(time.monotonic() - started)
                 current = await self.jobs.status(owner_id=owner_id, job_id=job_id, now=current_now)
-                if current is None or current.get("status") != "completed" or not self.is_admin(owner_id):
+                if (current is None or current.get("status") != "completed"
+                        or not (self.is_admin(owner_id) or current.get("payment_state") == "captured")):
                     await self._finish(job_id=job_id, event_kind=event_kind, now=current_now,
                                        status="cancelled", attempts=attempts)
                     return True
@@ -153,7 +154,8 @@ class AstroTelegramDelivery:
                     chat_id=owner_id,
                     text=("⚠️ Не удалось завершить ИИ-разбор Astro. "
                           "Проверьте статус в Mini App → Мои предыдущие отчёты. "
-                          "Баланс не списан."),
+                          + ("Зарезервированные бананы возвращены." if state.get("payment_state") == "refunded"
+                              else "Баланс не списан.")),
                 ), timeout=self.timeout_seconds)
             else:
                 raise ValueError("Unknown delivery kind")

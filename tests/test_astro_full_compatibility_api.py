@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
+from bot import astro_api, miniapp
 from bot import astro_full_compatibility_api as api
-from bot import miniapp
 from bot.services.astro_chart_core import AstroChartUnavailable
 from bot.services.astro_places import AstroPlacesUnavailable
 
@@ -35,7 +35,7 @@ def auth(monkeypatch, *, platform="telegram", enabled=True):
         return 911, {"platform": platform}
     monkeypatch.setattr(miniapp, "_get_user_context", context)
     status = {"enabled": enabled}
-    monkeypatch.setattr(api.config, "is_admin", lambda actor: actor == 911 and status["enabled"])
+    monkeypatch.setattr(astro_api.config, "is_admin", lambda actor: actor == 911 and status["enabled"])
     return status
 
 

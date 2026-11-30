@@ -15,6 +15,7 @@ from bot.services.media_input_utils import (
     reference_upload_owner_telegram_id,
     resolve_reference_source,
 )
+from bot.services.seedance_reference_binding import missing_seedance_reference_tags
 
 IMAGE_LIST_KEYS = ("reference_images", "reference_image_urls")
 VIDEO_LIST_KEYS = ("v_reference_videos", "reference_videos", "reference_video_urls", "video_references")
@@ -137,14 +138,33 @@ def active_video_recipe(task: dict[str, Any]) -> dict[str, Any]:
     videos: list[dict[str, Any]] = []
     audio: list[str] = []
     if model == "seedance_2_5":
+        legacy_images = _list(data, IMAGE_LIST_KEYS)
         if not scenario:
-            scenario = "multimodal" if _list(data, IMAGE_LIST_KEYS) or _list(data, VIDEO_LIST_KEYS) else "first_frame" if _first(data, FIRST_KEYS) else "text"
+            scenario = (
+                "multimodal"
+                if legacy_images or _list(data, VIDEO_LIST_KEYS)
+                else "first_frame"
+                if _first(data, FIRST_KEYS)
+                else "text"
+            )
+        if scenario == "imgtxt" and not declared_scenario and legacy_images:
+            missing_without_images = missing_seedance_reference_tags(
+                str(task.get("prompt") or ""),
+                image_count=0,
+                video_count=0,
+                audio_count=0,
+            )
+            if any(tag.startswith("@Image") for tag in missing_without_images):
+                # Old generic Seedance records used ``imgtxt`` even when the
+                # provider prompt explicitly bound the selected photo as
+                # @Image1. Replaying that photo as a first frame leaves the tag
+                # unbound, so retain the original multimodal provider contract.
+                scenario = "multimodal"
         if scenario in {"imgtxt", "video"}:
             scenario = "first_frame" if scenario == "imgtxt" else "multimodal"
         if scenario in {"first_frame", "first_last"}:
             first = _first(data, FIRST_KEYS)
             # Generic I2V promotes a sole selected photo to the start frame.
-            legacy_images = _list(data, IMAGE_LIST_KEYS)
             if not first and not declared_scenario and data.get("v_type") == "imgtxt" and len(legacy_images) == 1:
                 first = legacy_images[0]
             last = _first(data, LAST_KEYS)
@@ -343,6 +363,7 @@ def video_repeat_descriptors(
 
 def merge_typed_video_inputs(
     task: dict[str, Any], body: dict[str, Any], normalized: dict[str, Any],
+    *, allow_missing_seedance_frames: bool = False,
 ) -> dict[str, Any]:
     if any(body.get(key) for key in PROVIDER_ASSET_KEYS):
         raise VideoRepeatContractError("Сохранённые аудио и персонажи провайдера не входят в этот договор повтора.")
@@ -359,6 +380,11 @@ def merge_typed_video_inputs(
     # are neither published nor reused unless explicitly granted as fixed.
     fields = task.get("_repeat_choice_fields") or []
     image_fields = [item for item in fields if item.get("image_choices")]
+    frames_optional = (
+        allow_missing_seedance_frames and not identity and not image_fields
+        and plan["model"] == "seedance_2_5" and plan["scenario"] in {"first_frame", "first_last"}
+        and normalized.get("seedance25_video_editing", False) is False
+    )
     selected_by_key: dict[str, str] = {}
     if image_fields:
         from bot.repeat_personalization import (
@@ -429,7 +455,8 @@ def merge_typed_video_inputs(
             and not any(slot["binding"] == "upload" for slot in slots)
         )
         required_count = sum(slot["binding"] == "upload" for slot in slots) + int(needs_personal_photo)
-        if len(uploads) != required_count:
+        may_omit = frames_optional and kind == "images" and len(uploads) < required_count
+        if len(uploads) != required_count and not may_omit:
             raise VideoRepeatContractError(
                 "Добавьте своё фото для повтора." if needs_personal_photo
                 else "Добавьте по одному файлу для каждого заменяемого места в публикации."
@@ -465,7 +492,9 @@ def merge_typed_video_inputs(
             elif slot["binding"] == "choice":
                 value = selected_by_key[slot["choice_key"]]
             else:
-                value = next(iterator)
+                value = next(iterator, None) if may_omit else next(iterator)
+                if value is None:
+                    continue
             if kind == "videos" or slot["role"] == "reference":
                 result[field].append(value)
             elif slot["role"] == "first_frame":

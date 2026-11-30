@@ -39,7 +39,7 @@ MODEL_LABELS = {
     "seedance_2": "Seedance 2.0", "seedance_2_5": "Seedance 2.5",
     "wan_3": "Wan 3.0", "wan_3_prime": "Wan 3.0 Prime",
     "nano-banana-pro": "Nano Banana Pro",
-    "banana_2": "Nano Banana 2",
+    "banana_2": "Nano Banana 2.1",
     "seedream_5_pro": "Seedream 5 Pro",
     "seedream_55": "Seedream 5.5",
     "genjutsu/motion_transfer": "Genjutsu · Motion Transfer",
