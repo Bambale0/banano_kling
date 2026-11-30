@@ -810,7 +810,7 @@ async def test_share_to_feed_publishes_only_selected_typed_references(tmp_path, 
     monkeypatch.setattr(
         database,
         "_is_feed_result_url_available",
-        lambda row, url: "face.png" not in url and original_availability(row, url),
+        lambda row, url, **kwargs: "face.png" not in url and original_availability(row, url, **kwargs),
     )
     shifted_card = await database.get_feed_generation_card(
         "feed-selected-refs",
