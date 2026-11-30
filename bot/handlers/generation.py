@@ -3562,7 +3562,13 @@ async def show_main_img_banana_pro(callback: types.CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data == "main_img_banana_2")
 async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    await _open_image_model_from_main(callback, state, model="banana_2")
+    """Start a fresh public Banana 2.1 photo flow from the main menu."""
+    await state.set_data({
+        **_default_image_flow_data(img_flow_step="upload_refs"),
+        "img_service": "banana_2",
+    })
+    await _show_image_references_screen(callback, state)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "main_img_nano_banana_2_lite")
@@ -6077,7 +6083,7 @@ async def handle_model_banana_pro(callback: types.CallbackQuery, state: FSMConte
 
 @router.callback_query(F.data == "model_banana_2")
 async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    """Выбор модели Banana 2."""
+    """Выбор модели Nano Banana 2.1."""
     await state.update_data(img_service="banana_2")
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
@@ -6508,7 +6514,7 @@ async def start_image_generation(callback: types.CallbackQuery, state: FSMContex
         model_name = "🚀 Z-Image Turbo LoRA"
         model_cost = str(preset_manager.get_generation_cost("z_image_turbo"))
     else:  # banana_2 / fallback banana family
-        model_name = "🍌 Nano Banana 2"
+        model_name = "🍌 " + get_image_model_label("banana_2")
         model_cost = str(preset_manager.get_generation_cost("banana_2"))
 
     # Шаг 1: Загрузка референсов
