@@ -15,12 +15,12 @@ from bot.services.astro_report_pipeline import (
 # Source-derived report sections, excluding computation input and format-only chapters.
 REPORT_SPECS = {
     "natal": (30, 11_000),
-    "compatibility": (25, 10_000),
-    "karma": (17, 765),
-    "year": (29, 12_000),
-    "month": (23, 5_000),
-    "solar": (17, 765),
-    "lunar": (10, 405),
+    "compatibility": (13, 3_900),
+    "karma": (13, 2_600),
+    "year": (13, 2_600),
+    "month": (11, 2_200),
+    "solar": (13, 2_600),
+    "lunar": (8, 640),
 }
 
 
@@ -31,7 +31,7 @@ def test_full_owner_spec_coverage_and_minimum_words(service_id, expected):
     assert len(plan.sections) == expected_count
     assert plan.min_total_words == expected_min
     assert sum(s.min_words for s in plan.sections) >= expected_min
-    start_section = 1 if service_id in ("natal", "lunar", "solar", "karma") else 3
+    start_section = 1
     assert [s.id for s in plan.sections] == [
         f"section_{i:02d}" for i in range(start_section, expected_count + start_section)
     ]
@@ -60,9 +60,9 @@ def test_real_lunar_calendar_requires_every_date_and_handles_leap_year():
         "days": [{"date": f"2024-02-{day:02d}"} for day in range(1, 30)],
     }
     full = _expand_period_sections(plan, facts)
-    assert len(full) == 9  # Generic lunar calendar: no natal-only chapter.
-    assert full[2].id == "section_03"
-    assert not any(section.id.startswith("day_") for section in full)
+    assert len(full) == len(plan.sections) + 29
+    assert [s.id for s in full if s.id.startswith("day_")] == [f"day_202402{d:02d}" for d in range(1, 30)]
+    assert full[-1] == plan.sections[-1]
 
     for bad in (
         facts["days"][:-1], facts["days"] + [facts["days"][-1]],
@@ -81,17 +81,19 @@ def test_yearly_months_require_exact_twelve_calculated_rows():
     }
     result = _expand_period_sections(plan, facts)
     assert len(result) == len(plan.sections) + 12
-    assert result[-1].id == "month_20261201"
+    assert result[-2].id == "month_20261201"
+    assert result[-1] == plan.sections[-1]
     with pytest.raises(AstroReportError, match="неполны|дублированы|перепутаны"):
         _expand_period_sections(plan, {**facts, "samples": facts["samples"][:11]})
     with pytest.raises(AstroReportError, match="Отсутствуют"):
         _expand_period_sections(plan, {**facts, "samples": None})
 
 
-def test_new_solar_never_expands_synthetic_month_sections():
+def test_archived_solar_never_expands_synthetic_month_sections():
     from bot.services.astro_report_pipeline import _expand_period_sections
 
-    plan = load_report_plan("solar")
+    archive = Path(__file__).resolve().parents[1] / "bot/astro_report_plans_pre_20261130_legacy.json"
+    plan = load_report_plan("solar", path=archive)
     assert plan.dynamic_period is None
     assert _expand_period_sections(plan, {"period": "2026"}) == plan.sections
 

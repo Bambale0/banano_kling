@@ -87,13 +87,18 @@ def test_seven_services_have_versioned_long_report_plans():
             assert loaded.min_total_words == 11_000
             assert len(loaded.sections) == 30
         elif name == "lunar":
-            assert loaded.min_total_words == 405
-            assert len(loaded.sections) == 10
-        elif name in ("solar", "karma"):
-            assert loaded.min_total_words == 765
-            assert len(loaded.sections) == 17
-        else:
-            assert loaded.min_total_words >= 5000
+            assert loaded.min_total_words == 640
+            assert len(loaded.sections) == 8
+            assert loaded.dynamic_period.kind == "day"
+        elif name in ("solar", "karma", "year"):
+            assert loaded.min_total_words == 2600
+            assert len(loaded.sections) == 13
+        elif name == "compatibility":
+            assert loaded.min_total_words == 3900
+            assert len(loaded.sections) == 13
+        elif name == "month":
+            assert loaded.min_total_words == 2200
+            assert len(loaded.sections) == 11
 
 
 def test_complete_report_has_stable_fingerprint_and_no_fictional_state():
@@ -554,5 +559,6 @@ def test_full_31_day_month_above_old_fact_cap_reaches_provider(monkeypatch):
     provider = FullProvider()
     report = compose(given_plan=month, given_facts=source, provider=provider)
     assert report["status"] == "completed"
-    assert len(provider.calls) == len(month.sections) + 31
-    assert provider.calls[-1] == "day_20261231"
+    assert len(provider.calls) == len(month.sections)
+    assert provider.calls[-1] == month.sections[-1].id
+    assert any("Важные даты" in section.title for section in month.sections)

@@ -29,9 +29,10 @@ def test_real_local_solar_year_covers_12_intervals_across_dst_and_leap_day():
     assert all(datetime.fromisoformat(p["start_at_local"]).tzinfo for p in periods)
     plan = load_report_plan("solar")
     sections = _expand_period_sections(plan, facts)
-    assert plan.dynamic_period is None
-    assert len(sections) == len(plan.sections) == 17
-    assert not any(section.id.startswith("solar_month") for section in sections)
+    assert plan.dynamic_period.kind == "month"
+    assert len(sections) == len(plan.sections) + 12
+    assert [s.id for s in sections if s.id.startswith("solar_month_")] == [f"solar_month_{i:02d}" for i in range(1, 13)]
+    assert sections[-1] == plan.sections[-1]
 
 
 def test_forged_calendar_year_months_are_not_accepted_as_solar_intervals():
@@ -42,6 +43,8 @@ def test_forged_calendar_year_months_are_not_accepted_as_solar_intervals():
     archive = Path(__file__).resolve().parents[1] / "bot/astro_report_plans_solar_v2_legacy.json"
     with pytest.raises(AstroReportError):
         _expand_period_sections(load_report_plan("solar", path=archive), facts)
+    with pytest.raises(AstroReportError):
+        _expand_period_sections(load_report_plan("solar"), facts)
 
 
 def test_missing_return_time_cannot_create_fake_solar_intervals():

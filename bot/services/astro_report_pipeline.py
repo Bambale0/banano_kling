@@ -254,9 +254,9 @@ def _verified_report_facts(plan: ReportPlan, facts: dict) -> dict[str, Any]:
     catalog so a prompt upgrade cannot invalidate their encrypted checkpoints.
     """
     selected = _fact_catalog(facts)
-    if plan.service_id != "lunar" or not plan.version.startswith(
-        "3.0.0-astrology-pro-lunar-"
-    ):
+    if plan.service_id != "lunar" or not plan.version.startswith((
+        "3.0.0-astrology-pro-lunar-", "4.0.0-owner-lunar-",
+    )):
         return selected
 
     place = facts.get("calendar_place")
@@ -532,6 +532,13 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
     dynamic = plan.dynamic_period
     if dynamic is None:
         return plan.sections
+
+    def with_periods(period_sections: tuple[SectionSpec, ...]) -> tuple[SectionSpec, ...]:
+        # New owner plans explicitly place the closing synthesis after all
+        # periods. Preserve the exact section order of signed historical jobs.
+        if plan.version.startswith("4.0.0-owner-"):
+            return plan.sections[:-1] + period_sections + plan.sections[-1:]
+        return plan.sections + period_sections
     period = facts.get("period")
     if not isinstance(period, str):
         raise AstroReportError("Нет проверенного периода календаря.")
@@ -543,7 +550,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
         if facts.get("periods") != expected_rows or calculated["period"] != period:
             raise AstroReportError("Солярные месяцы не соответствуют точному возвращению.")
         rows = facts["periods"]
-        return plan.sections + tuple(SectionSpec(
+        return with_periods(tuple(SectionSpec(
             id=f"solar_month_{i + 1:02d}",
             title=f"{dynamic.title_prefix} {row['start_at_local']} — {row['end_at_local']}",
             instruction=(
@@ -552,7 +559,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
                 "а не прогноз точных астрономических событий."
             ),
             min_words=dynamic.min_words,
-        ) for i, row in enumerate(rows))
+        ) for i, row in enumerate(rows)))
     if dynamic.kind == "day":
         match = re.fullmatch(r"([0-9]{4})-(0[1-9]|1[0-2])", period)
         if not match:
@@ -584,7 +591,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
             ". Если нет персональных данных, не создавай фальшивый прогноз.",
             min_words=dynamic.min_words,
         ))
-    return plan.sections + tuple(expanded)
+    return with_periods(tuple(expanded))
 
 
 async def compose_report(
