@@ -353,7 +353,9 @@ async def test_genjutsu_creator_editor_rejects_fractional_step_rate(editor):
     "model,quality,value",
     [
         ("nano-banana-pro", "4K", "1.5"),
+        ("banana_2", "1K", "1.1"),
         ("banana_2", "2K", "1.25"),
+        ("banana_2", "4K", "1.5"),
         ("seedream_5_pro", "high", "2.25"),
         ("seedream_55", "2K", "1.75"),
     ],
@@ -366,7 +368,8 @@ async def test_creator_editor_supports_image_model_prices(
     await click(state, cb, "prices")
     text = cb.message.edit_text.await_args.args[0]
     assert "Nano Banana Pro" in text
-    assert "Nano Banana 2" in text
+    for banana_quality in ("1K", "2K", "4K"):
+        assert f"Nano Banana 2.1 · {banana_quality}" in text
     assert "Seedream 5 Pro" in text
     await click(state, cb, "rate", model, quality)
     await admin.creator_tariff_message(message(value), state)
