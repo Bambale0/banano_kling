@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from bot.services.astro_report_pipeline import (
-    _expand_period_sections, load_report_plan, report_fingerprint,
+    _expand_period_sections,
+    load_report_plan,
+    report_fingerprint,
 )
 from bot.services.astro_report_worker import resolve_astro_job_plan
 from tests.test_astro_seven_complete_reports import fixtures
