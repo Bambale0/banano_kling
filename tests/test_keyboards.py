@@ -1488,6 +1488,9 @@ def test_public_banana_21_shortcut_and_photo_picker(monkeypatch):
     assert len(selected) == 1
     assert "Nano Banana 2.1" in selected[0].text
     assert get_image_model_label("banana_2") == "Nano Banana 2.1"
+    classic = [btn for btn in buttons if btn.callback_data == "model_banana_2_classic"]
+    assert len(classic) == 1
+    assert get_image_model_label("banana_2_classic") == "Nano Banana 2"
 
     settings = keyboards_module.get_create_image_keyboard(current_service="banana_2")
     callbacks = {btn.callback_data for row in settings.inline_keyboard for btn in row}
