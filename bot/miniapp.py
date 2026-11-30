@@ -679,6 +679,32 @@ IMAGE_MODELS = (
         },
     },
     {
+        "id": "banana_2_classic",
+        "label": "Nano Banana 2",
+        "description": "Классическая Nano Banana 2",
+        "cost": preset_manager.get_generation_cost("banana_2"),
+        "ratios": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "4:5",
+            "5:4",
+            "3:2",
+            "2:3",
+            "21:9",
+        ],
+        "requires_reference": False,
+        "max_references": 8,
+        "qualities": ["1K", "2K", "4K"],
+        "quality_costs": {
+            "1K": QUALITY_COSTS["1K"],
+            "2K": QUALITY_COSTS["2K"],
+            "4K": QUALITY_COSTS["4K"],
+        },
+    },
+    {
         "id": "seedream_edit",
         "label": "Seedream 4.5 Edit",
         "description": "Сильный edit по исходникам",
@@ -745,7 +771,7 @@ def _resolve_image_unit_cost(
             tariff=tariff,
         )
     quality_value = str(img_quality or "").strip()
-    if img_service in ("banana_pro", "banana_2"):
+    if img_service in ("banana_pro", "banana_2", "banana_2_classic"):
         return QUALITY_COSTS.get(
             quality_value,
             QUALITY_COSTS.get(
