@@ -1,3 +1,9 @@
+## 2026-11-30 — public Telegram Nano Banana 2.1 entry
+
+- Baseline: `ad2b2318842040d3c032a9056e8cc7e47769fa70`. PR #723 merged the public native route under `banana_2`. Audit confirmed the model picker still said Nano Banana 2 and `main_img_banana_2` had a handler but no main-menu button. The existing direct handler skipped optional reference selection; the standard photo FSM already supports references, ratio, quality and tariff-aware cost.
+- Add a public shortcut and use shared display label in picker and settings; initialize a fresh draft (no inherited repeat metadata), reuse the existing optional-reference -> configuration -> prompt flow. Preserve model IDs, provider/rollback flags, existing reference policy, price resolution, charge/refund and delivery. No migration or Mini App/backend API change.
+- Regression tests committed first: public/admin visibility, picker label and stable callback, quality and format controls, fresh draft and reference step. Test execution pending protected CI; no paid generation or deployed SHA verification yet. Release via protected native auto-merge only, then verify Telegram and production image SHA.
+
 ## 2026-11-29 — public Nano Banana 2.1 / Neironych primary
 
 - Start from tanyapi ae40b57f9c4995131df514e41a29b5260e00a7da. Existing admin-only native adapter shipped via #720; public ID banana_2 currently routed through separate KIE/RenderGrid/Nexus paths; browser directly uses queued create_task. Do not change Pro/Lite, pricing, catalog IDs or legacy pending-task polling.
