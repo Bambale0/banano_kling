@@ -226,8 +226,11 @@ async def test_classic_without_native_intent_uses_legacy_route():
 
 def test_catalog_and_preparation_keep_classic_separate_from_native():
     from bot import miniapp
-    from bot.handlers.generation import _get_max_image_references, _prepare_banana_reference_images
     from bot.creator_tariff import image_quality_rates
+    from bot.handlers.generation import (
+        _get_max_image_references,
+        _prepare_banana_reference_images,
+    )
 
     models = {model["id"]: model for model in miniapp.IMAGE_MODELS}
     assert models["banana_2"]["label"] == "Nano Banana 2.1"
