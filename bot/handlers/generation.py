@@ -506,7 +506,9 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 def _get_max_image_references(img_service: str | None) -> int:
     normalized = str(img_service or "").strip()
     if normalized == "banana_2":
-        from bot.services.neironych_nano_banana_admin_service import NeironychNanoBananaAdminService
+        from bot.services.neironych_nano_banana_admin_service import (
+            NeironychNanoBananaAdminService,
+        )
 
         return NeironychNanoBananaAdminService.MAX_REFERENCES
     if normalized == "seedream_55":
