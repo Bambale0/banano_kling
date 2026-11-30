@@ -162,10 +162,10 @@ export function ImageGeneratorForm({
     const bananaQualities = ['1K', '2K', '4K']
     if (
       (model.qualities?.length && !model.qualities.includes(selectedQuality)) ||
-      ((model.id === 'banana_pro' || model.id === 'banana_2') &&
+      ((model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic') &&
         !bananaQualities.includes(selectedQuality))
     ) {
-      const q = model.id === 'banana_pro' || model.id === 'banana_2' ? '2K' : model.qualities![0]
+      const q = model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic' ? '2K' : model.qualities![0]
       setSelectedQuality(q)
     }
     if (!(model.supports_nsfw_checker || model.id === 'seedream_edit' || model.id === 'flux_pro')) {
@@ -272,7 +272,7 @@ export function ImageGeneratorForm({
               onChange={setSelectedRatio}
             />
           </div>
-          {(model?.id === 'banana_pro' || model?.id === 'banana_2') ? (
+          {(model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic') ? (
             <div className="space-y-2">
               <label className="text-sm font-medium text-foreground">Качество</label>
               <QualitySelect

@@ -155,6 +155,11 @@ async def deliver_wan_result(bot: Any, record: dict[str, Any]) -> DeliveryOutcom
         caption += f"\nДлительность: <b>{float(seconds):g} с</b>"
     markup = _markup(task_id, url)
     kwargs = {"caption": caption, "parse_mode": "HTML", "reply_markup": markup}
+    # Use the dimensions of the actual persisted video, not the requested ratio.
+    video_kwargs = dict(kwargs)
+    width, height = record.get("result_width"), record.get("result_height")
+    if type(width) is int and type(height) is int and 0 < width <= 32768 and 0 < height <= 32768:
+        video_kwargs.update(width=width, height=height)
     durable = _managed_result_file(record)
     # Preflight available local data; S3-only data is protected by the rejection fallback.
     if durable and durable[1] > max_inline_video_bytes():
@@ -164,7 +169,7 @@ async def deliver_wan_result(bot: Any, record: dict[str, Any]) -> DeliveryOutcom
     if urlsplit(url).scheme in {"http", "https"}:
         try:
             sent = await asyncio.wait_for(bot.send_video(telegram_id, video=url,
-                supports_streaming=True, **kwargs), timeout=timeout)
+                supports_streaming=True, **video_kwargs), timeout=timeout)
             return _receipt(sent)
         except Exception as exc:  # noqa: BLE001 - classify uncertain Telegram outcomes without replay
             if _explicit_media_too_large(exc):
@@ -182,7 +187,7 @@ async def deliver_wan_result(bot: Any, record: dict[str, Any]) -> DeliveryOutcom
         local, _size = durable
         try:
             sent = await asyncio.wait_for(bot.send_video(telegram_id,
-                video=FSInputFile(local), supports_streaming=True, **kwargs), timeout=timeout)
+                video=FSInputFile(local), supports_streaming=True, **video_kwargs), timeout=timeout)
             return _receipt(sent)
         except Exception as exc:  # noqa: BLE001 - classify uncertain Telegram outcomes without replay
             if _explicit_media_too_large(exc):

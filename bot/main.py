@@ -907,7 +907,8 @@ def _get_task_model_label(model: str | None, task_type: str | None = None) -> st
         "gemini_omni_audio": "Gemini Omni Audio",
         "gemini_omni_character": "Gemini Omni Character",
         "banana_pro": "Banana Pro",
-        "banana_2": "Banana 2",
+        "banana_2": "Banana 2.1",
+        "banana_2_classic": "Banana 2",
         "nano-banana-2-lite": "Nano Banana 2 Lite 🔥",
         "seedream_edit": "Seedream 4.5",
         "seedream_5_pro": "Seedream 5 Pro",
@@ -2307,6 +2308,7 @@ def _is_retryable_kie_timeout_failure(task, fail_code, fail_msg) -> bool:
         "banana_pro",
         "nanobanana",
         "banana_2",
+        "banana_2_classic",
         "nano-banana-2-lite",
         "seedream_edit",
         "seedream_5_pro",
@@ -2522,6 +2524,7 @@ async def _retry_transient_kie_image_failure(task, failed_task_id: str) -> str |
         "banana_pro",
         "nanobanana",
         "banana_2",
+        "banana_2_classic",
         "nano-banana-2-lite",
         "seedream_edit",
         "seedream_5_pro",
@@ -2569,7 +2572,7 @@ async def _retry_transient_kie_image_failure(task, failed_task_id: str) -> str |
                 quality=str(request_data.get("img_quality") or "basic"),
                 callBackUrl=callback_url,
             )
-    elif runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
+    elif runtime_img_service in {"banana_2", "banana_2_classic", "nano-banana-2-lite"}:
         from bot.services.nano_banana_2_service import nano_banana_2_service
 
         retry_callback_url = (
@@ -2642,7 +2645,7 @@ async def _retry_nexus_banana_image_failure(
     runtime_img_service = (
         request_data.get("img_service") or getattr(task, "model", None) or ""
     ).strip()
-    if runtime_img_service not in {"banana_pro", "banana_2"}:
+    if runtime_img_service not in {"banana_pro", "banana_2", "banana_2_classic"}:
         return None
 
     if str(request_data.get("provider") or "").strip().lower() != "nexus":
@@ -2673,7 +2676,7 @@ async def _retry_nexus_banana_image_failure(
     resolution = str(request_data.get("img_quality") or "2K").upper()
     callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
 
-    if runtime_img_service == "banana_2":
+    if runtime_img_service in {"banana_2", "banana_2_classic"}:
         from bot.services.nano_banana_2_service import nano_banana_2_service
 
         new_task_id = await nano_banana_2_service.create_task(

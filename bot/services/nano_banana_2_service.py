@@ -535,12 +535,18 @@ class NanoBanana2Service:
             )
             if native_result is not None:
                 return native_result
+            # Do not let a legacy provider silently discard native-only references.
+            if len(image_input or []) > MAX_IMAGE_INPUTS:
+                return {"error": "reference_limit_exceeded", "retryable": False}
             # Only a pre-submission miss is safe to route to KIE.
             task_id = await self.create_task(
                 clean_prompt, image_input, aspect_ratio, resolution,
                 output_format, callback_url, model=model,
             )
             return {"task_id": task_id, "provider": "kie", "provider_model": "nano-banana-2"} if task_id else None
+
+        if len(image_input or []) > MAX_IMAGE_INPUTS:
+            return {"error": "reference_limit_exceeded", "retryable": False}
 
         primary_result: Optional[Dict] = None
         if hasattr(self.primary_provider, "generate_image"):

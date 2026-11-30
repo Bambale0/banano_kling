@@ -1072,7 +1072,11 @@ class Wan3PrimeLifecycle:
                     )
                 else:
                     outcome = (
-                        await deliver_wan_result(bot, dict(row))
+                        await deliver_wan_result(bot, {
+                            **dict(row),
+                            "result_width": task_metadata.get("result_width"),
+                            "result_height": task_metadata.get("result_height"),
+                        })
                         if allowed
                         else DeliveryOutcome(
                             "unavailable",
@@ -1149,10 +1153,13 @@ class Wan3PrimeLifecycle:
             await reject_invalid_result(row["internal_task_id"])
             return False
         result_seconds = None
+        result_width = result_height = None
         if self.probe is not None:
             try:
                 info = await self.probe.probe_file(local_path, kind="video")
                 result_seconds = info.duration_seconds
+                result_width = getattr(info, "width", None)
+                result_height = getattr(info, "height", None)
             except (ImportError, AttributeError, ValueError):
                 result_seconds = None
         if result_seconds is None or not math.isfinite(float(result_seconds)) or float(result_seconds) <= 0:
@@ -1238,6 +1245,8 @@ class Wan3PrimeLifecycle:
                 "stable_task_id": row["internal_task_id"],
                 "settled_cost": charge,
                 "actual_duration_seconds": float(result_seconds),
+                "result_width": result_width,
+                "result_height": result_height,
                 "billing_status": "settled",
                 "provider_duration_exceeded_reserve": actual_billable > float(quote['billable_seconds_reserved']) + 0.05,
             })

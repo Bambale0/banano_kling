@@ -155,9 +155,15 @@ def test_build_exception_releases_shared_font_guard(monkeypatch):
     read(render_astro_pdf(report("После ошибки"), deadline=monotonic() + 2))
 
 
-def test_unsupported_glyph_fails_closed_instead_of_delivering_empty_boxes():
-    with pytest.raises(ValueError, match='unsupported glyph'):
-        render_astro_pdf(report('\u9fff'))
+def test_math_glyphs_from_completed_reports_do_not_block_pdf():
+    _, text = read(render_astro_pdf(report('Орбис −3°, расстояние ≈ 2°')))
+    assert 'Орбис -3°, расстояние ~ 2°' in text
+
+
+def test_unsupported_glyph_is_explicit_and_never_silently_lost():
+    _, text = read(render_astro_pdf(report('До \u9fff после')))
+    assert 'До [U+9FFF] после' in text
+    assert 'Последний раздел не потерян.' in text
 
 
 @pytest.mark.parametrize("word_count", [10_000, 30_000])

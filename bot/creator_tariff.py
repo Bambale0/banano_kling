@@ -36,6 +36,7 @@ CREATOR_IMAGE_ALIASES = {
     "nano_banana_pro": "nano-banana-pro",
     "nano-banana-pro": "nano-banana-pro",
     "banana_2": "banana_2",
+    "banana_2_classic": "banana_2",
     "nano_banana_2": "banana_2",
     "nano-banana-2": "banana_2",
     "nanobanana": "nano-banana-pro",
