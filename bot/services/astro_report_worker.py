@@ -46,6 +46,9 @@ _ARCHIVED_KARMA_PLAN_PATHS = (
 )
 
 
+_PRE_20261130_PLAN_PATH = Path(__file__).resolve().parents[1] / "astro_report_plans_pre_20261130_legacy.json"
+
+
 def resolve_astro_job_plan(job: ClaimedAstroJob, secret: str) -> tuple[ReportPlan, str | None]:
     """Match an encrypted job's exact immutable prompt and section contract.
 
@@ -55,6 +58,8 @@ def resolve_astro_job_plan(job: ClaimedAstroJob, secret: str) -> tuple[ReportPla
     """
     latest = load_report_plan(job.service_id)
     candidates = [latest]
+    if job.service_id in ("compatibility", "karma", "year", "month", "solar", "lunar"):
+        candidates.append(load_report_plan(job.service_id, path=_PRE_20261130_PLAN_PATH))
     if job.service_id == "natal":
         candidates.extend(load_report_plan("natal", path=p) for p in _ARCHIVED_NATAL_PLAN_PATHS)
     elif job.service_id == "lunar":
