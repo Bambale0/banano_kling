@@ -3663,3 +3663,23 @@ private references and browser-provided actor information fail closed.
 - Production targeted remediation on the existing journaled migration helper: run `wan3-trend-origin-20261130`; both JSON columns updated in the same row transaction, 51 rows / 102 journal cells, residual dry-run 0. No balance, price, file deletion, provider or payment changes. Prior quote hashes expire because source revisions change; reopen a stale repeat. Do not roll back one column independently.
 - Production read-only quote smoke with non-admin actor and valid owned image: trend 2067 / 10.702 input seconds / 13 output / 47.5 credits, 2048 / 14.832 / 13 / 55.5, 2068 / 13.027 / 13 / 52. All 480P/adaptive/audio, empty edit text, 3/3 accepted. No provider POST, debit or delivery test.
 - Prevent recurrence: include the missing target in migration CLI; add unit and isolated PostgreSQL rollback coverage. Log safe structured quote failures with actor/request/source/model/status and fixed reason code, never prompt/auth/URLs. Protected CI and exact deployed SHA verification pending.
+
+## 2026-11-28 — P1 Telegram latency / public feed hydration
+
+- Baseline 7cc00d6927e989e160927f50c6934dc5d3d6c5f9; production was 25af12d2.
+- Live evidence: 873 S3 materializations in 15 minutes, S3 HTTP pool warnings,
+  Telegram handler max 468496 ms, queue max 52246 ms; PostgreSQL/Redis
+  transient errors also observed. One contributing cause is feed card
+  serialization downloading originals and even non-exposed references.
+- Use existing non-hydrating presence checks only in feed card serialization;
+  retain TTL, actual media reads, publication/repeat hydration and visibility.
+  No schema, pricing, payment, provider or storage object changes.
+- Red: two regressions failed on original code. Green: 35 focused tests passed
+  (feed preview latency, history HEAD, reference media, repeat scenario,
+  publication scope), using the host test venv with project env disabled.
+- Rollout: protected tanyapi squash auto-merge and normal CI/CD; verify exact
+  production SHA, health, Telegram handler/queue latency and S3 traffic.
+  Production had already partially recovered before the fix; avoid an
+  unnecessary manual restart while the bot is receiving updates.
+
+- 2026-11-30: reconciled PR #717 against production 2e45c19864203b909eaf8b50d28e74a08d4f4b93; preserved current ledger and reapplied only the reviewed feed-card and regression-test changes. New CI and production verification pending.
