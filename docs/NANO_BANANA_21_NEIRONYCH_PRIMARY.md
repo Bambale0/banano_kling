@@ -34,3 +34,12 @@ Verification: `tests/test_neironych_nano_banana_primary.py`, protected CI,
 exact production image SHA, read-only routing and catalog check; paid
 generation/delivery smoke must be recorded separately and must not be
 inferred from CI alone.
+
+## Telegram entry point
+
+The main text-bot menu includes a public «🍌 Nano Banana 2.1» shortcut
+(`main_img_banana_2`). It creates a fresh image FSM draft and opens the
+standard optional-reference step; continue/skip leads to aspect ratio,
+1K/2K/4K, tariff-aware price and prompt. The photo model picker also displays
+Nano Banana 2.1 while retaining `model_banana_2` and the public ID `banana_2`.
+No new provider, tariff, balance, history or result-delivery path is introduced.
