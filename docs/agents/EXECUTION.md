@@ -3644,3 +3644,8 @@ private references and browser-provided actor information fail closed.
   subtests passed including isolated PostgreSQL journal, terminal status,
   rerun and rollback. Validate Nginx syntax, protected PR gates, exact
   production SHA, and rerun migration dry-run/route smoke.
+
+## 2026-11-30 — Banana 2.1 pricing presentation
+
+- Baseline `ad2b2318842040d3c032a9056e8cc7e47769fa70`; #723 preserves `banana_2` and #726 covers Telegram shortcut. Independent Creator 1K/2K/4K cells and actor-based quotes already exist; ordinary prices are shared with Pro through the existing resolution editor. Old labels hid this relationship.
+- Rename catalog and both admin surfaces; explicitly disclose shared standard rates. No config, tariff values, memberships, provider, settlement, migrations or routes changed. Regression tests committed first for all Creator quality edits, price display and actor rate resolution. Protected CI and production SHA verification pending.
