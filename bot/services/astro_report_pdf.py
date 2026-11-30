@@ -70,7 +70,7 @@ def _register_fonts() -> None:
 
 
 def _plain_markup(text: str, base_font: str) -> str:
-    """Escape text and select bundled glyphs; never silently emit .notdef boxes."""
+    """Escape text, select bundled glyphs, and explicitly represent unsupported characters."""
     coverage = [(name, pdfmetrics.getFont(name).face.charWidths)
                 for name in (base_font, "AstroSymbols", "AstroSymbols2", "AstroEmoji")]
     runs: list[str] = []
@@ -91,7 +91,13 @@ def _plain_markup(text: str, base_font: str) -> str:
             (name for name, widths in coverage if code in widths), None,
         )
         if name is None:
-            raise ValueError("Astro PDF contains an unsupported glyph")
+            # Keep mathematical meaning and make any other unrenderable codepoint
+            # explicit instead of discarding an otherwise completed paid report.
+            if current_font != base_font:
+                flush()
+                current_font = base_font
+            current.append({0x2212: "-", 0x2248: "~"}.get(code, f"[U+{code:04X}]"))
+            continue
         if name != current_font:
             flush()
             current_font = name
