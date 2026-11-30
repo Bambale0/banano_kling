@@ -80,6 +80,7 @@ def test_missing_s3_thumbnail_retries_on_next_request(monkeypatch, tmp_path):
 @pytest.mark.parametrize("viewer_id", [42, 99])
 def test_feed_card_does_not_download_originals_or_references(monkeypatch, viewer_id):
     import json
+
     from bot.services import media_input_utils
 
     base = "https://neuromixbot.com/uploads/"
