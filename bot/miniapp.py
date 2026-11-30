@@ -670,7 +670,7 @@ IMAGE_MODELS = (
             "21:9",
         ],
         "requires_reference": False,
-        "max_references": 8,
+        "max_references": 14,
         "qualities": ["1K", "2K", "4K"],
         "quality_costs": {
             "1K": QUALITY_COSTS["1K"],
