@@ -79,7 +79,6 @@ def test_reserve2_decorator_matches_production_flat_menu_order() -> None:
     markup = _decorate_text_payment_options(base, "optimal")
 
     assert _button_texts(markup) == [
-        "↩️ Резерв · KASSA · карта",
         "↩️ Резерв · KASSA · СБП",
         "↩️ Резерв · карта (Lava)",
         "↩️ Резерв · СБП (Lava)",
