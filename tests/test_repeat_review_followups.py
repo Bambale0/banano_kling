@@ -22,7 +22,7 @@ def test_telegram_slot_merge_accepts_unique_authorized_alias():
 async def test_central_launch_normalizes_private_alias_to_actual_provider_input(monkeypatch):
     author = await database.get_or_create_user(948001)
     viewer = await database.get_or_create_user(948002)
-    monkeypatch.setattr(database, "_is_feed_result_url_available", lambda *_args: True)
+    monkeypatch.setattr(database, "_is_feed_result_url_available", lambda *_args, **_kwargs: True)
     await database.add_generation_task(author.id, author.telegram_id, "alias-root", "image", "banana_pro",
         prompt="Synthetic recipe", request_data={"source_reference_images": [LEGACY]})
     await database.complete_video_task("alias-root", "https://example.test/result.png")
