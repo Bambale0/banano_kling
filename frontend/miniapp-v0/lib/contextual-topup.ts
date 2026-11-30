@@ -26,7 +26,7 @@ export function preferredProviderForPackage(
   if (platform === 'vk') return pkg.lava_offer_id ? 'lava_card' : null
   // Robokassa stays supported for existing invoices but is not offered for new purchases.
   if (pkg.lava_offer_id) return 'lava_card'
-  if (pkg.freekassa_enabled) return 'freekassa_card'
+  if (pkg.freekassa_enabled) return 'freekassa_sbp'
   return 'telegram_stars'
 }
 

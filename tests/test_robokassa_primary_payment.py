@@ -44,7 +44,7 @@ def test_miniapp_hides_robokassa_and_shows_lava_primary():
     tribute = source.index("handleTopup(pkg.id, 'tribute' as PaymentProvider)")
     assert lava_label < lava_card < kassa_reserve
     assert lava_label < lava_sbp < kassa_reserve < tribute
-    assert "handleTopup(pkg.id, 'freekassa_card')" in source
+    assert "handleTopup(pkg.id, 'freekassa_card')" not in source
     assert "handleTopup(pkg.id, 'freekassa_sbp')" in source
 
 
@@ -73,6 +73,7 @@ def test_text_bot_hides_robokassa_button_but_keeps_old_invoice_callbacks() -> No
     )
     callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
     assert callbacks[0] == "buy_lava_pro"
+    assert "freekassa_card_pro" not in callbacks
     assert "buy_robokassa_pro" not in callbacks
     source = _read("bot/handlers/robokassa_payments.py")
     assert 'F.data.startswith("buy_robokassa_")' in source
@@ -92,9 +93,9 @@ def test_text_bot_lava_is_first_and_robokassa_is_hidden() -> None:
         button.callback_data for row in keyboard.inline_keyboard for button in row
         if button.callback_data
     ]
-    assert callbacks[:4] == [
+    assert callbacks[:3] == [
         "buy_lava_card_pro", "buy_lava_sbp_pro",
-        "freekassa_card_pro", "freekassa_sbp_pro",
+        "freekassa_sbp_pro",
     ]
     assert "buy_robokassa_pro" not in callbacks
     source = _read("bot/handlers/lava_checkout.py")

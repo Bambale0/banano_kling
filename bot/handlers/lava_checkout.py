@@ -207,10 +207,6 @@ def _payment_options_keyboard(
         )
     if freekassa:
         builder.button(
-            text="↩️ Резерв · KASSA · карта",
-            callback_data=f"freekassa_card_{package_id}",
-        )
-        builder.button(
             text="↩️ Резерв · KASSA · СБП",
             callback_data=f"freekassa_sbp_{package_id}",
         )

@@ -260,10 +260,6 @@ def _confirmation_keyboard(
 def _freekassa_method_keyboard(package_id: str) -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
-        text="💳 Карта РФ — KASSA",
-        callback_data=f"freekassa_card_{package_id}",
-    )
-    builder.button(
         text="⚡ СБП — KASSA",
         callback_data=f"freekassa_sbp_{package_id}",
     )

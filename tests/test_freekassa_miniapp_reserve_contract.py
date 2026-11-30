@@ -26,7 +26,7 @@ def test_miniapp_uses_lava_primary_then_freekassa_reserve() -> None:
     assert "Robokassa · основной способ" not in source
     assert "handleTopup(pkg.id, 'robokassa')" not in source
     assert "Резерв · KASSA" in source
-    assert "handleTopup(pkg.id, 'freekassa_card')" in source
+    assert "handleTopup(pkg.id, 'freekassa_card')" not in source
     assert "handleTopup(pkg.id, 'freekassa_sbp')" in source
     assert "handleTopup(pkg.id, 'lava_card')" in source
     assert "handleTopup(pkg.id, 'lava_sbp')" in source

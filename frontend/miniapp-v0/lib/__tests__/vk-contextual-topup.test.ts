@@ -22,7 +22,7 @@ describe('platform-aware contextual checkout provider', () => {
   it('uses KASSA as the reserve when Lava is not configured, never hidden Robokassa', () => {
     expect(preferredProviderForPackage({
       ...packageWithAllMethods, lava_offer_id: '',
-    })).toBe('freekassa_card')
+    })).toBe('freekassa_sbp')
   })
 
   it('uses Stars when only hidden Robokassa is configured', () => {
