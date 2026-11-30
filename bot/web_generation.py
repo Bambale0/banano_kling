@@ -1047,6 +1047,10 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                 if native is not None:
                     return native.get("task_id"), native.get("error") == "provider_rejected"
 
+            from bot.services.nano_banana_2_service import MAX_IMAGE_INPUTS
+
+            if len(reference_urls) > MAX_IMAGE_INPUTS:
+                return None, True
             return identifier_from(await nano_banana_2_service.create_task(
                 prompt, image_input=reference_urls, aspect_ratio=ratio,
                 resolution=quality or "2K", callback_url=callback or None,
