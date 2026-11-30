@@ -505,6 +505,10 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 
 def _get_max_image_references(img_service: str | None) -> int:
     normalized = str(img_service or "").strip()
+    if normalized == "banana_2":
+        from bot.services.neironych_nano_banana_admin_service import NeironychNanoBananaAdminService
+
+        return NeironychNanoBananaAdminService.MAX_REFERENCES
     if normalized == "seedream_55":
         return 10
     if normalized == "seedream_55_layers":
@@ -1260,7 +1264,7 @@ def _prepare_banana_reference_images(
     max_refs = (
         5 if img_service in {"seedream_edit", "seedream_5_pro"}
         else _get_max_image_references(img_service)
-        if img_service in {"seedream_55", "seedream_55_layers"}
+        if img_service in {"seedream_55", "seedream_55_layers", "banana_2"}
         else 8
     )
     direct_refs = [
@@ -1475,6 +1479,9 @@ async def _start_image_generation_task(
         ref for ref in reference_images if not is_reference_contact_sheet_url(ref)
     ]
     original_reference_count = len(reference_images)
+    if runtime_img_service in {"banana_2", "banana_2_classic"} and len(source_reference_images) > _get_max_image_references(runtime_img_service):
+        return {"status": "failed", "task_id": None, "runtime_img_service": runtime_img_service,
+                "error": "reference_limit_exceeded"}
     reference_images = _prepare_banana_reference_images(
         runtime_img_service, reference_images, prompt
     )
