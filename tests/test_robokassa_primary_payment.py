@@ -44,7 +44,7 @@ def test_miniapp_hides_robokassa_and_shows_lava_primary():
     tribute = source.index("handleTopup(pkg.id, 'tribute' as PaymentProvider)")
     assert lava_label < lava_card < kassa_reserve
     assert lava_label < lava_sbp < kassa_reserve < tribute
-    assert "handleTopup(pkg.id, 'freekassa_card')" in source
+    assert "handleTopup(pkg.id, 'freekassa_card')" not in source
     assert "handleTopup(pkg.id, 'freekassa_sbp')" in source
 
 
