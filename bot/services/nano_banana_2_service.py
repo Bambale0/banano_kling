@@ -545,6 +545,9 @@ class NanoBanana2Service:
             )
             return {"task_id": task_id, "provider": "kie", "provider_model": "nano-banana-2"} if task_id else None
 
+        if len(image_input or []) > MAX_IMAGE_INPUTS:
+            return {"error": "reference_limit_exceeded", "retryable": False}
+
         primary_result: Optional[Dict] = None
         if hasattr(self.primary_provider, "generate_image"):
             raw_result = await self.primary_provider.generate_image(
