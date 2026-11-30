@@ -29,7 +29,7 @@ class Probe:
         return MediaInfo(kind=kind, url=url, extension=ext, width=1024, height=768, size_bytes=1024)
 
     async def probe_file(self, path: str, *, kind: str) -> MediaInfo:
-        return MediaInfo(kind=kind, path=path, extension=".mp4", duration_seconds=self.file_duration)
+        return MediaInfo(kind=kind, path=path, extension=".mp4", duration_seconds=self.file_duration, width=480, height=854)
 
 
 class Prices:
@@ -414,6 +414,8 @@ async def test_delivery_sends_a_video_not_only_a_link_and_syncs_history():
         assert await lifecycle.deliver_ready_once(bot) == 1
         assert bot.send_video.await_count == 1
         assert bot.send_message.await_count == 0
+        assert bot.send_video.await_args.kwargs["width"] == 480
+        assert bot.send_video.await_args.kwargs["height"] == 854
         assert await lifecycle.deliver_ready_once(bot) == 0
         row = await database.get_task_by_id(launched['task_id'])
         import json
