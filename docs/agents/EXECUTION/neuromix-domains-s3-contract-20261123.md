@@ -1,6 +1,6 @@
 # NEUROMIX — production domain and S3 contract
 
-Status: confirmed on production after the 2026-11-23 configuration repair. Applies to branch `tanyapi` only.
+Status: confirmed on production after the 2026-11-23 configuration repair. Applies to branch `tanyapi` only. On 2026-11-30 the running container's public origins, webhook origin, S3 backend, key prefix and cache retention setting were rechecked. Historical disk usage and object samples were not remeasured; Compose source configuration could not be independently inspected with the current agent permissions.
 
 ## Canonical domain map
 
@@ -47,7 +47,7 @@ Read-only reclamation preflight (2026-11-23): `scripts/reclaim_local_media.py --
 
 Never perform broad `rm -rf static/uploads` or bulk delete merely because S3 is configured. First produce a per-file manifest with local size/SHA-256 and remote `HeadObject` size/SHA-256, confirm every candidate and active writer behavior, preserve recovery copies, then delete only the verified safe subset under an explicitly reviewed cleanup plan. Unknown/missing/mismatched S3 metadata is **not** proof and must be excluded from deletion. Also inspect `backups`, application temp files, and Docker usage separately.
 
-See [Selectel media runbook](../selectel-s3-media.md) for migration, verification and recovery.
+See [Selectel media runbook](../../selectel-s3-media.md) for migration, verification and recovery.
 
 ## Minimal non-secret production smoke
 

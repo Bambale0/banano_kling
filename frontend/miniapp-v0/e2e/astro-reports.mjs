@@ -40,6 +40,12 @@ try {
         telegram_bot_start_required: false, bot_username: 'qa_bot', mini_app_url: base + '/mini-app/',
         image_models: [], video_models: [], recent_tasks: [], saved_references: [], actions: [],
         payment_packages: [] }
+      else if (url.pathname.endsWith('/reports/prices')) {
+        assert.equal(route.request().method(), 'POST')
+        assert.equal(typeof route.request().postDataJSON().init_data, 'string')
+        body = { ok: true, prices: { natal: 42.5, compatibility: 52, karma: 53,
+          year: 54, month: 35, solar: 56, lunar: null }, billing_enabled: false }
+      }
       else if (url.pathname.endsWith('/astro/places')) body = { ok: true, results: [{
         place_id: 498817, name: 'Санкт-Петербург', country_code: 'RU', timezone: 'Europe/Moscow',
         latitude: 59.9, longitude: 30.3 }] }
@@ -69,13 +75,15 @@ try {
   })
   await page.goto(base + '/mini-app/?tgWebAppData=query_id%3Dsynthetic-astro', { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Астро', exact: true }).click()
-  await page.getByRole('button', { name: /Натальная карта/ }).click()
+  await page.getByRole('button', { name: 'Натальная карта 42,5 🍌', exact: true }).click()
+  await page.locator('.astro-detail-price').filter({ hasText: 'Тариф отчёта: 42,5 🍌' }).waitFor()
   const panel = page.getByLabel('Полный персональный ИИ-разбор')
   assert.equal(starts, 0, 'Opening Astro never starts a paid generation')
   assert.doesNotMatch(await panel.innerText(), /KIE|GPT-6|провайдер|сервер|очеред/i)
   const consent = panel.getByRole('checkbox')
   assert.equal(await consent.isChecked(), false)
-  const create = panel.getByRole('button', { name: 'Создать полный ИИ-разбор', exact: true })
+  const create = panel.getByRole('button', { name: 'Создать полный ИИ-разбор Тариф: 42,5 🍌', exact: true })
+  await create.waitFor()
   assert.equal(await create.isDisabled(), true)
   await page.getByLabel('person: дата рождения', { exact: true }).fill('29.02.2000')
   await page.getByLabel('person: время рождения', { exact: true }).fill('13:45')

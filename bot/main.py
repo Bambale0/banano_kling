@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+import weakref
 from pathlib import Path
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any, Awaitable, Callable, Mapping
@@ -107,6 +108,17 @@ from bot.utils.user_facing_errors import make_user_friendly_generation_error, sa
 from bot.services.yookassa_service import yookassa_service
 
 CLEANUP_INTERVAL_SECONDS = 24 * 3600
+
+
+def _feed_normalizer_interval_seconds() -> int:
+    """Keep feed migration responsive without overlapping maintenance sweeps."""
+    raw = os.environ.get("FEED_NORMALIZER_INTERVAL_SECONDS", "900")
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("Invalid feed normalization interval; using 900 seconds")
+        seconds = 900
+    return max(300, min(3600, seconds))
 UPLOAD_RETENTION_SECONDS = 24 * 3600
 
 
@@ -430,7 +442,11 @@ logger = logging.getLogger(__name__)
 ensure_memory_tracing()
 
 class FallbackFSMStorage(BaseStorage):
-    """Keep handlers responsive if Redis FSM storage fails after startup."""
+    """Keep handlers responsive if Redis FSM storage fails after startup.
+
+    A failure is scoped to its StorageKey. A global lock or global memory
+    fallback would delay unrelated users and hide their valid Redis state.
+    """
 
     def __init__(
         self, primary: BaseStorage, fallback: BaseStorage,
@@ -439,65 +455,121 @@ class FallbackFSMStorage(BaseStorage):
         self._primary = primary
         self._fallback = fallback
         self._fallback_active = False
-        self._recovery_interval = max(0.0, config.REDIS_RECOVERY_INTERVAL_SECONDS if recovery_interval_seconds is None else recovery_interval_seconds)
+        self._recovery_interval = max(
+            0.0,
+            config.REDIS_RECOVERY_INTERVAL_SECONDS
+            if recovery_interval_seconds is None else recovery_interval_seconds,
+        )
         self._next_recovery_at = 0.0
+        self._fallback_keys: set[StorageKey] = set()
         self._dirty_states: set[StorageKey] = set()
         self._dirty_data: set[StorageKey] = set()
         self._replaced_data: set[StorageKey] = set()
-        self._recovered_keys: set[StorageKey] = set()
-        self._operation_lock = asyncio.Lock()
+        # Weak references keep locks alive only while requests use them.
+        self._key_locks: weakref.WeakValueDictionary[StorageKey, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self._recovery_lock = asyncio.Lock()
 
-    async def _recover(self, key: StorageKey) -> None:
+    def _key_lock(self, key: StorageKey) -> asyncio.Lock:
+        lock = self._key_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._key_locks[key] = lock
+        return lock
+
+    async def _recover(self, probe_key: StorageKey) -> None:
         self._next_recovery_at = time.monotonic() + self._recovery_interval
+        recovered = 0
         try:
-            # Probe before replaying. Serialize recovery with fallback writes so
-            # a concurrent handler cannot lose its newest state or data.
-            await self._primary.get_state(key)
-            for dirty_key in list(self._dirty_data | self._dirty_states):
-                if dirty_key in self._dirty_data:
-                    write = self._primary.set_data if dirty_key in self._replaced_data else self._primary.update_data
-                    await write(dirty_key, await self._fallback.get_data(dirty_key))
-                if dirty_key in self._dirty_states:
-                    await self._primary.set_state(dirty_key, await self._fallback.get_state(dirty_key))
-                # Retire each fully migrated key before the aggregate deadline.
-                # Keep its memory snapshot readable until the whole queue drains.
-                self._dirty_data.discard(dirty_key)
-                self._dirty_states.discard(dirty_key)
-                self._replaced_data.discard(dirty_key)
-                self._recovered_keys.add(dirty_key)
+            # One probe guards replaying in-memory changes onto a dead Redis.
+            await self._primary.get_state(probe_key)
+            for dirty_key in list(self._fallback_keys):
+                # Never restore a snapshot while the same user's handler
+                # mutates it. Healthy users do not acquire this lock.
+                async with self._key_lock(dirty_key):
+                    if dirty_key not in self._fallback_keys:
+                        continue
+                    if dirty_key in self._dirty_data:
+                        write = (
+                            self._primary.set_data
+                            if dirty_key in self._replaced_data
+                            else self._primary.update_data
+                        )
+                        await write(
+                            dirty_key, await self._fallback.get_data(dirty_key)
+                        )
+                    if dirty_key in self._dirty_states:
+                        await self._primary.set_state(
+                            dirty_key, await self._fallback.get_state(dirty_key)
+                        )
+                    # Once replayed, switch THIS key to Redis. Other keys
+                    # continue using their fallback until they recover.
+                    await self._fallback.set_state(dirty_key, None)
+                    await self._fallback.set_data(dirty_key, {})
+                    self._dirty_data.discard(dirty_key)
+                    self._dirty_states.discard(dirty_key)
+                    self._replaced_data.discard(dirty_key)
+                    self._fallback_keys.discard(dirty_key)
+                    recovered += 1
         except Exception as exc:
-            logger.warning("FSM Redis recovery deferred: error_type=%s", type(exc).__name__)
+            logger.warning(
+                "FSM Redis recovery deferred: error_type=%s remaining_keys=%s",
+                type(exc).__name__, len(self._fallback_keys),
+            )
+        finally:
+            self._fallback_active = bool(self._fallback_keys)
+        if recovered:
+            logger.info(
+                "FSM Redis storage recovered: migrated_keys=%s remaining_keys=%s",
+                recovered, len(self._fallback_keys),
+            )
+
+    async def _maybe_recover(self, probe_key: StorageKey) -> None:
+        if (
+            not self._fallback_keys
+            or time.monotonic() < self._next_recovery_at
+            or self._recovery_lock.locked()
+        ):
             return
-        recovered = self._recovered_keys
-        for dirty_key in recovered:
-            await self._fallback.set_state(dirty_key, None)
-            await self._fallback.set_data(dirty_key, {})
-        self._dirty_data.clear()
-        self._replaced_data.clear()
-        self._dirty_states.clear()
-        self._fallback_active = False
-        logger.info("FSM Redis storage recovered: migrated_keys=%s", len(recovered))
-        self._recovered_keys.clear()
+        async with self._recovery_lock:
+            if not self._fallback_keys or time.monotonic() < self._next_recovery_at:
+                return
+            try:
+                async with asyncio.timeout(
+                    max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)
+                ):
+                    await self._recover(probe_key)
+            except TimeoutError:
+                logger.warning(
+                    "FSM Redis recovery timed out; retaining temporary changes: "
+                    "remaining_keys=%s", len(self._fallback_keys),
+                )
 
     async def _call(self, method_name: str, *args, **kwargs):
         key = kwargs.get("key") or kwargs["storage_key"]
-        async with self._operation_lock:
-            if self._fallback_active and time.monotonic() >= self._next_recovery_at:
+        # Recovery is opportunistic, single-flight and strictly bounded.
+        # Other users can continue through their independent state lock.
+        await self._maybe_recover(key)
+        async with self._key_lock(key):
+            if key not in self._fallback_keys:
                 try:
-                    async with asyncio.timeout(max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)):
-                        await self._recover(key)
-                except TimeoutError:
-                    logger.warning("FSM Redis recovery timed out; retaining temporary changes")
-            if not self._fallback_active:
-                try:
-                    async with asyncio.timeout(max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)):
+                    async with asyncio.timeout(
+                        max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)
+                    ):
                         return await getattr(self._primary, method_name)(*args, **kwargs)
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
+                    if not self._fallback_active:
+                        self._next_recovery_at = (
+                            time.monotonic() + self._recovery_interval
+                        )
+                    self._fallback_keys.add(key)
                     self._fallback_active = True
-                    self._next_recovery_at = time.monotonic() + self._recovery_interval
                     logger.warning(
-                        "FSM Redis storage unavailable; using temporary memory: error_type=%s",
-                        type(exc).__name__,
+                        "FSM Redis storage unavailable; using temporary memory: "
+                        "error_type=%s", type(exc).__name__,
                     )
 
             result = await getattr(self._fallback, method_name)(*args, **kwargs)
@@ -669,16 +741,15 @@ class AccessGuardMiddleware(BaseMiddleware):
                     "🛠 Бот временно на техническом обслуживании. Попробуйте позже.",
                 )
                 return None
-            if is_subscription_check_callback:
-                return await handler(event, data)
-            # Authentication is a narrow identity-proof action, not product use.
-            # Keep bans and maintenance enforcement, but subscription must not
-            # make the website login button unusable for a new Telegram user.
-            if is_browser_approval:
-                return await handler(event, data)
-            if is_admin_management_event:
-                return await handler(event, data)
-            if await is_channel_subscription_required():
+            # Authentication and subscription confirmation bypass only the
+            # subscription check, never bans or maintenance. Run handlers
+            # OUTSIDE the access-check try block to prevent double execution.
+            bypass_subscription = (
+                is_subscription_check_callback
+                or is_browser_approval
+                or is_admin_management_event
+            )
+            if not bypass_subscription and await is_channel_subscription_required():
                 bot = data.get("bot") or getattr(event, "bot", None)
                 if not bot:
                     logger.warning("Access guard has no bot instance for subscription check")
@@ -1572,13 +1643,15 @@ def _sanitize_base_caption(base_caption: str) -> str:
     return base
 
 def _with_original_link(base_caption: str, result_url: str | None) -> str:
+    from bot.services.original_download import original_download_url
+
     base = str(base_caption or "").strip()
     if not result_url:
         return base
     if "Открыть оригинал" in base or "Скачать оригинал" in base:
         return base
-    safe_url = html.escape(str(result_url), quote=True)
-    return f"{base}\n\n🔗 <a href='{safe_url}'>Открыть оригинал</a>"
+    safe_url = html.escape(original_download_url(str(result_url)), quote=True)
+    return f"{base}\n\n📥 <a href='{safe_url}'>Скачать оригинал</a>"
 
 def _html_fragment(value, limit: int | None = None) -> str:
     text = "" if value is None else str(value)
@@ -2052,10 +2125,14 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
 
         if status == "completed":
             provider_name = str(request_data.get("provider") or "").strip().lower()
-            provider_candidates = [
-                getattr(service, "primary_provider", None),
-                getattr(service, "fallback_provider", None),
-            ]
+            provider_candidates = (
+                [getattr(service, "neironych_provider", None)]
+                if provider_name == "neironych"
+                else [
+                    getattr(service, "primary_provider", None),
+                    getattr(service, "fallback_provider", None),
+                ]
+            )
             provider = next(
                 (
                     candidate
@@ -2112,6 +2189,25 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
                     reason=f"{provider_name or 'provider'} returned an empty image payload",
                 )
                 return
+            if provider_name == "neironych":
+                from bot.services.neironych_nano_banana_provider import native_client_id
+                from bot.web_media_delivery import archive_web_result
+
+                key = native_client_id(provider_task_id)
+                if not key:
+                    return
+                try:
+                    # Signed links expire; retain a durable original before any
+                    # Telegram delivery or completion of the user's generation.
+                    result_url = await archive_web_result(
+                        result_url, f"neironych_{key}", "image", "image",
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "neironych_nano result archive retry client_request_id=%s error_type=%s",
+                        key, type(exc).__name__,
+                    )
+                    return
             await _send_polled_nexus_image_result(
                 bot_instance,
                 task,
@@ -2880,14 +2976,31 @@ async def _normalize_public_feed_storage() -> dict[str, int]:
         stats["failed"] += 1
     return stats
 
+async def _feed_normalizer_loop() -> None:
+    """Migrate a small feed page per tick, separate from 24-hour retention.
+
+    The normalizer closes every database connection before external media I/O
+    and limits each pass to 32 rows by default. Keep retries serialized by
+    running only one background task, independent of the cleanup schedule.
+    """
+    interval = _feed_normalizer_interval_seconds()
+    await asyncio.sleep(interval)
+    while True:
+        try:
+            stats = await _normalize_public_feed_storage()
+            logger.info("Public feed normalization batch stats: %s", stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Feed normalization iteration failed")
+        await asyncio.sleep(interval)
+
+
 async def _cleanup_loop():
     """Фоновая задача, очищающая временные файлы и старые логи раз в 24 часа."""
     await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
     while True:
         try:
-            feed_storage_stats = await _normalize_public_feed_storage()
-            if feed_storage_stats["updated"] or feed_storage_stats["failed"]:
-                logger.info("Public feed storage normalization stats: %s", feed_storage_stats)
             public_feed_paths = await _public_feed_protected_upload_paths()
             await _remove_old_files(
                 "static/uploads",
@@ -3036,6 +3149,7 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         # aiogram.Bot does not expose an event loop attribute in some versions.
         # Use asyncio.create_task to schedule background tasks on the running loop.
         asyncio.create_task(_cleanup_loop())
+        asyncio.create_task(_feed_normalizer_loop())
         asyncio.create_task(_media_cache_cleanup_loop())
         asyncio.create_task(_yookassa_reconcile_loop(bot))
         asyncio.create_task(_lava_reconcile_loop(bot))
@@ -3175,11 +3289,30 @@ async def handle_telegram_webhook(
 
         # Создаём объект Update
         update = Update(**update_data)
+        received_at = time.monotonic()
 
         async def _process_update():
             try:
                 async with _TELEGRAM_WEBHOOK_SEMAPHORE:
-                    await dp.feed_update(bot, update)
+                    queue_wait_ms = (time.monotonic() - received_at) * 1000
+                    if queue_wait_ms >= config.TELEGRAM_WEBHOOK_QUEUE_WARN_MS:
+                        logger.warning(
+                            "Telegram webhook queue slow: update_id=%s queue_wait_ms=%.1f "
+                            "in_flight=%s",
+                            update.update_id, queue_wait_ms, len(_TELEGRAM_WEBHOOK_TASKS),
+                        )
+                    handler_started = time.monotonic()
+                    try:
+                        await dp.feed_update(bot, update)
+                    finally:
+                        handler_ms = (time.monotonic() - handler_started) * 1000
+                        if handler_ms >= config.TELEGRAM_HANDLER_SLOW_WARN_MS:
+                            logger.warning(
+                                "Telegram update processing slow: update_id=%s "
+                                "queue_wait_ms=%.1f handler_ms=%.1f in_flight=%s",
+                                update.update_id, queue_wait_ms, handler_ms,
+                                len(_TELEGRAM_WEBHOOK_TASKS),
+                            )
             except TelegramBadRequest as e:
                 error_msg = str(e).lower()
                 if _is_terminal_telegram_delivery_error(e):
@@ -5201,10 +5334,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             if is_video:
                 if source_links:
                     full_caption += source_links
-                full_caption += (
-                    f"\n\n🔗 <a href='{html.escape(str(result_url), quote=True)}'>"
-                    "Открыть оригинал</a>"
-                )
+                full_caption = _with_original_link(full_caption, result_url)
             if len(full_caption) > 980:
                 full_caption = full_caption[:977] + "..."
 
@@ -5732,6 +5862,9 @@ def setup_web_server(dp: Dispatcher, bot: Bot) -> web.Application:
     )
 
     validate_media_storage_configuration()
+    from bot.services.original_download import setup_original_download_routes
+
+    setup_original_download_routes(app)
     if is_s3_enabled():
         # Public Trend thumbnails are tiny JPEGs. Keep browsers on our origin
         # instead of redirecting to the private S3 host; registration must

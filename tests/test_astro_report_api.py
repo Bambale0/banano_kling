@@ -119,3 +119,134 @@ def test_report_start_requires_consent_and_creates_fresh_jobs_per_click(tmp_path
                 })
                 assert unsigned_retry.status == 401
     asyncio.run(run())
+
+
+def test_astro_prices_read_current_catalog_without_billing_or_public_access(monkeypatch):
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "0")
+    from bot.services.astro_pricing import ASTRO_SERVICE_LABELS
+    from bot.services.preset_manager import preset_manager
+
+    async def run():
+        async def actor(_app, token):
+            if token == "admin":
+                return 101, {"platform": "telegram"}
+            if token == "other":
+                return 202, {"platform": "telegram"}
+            if token == "web":
+                return 101, {"platform": "web"}
+            raise ValueError("invalid signature")
+
+        prices = {"natal": 50, "month": 30.25}
+        app = web.Application()
+        astro_report_api.setup_astro_report_routes(app, "/mini-app", initialize_worker=False)
+        with (patch.object(miniapp, "_get_user_context", actor),
+              patch.object(config, "is_admin", lambda uid: uid == 101),
+              patch.object(preset_manager, "get_price_config",
+                           lambda: {"service_prices": {"astro": dict(prices)}})):
+            async with TestClient(TestServer(app)) as client:
+                path = "/mini-app/api/astro/reports/prices"
+                for token, status in (("", 401), ("bad", 401), ("other", 403), ("web", 403)):
+                    denied = await client.post(path, json={"init_data": token})
+                    assert denied.status == status
+                first = await client.post(path, json={"init_data": "admin"})
+                assert first.status == 200 and first.headers["Cache-Control"] == "no-store"
+                payload = await first.json()
+                assert payload["billing_enabled"] is False
+                assert set(payload["prices"]) == set(ASTRO_SERVICE_LABELS)
+                assert payload["prices"]["natal"] == 50
+                assert payload["prices"]["month"] == 30.25
+                assert payload["prices"]["solar"] is None
+                monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "1")
+                public = await client.post(path, json={"init_data": "other"})
+                assert public.status == 200 and await public.json() == payload
+                for token, status in (("", 401), ("bad", 401), ("web", 403)):
+                    denied = await client.post(path, json={"init_data": token})
+                    assert denied.status == status
+                denied_start = await client.post("/mini-app/api/astro/reports/start",
+                                                 json={"init_data": "other"})
+                assert denied_start.status == 403
+                monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "0")
+                denied_again = await client.post(path, json={"init_data": "other"})
+                assert denied_again.status == 403
+                prices["natal"] = 51.5
+                updated = await client.post(path, json={"init_data": "admin"})
+                assert (await updated.json())["prices"]["natal"] == 51.5
+                prices["month"] = -1
+                invalid = await client.post(path, json={"init_data": "admin"})
+                assert invalid.status == 503
+
+    asyncio.run(run())
+
+
+def test_public_report_purchase_consent_quote_owner_and_rollback(tmp_path, monkeypatch):
+    from bot.services.astro_pricing import ASTRO_SERVICE_LABELS
+    from bot.services.preset_manager import preset_manager
+    from tests.test_astro_paid_queue import balance, create_wallet, facts, store
+
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "1")
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_ENABLED", "1")
+
+    async def run():
+        jobs = store(tmp_path)
+        await create_wallet(jobs)
+        app = web.Application()
+        astro_report_api.setup_astro_report_routes(app, "/mini-app", initialize_worker=False)
+        app[astro_report_api.ASTRO_REPORT_JOBS] = jobs
+        prices = dict.fromkeys(ASTRO_SERVICE_LABELS, 10.25)
+
+        async def actor(_app, token):
+            if token == "buyer":
+                return 1, {"platform": "telegram"}
+            if token == "other":
+                return 2, {"platform": "telegram"}
+            if token == "web":
+                return 1, {"platform": "web", "webstudio_session_verified": True}
+            raise ValueError("bad signature")
+
+        async def verified(_service, _input):
+            return facts()
+
+        with (patch.object(miniapp, "_get_user_context", actor),
+              patch.object(config, "is_admin", lambda _: False),
+              patch.object(preset_manager, "get_price_config", lambda: {"service_prices": {"astro": prices}}),
+              patch.object(astro_report_api, "calculate_verified_facts", verified)):
+            async with TestClient(TestServer(app)) as client:
+                root = "/mini-app/api/astro/reports/"
+                async def post(path, **data):
+                    response = await client.post(root+path, json=data)
+                    return response.status, await response.json() if response.content_type == "application/json" else {}
+
+                body = {"init_data": "buyer", "service_id": "natal", "input": {},
+                        "consent": True, "purchase_consent": True, "price_cents": 1025,
+                        "request_id": "a"*32}
+                status, catalog = await post("prices", init_data="buyer")
+                assert status == 200 and catalog["billing_enabled"] is True
+                assert (await post("start", **{**body, "purchase_consent": False}))[0] == 400
+                assert (await post("start", **{**body, "price_cents": 1}))[0] == 409
+                assert (await post("start", **{**body, "init_data": "web"}))[0] == 403
+                assert await balance(jobs) == 100
+                status, first = await post("start", **body)
+                assert status == 202 and first["payment_state"] == "reserved"
+                assert await balance(jobs) == 89.75
+                prices["natal"] = 11
+                status, replay = await post("start", **body)
+                assert status == 202 and replay["job_id"] == first["job_id"]
+                assert await balance(jobs) == 89.75
+                assert (await post("start", **{**body, "request_id": "b"*32}))[0] == 409
+                job_id = first["job_id"]
+                assert (await post("status", init_data="other", job_id=job_id))[0] == 404
+                assert (await post("retry", init_data="buyer", job_id=job_id, consent=True))[0] == 403
+                monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_ENABLED", "0")
+                status, catalog = await post("prices", init_data="buyer")
+                assert status == 200 and not catalog["billing_enabled"] and catalog["history_enabled"]
+                assert (await post("start", **{**body, "request_id": "c"*32}))[0] == 403
+                status, history = await post("history", init_data="buyer")
+                assert status == 200 and history["jobs"][0]["job_id"] == job_id
+                status, current = await post("status", init_data="buyer", job_id=job_id)
+                assert status == 200 and current["payment_state"] == "reserved"
+                claim = await jobs.claim(worker_id="worker")
+                assert claim and claim.job_id == job_id
+                assert await jobs.reschedule(job_id=job_id, worker_id="worker", retry=False,
+                                             error_code="temporary_provider_failure")
+                assert await balance(jobs) == 100
+    asyncio.run(run())

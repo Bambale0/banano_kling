@@ -132,6 +132,20 @@ jobs:
     timeout-minutes: 45
     outputs:
       passed: ${{ steps.result.outputs.passed }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: astro_ci
+          POSTGRES_PASSWORD: astro_ci
+          POSTGRES_DB: astro_paid_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U astro_ci -d astro_paid_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -167,6 +181,16 @@ jobs:
             -v \
             --tb=short | tee full-pytest-output.txt
 
+      - name: Run isolated PostgreSQL Astro payment concurrency
+        id: astro_paid_pg
+        env:
+          DATABASE_URL: postgresql://astro_ci:astro_ci@127.0.0.1:5432/astro_paid_ci
+          ASTRO_PAID_PG_TEST: '1'
+          BANANO_SKIP_PROJECT_ENV: '1'
+          BANANO_DISABLE_FILE_LOGGING: '1'
+          BOT_TOKEN: '123456:TEST_TOKEN_FOR_CI_ONLY'
+        run: python scripts/astro_paid_postgres_smoke.py
+
       - name: Upload full pytest diagnostics
         if: steps.full_suite.outcome == 'failure'
         uses: actions/upload-artifact@v7
@@ -184,11 +208,13 @@ jobs:
           SETUP: ${{ steps.setup_python.outcome }}
           DEPENDENCIES: ${{ steps.dependencies.outcome }}
           TESTS: ${{ steps.full_suite.outcome }}
+          ASTRO_PAID_PG: ${{ steps.astro_paid_pg.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
             && [ "$SETUP" = success ] \
             && [ "$DEPENDENCIES" = success ] \
-            && [ "$TESTS" = success ]; then
+            && [ "$TESTS" = success ] \
+            && [ "$ASTRO_PAID_PG" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           else
             echo "passed=false" >> "$GITHUB_OUTPUT"
@@ -268,6 +294,7 @@ jobs:
             node e2e/vk-chat-delivery.mjs
           node e2e/trend-category-showcase.mjs
           node e2e/astro-reports.mjs
+          node e2e/astro-paid-reports.mjs
           node e2e/trend-share-clipboard.mjs
           node e2e/hidden-repeat-prompt.mjs
           node e2e/video-repeat-reference-slots.mjs

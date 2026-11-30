@@ -657,7 +657,9 @@ async def _reconcile_loop(app: web.Application) -> None:
             )
             if results:
                 logger.info(
-                    "FreeKassa reconcile: checked=%s completed=%s failed=%s pending=%s",
+                    "FreeKassa reconcile: checked=%s completed=%s failed=%s pending=%s "
+                    "unverified_lookup=%s verification_failed=%s paid_unhandled=%s "
+                    "fresh_checked=%s history_checked=%s lookup_reasons=%s",
                     len(results),
                     sum(
                         item.get("action") in {"completed", "already_completed"}
@@ -665,6 +667,13 @@ async def _reconcile_loop(app: web.Application) -> None:
                     ),
                     sum(item.get("action") == "failed" for item in results),
                     sum(item.get("action") == "still_pending" for item in results),
+                    sum(item.get("action") == "not_found" for item in results),
+                    sum(item.get("action") == "verification_failed" for item in results),
+                    sum(item.get("action") == "paid_unhandled" for item in results),
+                    sum(item.get("scan_lane") == "fresh" for item in results),
+                    sum(item.get("scan_lane") == "history" for item in results),
+                    {reason: sum(item.get("lookup_reason") == reason for item in results)
+                     for reason in sorted({item["lookup_reason"] for item in results if "lookup_reason" in item})},
                 )
         except asyncio.CancelledError:
             raise

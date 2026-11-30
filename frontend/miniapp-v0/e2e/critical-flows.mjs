@@ -82,6 +82,10 @@ const bootstrapPayload = {
   saved_references: [],
 }
 
+// Synthetic catalog, never real admin prices or a paid provider call.
+const astroPrices = { natal: 51.25, compatibility: 52, karma: 53, year: 54, month: 35, solar: 56, lunar: null }
+let astroPriceRequests = 0
+
 const genjutsuCapability = {
   label: 'Genjutsu', resolutions: ['480p', '720p', '1080p'], min_images: 1,
   max_images: 8, max_prompt_length: 10000, minimum_video_ms: 4000,
@@ -276,10 +280,20 @@ try {
       return
     }
 
+    if (path.endsWith('/astro/reports/prices')) {
+      assert.equal(request.method(), 'POST')
+      assert.equal(typeof request.postDataJSON().init_data, 'string')
+      astroPriceRequests++
+      const allowed = bootstrapPayload.is_admin || bootstrapPayload.astro_facts_enabled
+      await route.fulfill({ status: allowed ? 200 : 403, contentType: 'application/json',
+        body: JSON.stringify(allowed ? { ok: true, prices: astroPrices, billing_enabled: false }
+          : { ok: false, error: 'forbidden' }) })
+      return
+    }
     if (path.endsWith('/astro/places')) {
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(typeof body.init_data, 'string')
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -311,7 +325,7 @@ try {
       assert.equal(body.timezone, undefined, 'authoritative timezone must come from server-side GeoNames')
       assert.equal(body.latitude, undefined, 'client-supplied coordinates must not be trusted')
       assert.equal(body.longitude, undefined, 'client-supplied coordinates must not be trusted')
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -339,6 +353,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/start')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(body.service_id, 'natal')
       assert.equal(body.consent, true)
@@ -351,6 +366,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/history')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         ok: true, jobs: [{ job_id: 'e'.repeat(32), service_id: 'natal',
           status: 'completed', created_at: 1794931200, attempts: 1 }],
@@ -358,6 +374,7 @@ try {
       return
     }
     if (path.endsWith('/astro/reports/status')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
       const body = JSON.parse(request.postData() || '{}')
       assert.equal(body.job_id, 'e'.repeat(32))
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
@@ -380,7 +397,7 @@ try {
       assert.equal(body.person_b.timezone, undefined)
       assert.equal(body.person_a.place, undefined)
       assert.equal(body.person_b.place, undefined)
-      if (!bootstrapPayload.is_admin) {
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
         await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
         return
       }
@@ -1290,19 +1307,50 @@ try {
   await page.getByRole('button', { name: 'Закрыть студию' }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
 
-  // Astro: authenticated admin-only UI without API calls or wallet debits.
+  // Astro: authenticated admin-only catalog, no wallet debits or real provider calls.
   bootstrapPayload.is_admin = false
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
   assert.equal(await page.locator('.astro-shell').count(), 0)
+  assert.equal(astroPriceRequests, 0)
+  // Public facts are enabled independently of admin privileges and report billing.
+  bootstrapPayload.astro_facts_enabled = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const publicAstro = page.getByRole('button', { name: 'Астро', exact: true })
+  await publicAstro.waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Motion', exact: true }).count(), 1)
+  await publicAstro.click()
+  await page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true }).click()
+  await page.getByLabel('person: дата рождения').fill('29.02.2000')
+  await page.getByLabel('person: время рождения').fill('12:00')
+  await page.getByLabel('person: место рождения').fill('Москва')
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).click()
+  await page.getByRole('button', { name: 'Построить натальную карту' }).click()
+  await page.getByRole('heading', { name: 'Дома Плацидуса' }).waitFor()
+  await page.getByText('ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.').waitFor()
+  assert.equal(await page.getByLabel('Полный персональный ИИ-разбор').count(), 0)
+  assert.ok(astroPriceRequests > 0)
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/bootstrap') && r.ok())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await refreshed
+  await page.waitForTimeout(600)
+  assert.equal(await publicAstro.getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByRole('heading', { name: 'Дома Плацидуса' }).count(), 1)
+  assert.equal(await page.locator('nav[aria-label="Разделы приложения"]').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  bootstrapPayload.astro_facts_enabled = false
   bootstrapPayload.is_admin = true
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Астро', exact: true }).waitFor()
   await page.setViewportSize({ width: 414, height: 896 })
   await page.getByRole('button', { name: 'Астро', exact: true }).click()
-  await page.getByRole('button', { name: 'Натальная карта', exact: true }).waitFor()
+  const natalCard = page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true })
+  await natalCard.waitFor()
   assert.equal(await page.locator('.astro-menu-card').count(), 7)
+  const expectedPrices = ['51,25 🍌', '52 🍌', '53 🍌', '54 🍌', '35 🍌', '56 🍌', 'Цена не настроена']
+  assert.deepEqual(await page.locator('.astro-card-price').allTextContents(), expectedPrices)
+  assert.ok(astroPriceRequests >= 1)
+  await page.getByText('Тарифы ИИ-отчётов · списаний пока нет', { exact: true }).waitFor()
   assert.equal(await page.locator('.astro-shell').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
   if (process.env.ASTRO_QA_SCREENSHOTS) {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -1310,7 +1358,10 @@ try {
     await page.setViewportSize({ width: 414, height: 896 })
     await page.screenshot({ path: process.env.ASTRO_QA_SCREENSHOTS + '/astro-menu-414.png' })
   }
-  await page.getByRole('button', { name: 'Натальная карта', exact: true }).click()
+  // Update the mocked server price without rebuilding or reloading the app.
+  astroPrices.natal = 61.5
+  await natalCard.click()
+  await page.locator('.astro-detail-price').filter({ hasText: 'Тариф отчёта: 61,5 🍌' }).waitFor()
   // Fixed Astro Back must sit above the bottom tab navigation even in Telegram.
   const astroBackGeometry = await page.evaluate(() => {
     const root = document.documentElement.style
@@ -1348,7 +1399,7 @@ try {
   await page.getByText('Натальная карта готова. Оплата не требуется.').waitFor()
   const aiSection = page.getByLabel('Полный персональный ИИ-разбор')
   await aiSection.getByRole('checkbox').check()
-  await aiSection.getByRole('button', { name: 'Создать полный ИИ-разбор' }).click()
+  await aiSection.getByRole('button', { name: 'Создать полный ИИ-разбор Тариф: 61,5 🍌', exact: true }).click()
   await aiSection.getByRole('heading', { name: 'Ваш персональный разбор', exact: true }).waitFor()
   await aiSection.getByText('Синтетический полный отчёт только для проверки интерфейса.').waitFor()
   await aiSection.getByRole('button', { name: 'Мои предыдущие отчёты' }).click()
@@ -1356,7 +1407,8 @@ try {
   await aiSection.getByRole('button', { name: 'Открыть' }).click()
   await aiSection.getByText('Синтетический полный отчёт только для проверки интерфейса.').waitFor()
   await page.getByRole('button', { name: /Все разделы/ }).click()
-  await page.getByRole('button', { name: 'Совместимость', exact: true }).click()
+  await page.getByRole('button', { name: 'Совместимость 52 🍌', exact: true }).click()
+  await page.locator('.astro-detail-price').filter({ hasText: 'Тариф отчёта: 52 🍌' }).waitFor()
   await page.getByLabel('person: дата рождения').fill('20.03.2024')
   await page.getByLabel('person: время рождения').fill('12:00')
   await page.getByLabel('person: место рождения').fill('Москва')

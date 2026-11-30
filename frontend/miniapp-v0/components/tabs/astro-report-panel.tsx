@@ -91,13 +91,20 @@ export function buildAstroReportInput(
 const REPORTS_ROOT = '/mini-app/api/astro/reports'
 const REFRESH_MS = 6000
 
-export function AstroReportPanel({ service, formRef, period, formRevision = 0 }: {
+export function AstroReportPanel({ service, formRef, period, formRevision = 0, priceLabel, paidMode = false, purchaseAvailable = true, priceCents }: {
   service: AstroReportService
   formRef: RefObject<HTMLFormElement | null>
   period: string
   formRevision?: number
+  priceLabel?: string
+  paidMode?: boolean
+  purchaseAvailable?: boolean
+  priceCents?: number
 }) {
   const [consent, setConsent] = useState(false)
+  const pendingPurchase = useRef<string | undefined>(undefined)
+  const submitting = useRef(false)
+  useEffect(() => { setConsent(false) }, [priceCents, service, formRevision, purchaseAvailable])
   const [availability, setAvailability] = useState<'ready' | 'disabled'>('ready')
   const [history, setHistory] = useState<HistoryItem[]>([])
   const [jobId, setJobId] = useState('')
@@ -160,7 +167,7 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
         setAvailability(response.status === 503 ? 'ready' : 'disabled')
         setMessage(response.status === 503
           ? 'Отчёты временно недоступны. Попробуйте ещё раз чуть позже.'
-          : 'Откройте раздел в Telegram с правами администратора.')
+          : 'Откройте раздел в авторизованном приложении Telegram.')
         return
       }
       const data = await response.json()
@@ -227,7 +234,9 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
               finished = true
             } else if (data.status === 'failed') {
               setReport(null)
-              setMessage(data.retry_available === true
+              setMessage(data.payment_state === 'refunded'
+                ? 'Не удалось завершить разбор. Бананы возвращены на баланс.'
+                : data.retry_available === true
                 ? 'Не удалось завершить разбор. Можно повторить попытку. Баланс не списан.'
                 : 'Не удалось завершить разбор. Лимит безопасных повторов исчерпан. Обратитесь в поддержку.')
               finished = true
@@ -248,7 +257,11 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
   }, [jobId, service, pollEpoch])
 
   async function startReport() {
-    if (busy || availability !== 'ready') return
+    if (busy || submitting.current || availability !== 'ready' || !purchaseAvailable) return
+    if (paidMode && (!Number.isSafeInteger(priceCents) || !priceCents || priceCents <= 0)) {
+      setMessage('Тариф недоступен. Покупка не начата.')
+      return
+    }
     if (!consent) {
       setMessage('Подтвердите согласие на обработку данных для персонального ИИ-разбора.')
       return
@@ -270,39 +283,52 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
     // single click uses the same key so a proxy retry cannot enqueue twice.
     const randomBytes = new Uint8Array(16)
     globalThis.crypto?.getRandomValues?.(randomBytes)
-    const requestId = randomBytes.some((value) => value !== 0)
+    const generatedId = randomBytes.some((value) => value !== 0)
       ? Array.from(randomBytes, (value) => value.toString(16).padStart(2, '0')).join('')
       : undefined
+    const requestId = paidMode ? pendingPurchase.current || generatedId : generatedId
+    if (paidMode && !requestId) { setMessage('Не удалось создать безопасный номер заказа.'); return }
+    if (paidMode) pendingPurchase.current = requestId
+    submitting.current = true
     setBusy(true)
     setMessage('Проверяем данные и начинаем новый разбор…')
     try {
       const response = await fetch(REPORTS_ROOT + '/start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ init_data: getInitData(), service_id: service, consent: true,
-          input, request_id: requestId }),
+          input, request_id: requestId, ...(paidMode ? { purchase_consent: true, price_cents: priceCents } : {}) }),
       })
       if (epoch !== requestEpoch.current) return
       if (response.status === 401 || response.status === 403) {
-        setMessage('Для создания отчёта откройте приложение Telegram с правами администратора.')
+        setMessage(paidMode ? 'Покупка временно недоступна. Проверьте историю заказов.' : 'Для создания отчёта откройте приложение Telegram с правами администратора.')
         return
       }
       if (response.status === 503) {
         // A disabled backend may be enabled while this Mini App remains mounted.
         // Keep the explicit-submit path available for a later intentional retry.
         setAvailability('ready')
-        setMessage('Сейчас не удаётся создать разбор. Попробуйте чуть позже. Баланс не списан.')
+        setMessage(paidMode ? 'Не удалось подтвердить заказ. Проверьте историю или повторите этот запрос.' : 'Сейчас не удаётся создать разбор. Попробуйте чуть позже. Баланс не списан.')
         return
       }
       const data = await response.json()
       if (epoch !== requestEpoch.current) return
+      if (paidMode && [400, 402, 409, 429].includes(response.status)) {
+        pendingPurchase.current = undefined
+        setConsent(false)
+        setMessage(data.error === 'insufficient_balance' ? 'Недостаточно бананов. Пополните баланс и повторите покупку.'
+          : data.error === 'price_changed' ? 'Цена изменилась. Проверьте историю заказов, обновите тариф и подтвердите покупку заново.'
+          : data.error === 'queue_full' ? 'Слишком много активных отчётов. Повторите позднее.' : 'Покупка отклонена. Проверьте данные и историю.')
+        return
+      }
       if (![200, 202].includes(response.status) || !data.ok
         || !['queued', 'running', 'failed', 'completed'].includes(data.status)
         || typeof data.job_id !== 'string' || !/^[0-9a-f]{32}$/.test(data.job_id)) {
         setMessage(data.error === 'storage_consent_required'
           ? 'Необходимо согласие на хранение данных.'
-          : 'Не удалось начать разбор. Баланс не списан.')
+          : paidMode ? 'Не удалось подтвердить заказ. Проверьте историю.' : 'Не удалось начать разбор. Баланс не списан.')
         return
       }
+      pendingPurchase.current = undefined
       setJobId(data.job_id)
       setJobStatus(data.status)
       setRetryAvailable(data.retry_available === true)
@@ -326,6 +352,7 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
         setMessage('Связь прервалась. Попробуйте ещё раз или проверьте историю отчётов.')
       }
     } finally {
+      submitting.current = false
       if (epoch === requestEpoch.current) setBusy(false)
     }
   }
@@ -387,20 +414,21 @@ export function AstroReportPanel({ service, formRef, period, formRevision = 0 }:
         disabled={historyLoading} onClick={() => { void loadHistory() }}>
         {historyLoading ? 'Загружаем историю…' : 'Мои предыдущие отчёты'}
       </button>
-      {availability === 'ready' && (
+      {availability === 'ready' && purchaseAvailable && (
         <>
           <label className="astro-ai-consent">
             <input type="checkbox" checked={consent}
               onChange={(event) => setConsent(event.target.checked)} />
             <span>{service === 'compatibility'
               ? 'Подтверждаю согласие обоих людей на обработку данных рождения для разбора и временное хранение отчёта.'
-              : 'Согласен(на) на обработку данных для персонального разбора и временное хранение отчёта.'}</span>
+              : 'Согласен(на) на обработку данных для персонального разбора и временное хранение отчёта.'}{paidMode && priceLabel && ' Подтверждаю оплату: ' + priceLabel + '.'}</span>
           </label>
           <button type="button" className="astro-ai-action" onClick={() => { void startReport() }}
-            disabled={busy || !consent}>
-            {busy ? 'Начинаем разбор…' : 'Создать полный ИИ-разбор'}
+            disabled={busy || !consent || (paidMode && !priceCents)}>
+            {busy ? 'Начинаем разбор…' : paidMode ? 'Купить полный ИИ-разбор' : 'Создать полный ИИ-разбор'}
+            {!busy && priceLabel && <span className="astro-ai-price">Тариф: {priceLabel}</span>}
           </button>
-          <p className="astro-ai-privacy">Отчёт хранится временно и доступен только вам. Списаний с баланса нет.</p>
+          <p className="astro-ai-privacy">Отчёт хранится временно и доступен только вам. {paidMode ? 'Бананы резервируются при покупке и возвращаются при окончательной ошибке.' : 'Списаний с баланса нет.'}</p>
         </>
       )}
       {message && <p className="astro-form-message"

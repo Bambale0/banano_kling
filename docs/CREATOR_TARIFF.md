@@ -12,14 +12,18 @@ task quotes and refund amounts are never recalculated after a price edit.
 
 Open the Telegram admin panel → Prices → «🎬 Тариф креатора · Seedance».
 
-1. Open «💰 Цены креатора». Enter independent rates for the needed models. Video rates are bananas per second; Nano Banana Pro, Nano Banana 2, Seedream 5 Pro and Seedream 5.5 rates are bananas per generated image and are configured per quality; Seedream 5.5 additionally has a per-input-reference rate. There is no common discount percentage and no prefilled creator price. Missing optional image, WAN or Genjutsu cells use the ordinary live price.
+1. Open «💰 Цены креатора». Enter independent rates for the needed models. Video rates are bananas per second; Nano Banana Pro, Nano Banana 2.1, Seedream 5 Pro and Seedream 5.5 rates are bananas per generated image and are configured per quality; Seedream 5.5 additionally has a per-input-reference rate. There is no common discount percentage and no prefilled creator price. Missing optional image, WAN or Genjutsu cells use the ordinary live price.
 2. Fill every required rate, then select «Включить…» and confirm. Configured ordinary quality keys are retained, including a runtime 1080p price; this does not enable unsupported provider resolutions or change model capabilities.
 3. Open «👤 Найти пользователя по ID», enter the Telegram ID of an existing user, and confirm grant or revoke. This changes only price-profile membership. It never grants admin rights or changes the balance.
 4. Disable the profile to return assigned users to ordinary prices without losing their membership. Missing, invalid or incomplete configuration also uses ordinary prices. The admin screen explicitly shows this state.
 
-Existing admin-free generation remains free. Enabling or editing the creator profile does not change ordinary rates, packages or provider routing. Nano Banana Pro, Nano Banana 2, Seedream 5 Pro and Seedream 5.5 use Creator image rates only for authenticated Creator members; all missing Creator image cells fall back to the ordinary live image price. Ordinary Seedance 2 quotes honor their configured 720p rate. New video-reference quotes charge each measured input-video second plus selected generated seconds at the configured model/quality/creator rate, **without a separate ×2 multiplier**. Several video references contribute their combined verified duration. Prices use the existing half-banana rounding. Previously accepted task charges and refunds retain their original snapshots.
+Existing admin-free generation remains free. Enabling or editing the creator profile does not change ordinary rates, packages or provider routing. Nano Banana Pro, Nano Banana 2.1, Seedream 5 Pro and Seedream 5.5 use Creator image rates only for authenticated Creator members; all missing Creator image cells fall back to the ordinary live image price. Ordinary Seedance 2 quotes honor their configured 720p rate. New video-reference quotes charge each measured input-video second plus selected generated seconds at the configured model/quality/creator rate, **without a separate ×2 multiplier**. Several video references contribute their combined verified duration. Prices use the existing half-banana rounding. Previously accepted task charges and refunds retain their original snapshots.
 
 Seedance 2.5 Auto and ordinary video-editing keep the existing five-second estimate; identity transfer retains its measured-duration billing. This change does not alter duration/provider policy.
+
+### Nano Banana 2.1
+
+The existing public model key `banana_2` now appears as Nano Banana 2.1 in the Creator price editor and Mini App catalog. Set 1K, 2K and 4K independently under «Цены креатора». Existing configured cells are retained; missing cells continue to use ordinary prices. The ordinary admin photo-price screen «Nano Banana Pro / 2.1» retains the shared Banana family resolution rates and explicitly identifies that they apply to both models. No prices or memberships are changed by this release.
 
 ## Storage and billing
 

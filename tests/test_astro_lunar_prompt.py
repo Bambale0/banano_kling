@@ -18,7 +18,7 @@ from bot.services.astro_report_worker import resolve_astro_job_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/astro/lunar-system-pro-20261120.md"
-CONFIG = ROOT / "bot/astro_report_plans.json"
+CONFIG = ROOT / "bot/astro_report_plans_pre_20261130_legacy.json"
 ARCHIVE = ROOT / "bot/astro_report_plans_lunar_v2_legacy.json"
 
 
@@ -59,10 +59,10 @@ def _facts(*, leap=True):
     }
 
 
-def test_complete_lunar_source_active_and_isolated():
+def test_complete_lunar_source_archived_and_isolated():
     source = SOURCE.read_text(encoding="utf-8")
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    plan = load_report_plan("lunar")
+    plan = load_report_plan("lunar", path=CONFIG)
     assert config["services"]["lunar"]["service_instructions"] == source
     assert source in plan.system_prompt
     assert plan.version == "3.0.0-astrology-pro-lunar-20261120"
@@ -84,7 +84,7 @@ def test_complete_lunar_source_active_and_isolated():
 
 
 def test_generic_calendar_only_nine_sections_personal_only_with_natal_facts():
-    plan = load_report_plan("lunar")
+    plan = load_report_plan("lunar", path=CONFIG)
     generic = _expand_period_sections(plan, _facts())
     assert len(generic) == 9
     assert generic[2].id == "section_03"
@@ -97,7 +97,7 @@ def test_generic_calendar_only_nine_sections_personal_only_with_natal_facts():
 
 @pytest.mark.parametrize("bad", ["missing", "duplicated", "reversed", "out_of_month"])
 def test_lunar_calendar_must_have_every_civil_day_exactly_once(bad):
-    plan, facts = load_report_plan("lunar"), _facts()
+    plan, facts = load_report_plan("lunar", path=CONFIG), _facts()
     rows = list(facts["days"])
     if bad == "missing":
         rows.pop()
@@ -133,7 +133,7 @@ def test_lunar_old_signed_jobs_keep_v2_template_and_fingerprint(per_generation):
 
 
 def test_new_lunar_signature_authenticates_exact_events_and_rejects_tampering():
-    plan, facts = load_report_plan("lunar"), _facts()
+    plan, facts = load_report_plan("lunar", path=CONFIG), _facts()
     secret, job_id = "lunar-v3-signed-test-key", "b" * 32
     signature = report_fingerprint(
         owner_id=62, plan=plan, facts=facts, secret=secret, generation_id=job_id,
@@ -190,7 +190,7 @@ class Provider:
 def test_complete_short_month_passes_new_real_pipeline_with_all_rows_and_ingresses():
     facts = _facts()
     provider = Provider()
-    plan = load_report_plan("lunar")
+    plan = load_report_plan("lunar", path=CONFIG)
     report = asyncio.run(compose_report(
         owner_id=62, plan=plan, facts=facts,
         secret="lunar-integration-test-only", store=Store(), provider=provider,
@@ -210,7 +210,7 @@ def test_complete_short_month_passes_new_real_pipeline_with_all_rows_and_ingress
 def test_incomplete_llm_table_rejected_and_retried_before_completion():
     provider = Provider(truncate_first=True)
     report = asyncio.run(compose_report(
-        owner_id=62, plan=load_report_plan("lunar"), facts=_facts(),
+        owner_id=62, plan=load_report_plan("lunar", path=CONFIG), facts=_facts(),
         secret="lunar-incomplete-table-test", store=Store(), provider=provider,
     ))
     assert report["status"] == "completed"

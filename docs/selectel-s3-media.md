@@ -30,7 +30,7 @@ temporary signed URLs are never stored in the database. Local materialization
 is reserved for validation, transformations and provider adapters that require
 a filesystem path.
 
-## Current production state (2026-11-23)
+## Production verification (2026-11-23; runtime origins rechecked 2026-11-30)
 
 Production uses `MEDIA_STORAGE_BACKEND=s3` and `MEDIA_S3_KEEP_LOCAL_CACHE=0`.
 The canonical **public URL** is `https://neuromixbot.com/uploads/...`; backend, Telegram
@@ -47,8 +47,8 @@ after any restart/release. See the
 
 S3 writes are working: 10 new media assets and an additional randomized sample
 of **40 historical** `feed` / `refs` files had matching remote sizes and
-SHA-256 metadata. This does **not** certify every historic copy. The host
-still has about 338 GiB of mostly **unmarked old local files** under
+SHA-256 metadata. This does **not** certify every historic copy. On 2026-11-23 the host
+had about 338 GiB of mostly **unmarked old local files** under
 `static/uploads`. The TTL cache-cleaner only reclaims **marked**
 materializations; old local files require a separate per-file verified
 reclamation pass with `scripts/reclaim_local_media.py`. It defaults to

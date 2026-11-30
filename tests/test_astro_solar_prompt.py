@@ -16,14 +16,14 @@ from bot.services.astro_report_worker import resolve_astro_job_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/astro/solar-system-pro-20261120.md"
-CONFIG = ROOT / "bot/astro_report_plans.json"
+CONFIG = ROOT / "bot/astro_report_plans_pre_20261130_legacy.json"
 ARCHIVE = ROOT / "bot/astro_report_plans_solar_v2_legacy.json"
 
 
-def test_exact_owner_solar_instruction_active_and_isolated():
+def test_exact_owner_solar_instruction_archived_and_isolated():
     source = SOURCE.read_text(encoding="utf-8")
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    plan = load_report_plan("solar")
+    plan = load_report_plan("solar", path=CONFIG)
 
     assert source == config["services"]["solar"]["service_instructions"]
     assert plan.version == "3.0.0-astrology-pro-solar-20261120"
@@ -77,7 +77,7 @@ def test_existing_solar_v2_job_keeps_signed_template(generation_scoped):
 
 
 def test_new_solar_signed_plan_and_tamper_rejection():
-    current = load_report_plan("solar")
+    current = load_report_plan("solar", path=CONFIG)
     facts = {"schema_version": "astro.solar.facts.v1", "period": "2026"}
     secret, job_id = "fixture-for-new-solar-hmac", "b" * 32
     signed = report_fingerprint(owner_id=77, plan=current, facts=facts,
@@ -129,7 +129,7 @@ def test_new_solar_prompt_never_receives_synthetic_months_as_transit_events():
         "not_calculated": ["dated transit events"],
     }
     report = asyncio.run(compose_report(
-        owner_id=31, plan=load_report_plan("solar"), facts=facts,
+        owner_id=31, plan=load_report_plan("solar", path=CONFIG), facts=facts,
         secret="fixture-for-solar-no-hallucinations",
         store=Checkpoints(), provider=provider,
     ))

@@ -24,14 +24,17 @@ interface AppTabBarProps {
   onTabChange: (tab: number) => void
   isVk: boolean
   astroVisible?: boolean
+  astroPublic?: boolean
 }
 
 /** Presentational shared tab bar: a signed VK actor never mounts TG AppProvider. */
-export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false }: AppTabBarProps) {
+export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, astroPublic = false }: AppTabBarProps) {
   const visibleTabs = isVk
     ? tabs.filter(tab => tab.id !== 3)
     : astroVisible
-      ? tabs.map(tab => tab.id === 3 ? { ...tab, id: ASTRO_TAB_ID, label: 'Астро' } : tab)
+      ? astroPublic
+        ? tabs.flatMap(tab => tab.id === 3 ? [tab, { ...tab, id: ASTRO_TAB_ID, label: 'Астро' }] : [tab])
+        : tabs.map(tab => tab.id === 3 ? { ...tab, id: ASTRO_TAB_ID, label: 'Астро' } : tab)
       : tabs
 
   return (
@@ -94,5 +97,6 @@ export function TabNav() {
     onTabChange={setActiveTab}
     isVk={currentAccountPlatform() === 'vk'}
     astroVisible={isAstroVisible(state)}
+    astroPublic={state.user.astroFactsEnabled === true}
   />
 }

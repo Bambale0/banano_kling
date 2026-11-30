@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from uuid import uuid4
 
 from aiohttp import web
@@ -17,12 +18,25 @@ from aiohttp import web
 from bot.config import config
 from bot.services.astro_encrypted_checkpoint import EncryptedCheckpointStore
 from bot.services.astro_kie_gpt6 import KieSectionProvider
-from bot.services.astro_report_jobs import AstroReportJobs
+from bot.services.astro_report_jobs import (
+    AstroInsufficientBalance,
+    AstroPurchaseCapacity,
+    AstroReportJobs,
+)
 from bot.services.astro_report_pipeline import AstroReportError, load_report_plan
 from bot.services.astro_report_store import AstroReportSqlStore
 
 logger = logging.getLogger(__name__)
 ASTRO_REPORT_JOBS = web.AppKey("astro_report_jobs", AstroReportJobs)
+_PAID_CALCULATIONS = asyncio.Semaphore(2)
+
+
+def public_paid_enabled():
+    from bot.astro_api import public_astro_facts_enabled
+
+    return public_astro_facts_enabled() and os.getenv("ASTRO_PUBLIC_REPORTS_ENABLED", "0") == "1"
+
+
 _VALID_SERVICES = frozenset({"natal", "compatibility", "karma", "year", "month", "solar", "lunar"})
 
 
@@ -45,6 +59,7 @@ def _birth_profile(raw: dict, location: dict) -> dict:
 
 async def calculate_verified_facts(service: str, values: dict) -> dict:
     """Return facts from existing ephemeris/GEO contracts, never from client text."""
+    from bot.astro_api import astro_to_thread
     from bot.astro_extended_api import _period
     from bot.services.astro_chart_core import (
         build_karma_indicators,
@@ -62,8 +77,8 @@ async def calculate_verified_facts(service: str, values: dict) -> dict:
     if service == "lunar":
         period = values.get("period")
         parse_period(period)
-        zone = await asyncio.to_thread(get_place, _place_id(values.get("place_id")))
-        calendar = await asyncio.to_thread(
+        zone = await astro_to_thread(get_place, _place_id(values.get("place_id")))
+        calendar = await astro_to_thread(
             build_lunar_calendar, period, zone["timezone"],
         )
         # The report receives a trusted canonical city, not browser free text.
@@ -83,16 +98,16 @@ async def calculate_verified_facts(service: str, values: dict) -> dict:
             raise ValueError("Нужно заполнить данные обоих людей.")
         a_id, b_id = _place_id(first_raw.get("place_id")), _place_id(second_raw.get("place_id"))
         first, second = await asyncio.gather(
-            asyncio.to_thread(get_place, a_id), asyncio.to_thread(get_place, b_id),
+            astro_to_thread(get_place, a_id), astro_to_thread(get_place, b_id),
         )
-        return await asyncio.to_thread(
+        return await astro_to_thread(
             build_synastry_facts, _birth_profile(first_raw, first),
             _birth_profile(second_raw, second),
         )
-    place = await asyncio.to_thread(get_place, _place_id(values.get("place_id")))
+    place = await astro_to_thread(get_place, _place_id(values.get("place_id")))
     profile = _birth_profile(values, place)
     if service == "natal":
-        facts = await asyncio.to_thread(build_natal_facts, profile)
+        facts = await astro_to_thread(build_natal_facts, profile)
         # The ephemeris deliberately knows only coordinates/timezone. Keep the
         # human-readable city from the same canonical GeoNames row selected
         # by place_id, not from untrusted browser free text.
@@ -105,14 +120,14 @@ async def calculate_verified_facts(service: str, values: dict) -> dict:
         }
         return facts
     if service == "karma":
-        return await asyncio.to_thread(build_karma_indicators, profile)
+        return await astro_to_thread(build_karma_indicators, profile)
     if service in ("year", "month"):
         year, month = _period(values.get("period"), kind=service)
-        return await asyncio.to_thread(build_transit_snapshots, profile, year=year, month=month)
+        return await astro_to_thread(build_transit_snapshots, profile, year=year, month=month)
     year, _ = _period(values.get("period"), kind="solar")
-    ret = await asyncio.to_thread(get_place, _place_id(values.get("return_place_id")))
+    ret = await astro_to_thread(get_place, _place_id(values.get("return_place_id")))
     location = {name: ret[name] for name in ("latitude", "longitude", "timezone")}
-    facts = await asyncio.to_thread(build_solar_return_facts, profile, target_year=year,
+    facts = await astro_to_thread(build_solar_return_facts, profile, target_year=year,
                                     return_location=location)
     return build_solar_report_periods(facts)
 
@@ -132,6 +147,24 @@ async def _admin_actor(request: web.Request, body: dict) -> int:
     return owner_id
 
 
+async def _report_actor(request: web.Request, body: dict) -> int:
+    """Signed Telegram owner; paid authorization is tied to a persisted order."""
+    from bot.miniapp import _get_user_context
+
+    token = body.get("init_data")
+    if not isinstance(token, str) or not token or token.startswith("vk_session:"):
+        raise web.HTTPUnauthorized()
+    try:
+        owner_id, context = await _get_user_context(request.app, token)
+    except (PermissionError, ValueError) as exc:
+        raise web.HTTPUnauthorized() from exc
+    if (type(owner_id) is not int or owner_id <= 0
+            or context.get("webstudio_session_verified")
+            or context.get("platform", "telegram") != "telegram"):
+        raise web.HTTPForbidden()
+    return owner_id
+
+
 async def _body(request: web.Request) -> dict:
     if request.content_length is not None and request.content_length > 8192:
         raise web.HTTPRequestEntityTooLarge(max_size=8192, actual_size=request.content_length)
@@ -148,10 +181,50 @@ def _response(result: dict, status: int = 200) -> web.Response:
     return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
 
 
+async def astro_report_prices(request: web.Request) -> web.Response:
+    """Read the same catalog as the admin editor; do not enable billing."""
+    from bot.services.astro_pricing import ASTRO_SERVICE_LABELS, get_astro_service_price
+    from bot.services.preset_manager import preset_manager
+
+    body = await _body(request)
+    from bot.astro_api import assert_astro_facts_access
+    from bot.miniapp import _get_user_context
+
+    token = body.get("init_data")
+    if not isinstance(token, str) or not token or token.startswith("vk_session:"):
+        raise web.HTTPUnauthorized()
+    try:
+        owner_id, context = await _get_user_context(request.app, token)
+    except (PermissionError, ValueError) as exc:
+        raise web.HTTPUnauthorized() from exc
+    if context.get("webstudio_session_verified") or context.get("platform", "telegram") != "telegram":
+        raise web.HTTPForbidden()
+    assert_astro_facts_access(token, owner_id, "telegram")
+    try:
+        catalog = preset_manager.get_price_config()
+        prices = {
+            service: get_astro_service_price(catalog, service)
+            for service in ASTRO_SERVICE_LABELS
+        }
+    except (ValueError, TypeError, OSError):
+        logger.warning("astro_price_catalog_unavailable")
+        return _response({"ok": False, "error": "prices_unavailable"}, 503)
+    jobs = request.app.get(ASTRO_REPORT_JOBS)
+    billing = not config.is_admin(owner_id) and public_paid_enabled() and jobs is not None
+    history = False
+    if not config.is_admin(owner_id) and jobs is not None:
+        history = await jobs.has_paid_history(owner_id=owner_id)
+    return _response({"ok": True, "prices": prices, "billing_enabled": billing,
+                      **({"history_enabled": True} if history else {})})
+
+
 async def astro_report_start(request: web.Request) -> web.Response:
     request_id = uuid4().hex
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _report_actor(request, body)
+    paid = not config.is_admin(owner_id)
+    if paid and not public_paid_enabled():
+        raise web.HTTPForbidden()
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -165,12 +238,43 @@ async def astro_report_start(request: web.Request) -> web.Response:
         return _response({"ok": False, "error": "invalid_input"}, 400)
     try:
         plan = load_report_plan(kind)
-        facts = await asyncio.wait_for(calculate_verified_facts(kind, inputs), timeout=90)
-        if not config.is_admin(owner_id):
-            raise web.HTTPForbidden()
+        price_cents = None
+        if paid:
+            from bot.astro_api import assert_astro_facts_access
+            from bot.services.astro_pricing import get_astro_service_price
+            from bot.services.preset_manager import preset_manager
+
+            assert_astro_facts_access(body.get("init_data"), owner_id, "telegram")
+            if body.get("purchase_consent") is not True or not isinstance(body.get("request_id"), str):
+                return _response({"ok": False, "error": "purchase_consent_required"}, 400)
+            accepted_quote = await jobs.purchase_quote(owner_id=owner_id, request_id=body["request_id"])
+            price = None
+            if accepted_quote is None:
+                price = get_astro_service_price(preset_manager.get_price_config(), kind)
+                if price is None:
+                    return _response({"ok": False, "error": "price_unavailable"}, 409)
+                price_cents = int(Decimal(str(price)) * 100)
+            else:
+                price_cents = accepted_quote
+            if type(body.get("price_cents")) is not int or body["price_cents"] != price_cents:
+                return _response({"ok": False, "error": "price_changed"}, 409)
+            if _PAID_CALCULATIONS.locked():
+                return _response({"ok": False, "error": "queue_full"}, 429)
+            async with _PAID_CALCULATIONS:
+                facts = await asyncio.wait_for(calculate_verified_facts(kind, inputs), timeout=90)
+            if not public_paid_enabled():
+                raise web.HTTPForbidden()
+            if accepted_quote is None:
+                current_price = get_astro_service_price(preset_manager.get_price_config(), kind)
+                if current_price != price:
+                    return _response({"ok": False, "error": "price_changed"}, 409)
+        else:
+            facts = await asyncio.wait_for(calculate_verified_facts(kind, inputs), timeout=90)
+            if not config.is_admin(owner_id):
+                raise web.HTTPForbidden()
         job_id = await jobs.enqueue(
             owner_id=owner_id, plan=plan, facts=facts, consent=True,
-            request_id=body.get("request_id"),
+            request_id=body.get("request_id"), price_cents=price_cents,
         )
         current = await jobs.status(owner_id=owner_id, job_id=job_id)
         if current is None:
@@ -180,10 +284,15 @@ async def astro_report_start(request: web.Request) -> web.Response:
                     "kind=%s status=%s", request_id, job_id, owner_id, kind, status)
         return _response({"ok": True, "job_id": job_id, "status": status,
                           "retry_available": current["retry_available"],
-                          "request_id": request_id},
+                          "request_id": request_id,
+                          **({"payment_state": current["payment_state"]} if paid else {})},
                          202 if status in ("queued", "running") else 200)
     except web.HTTPException:
         raise
+    except AstroInsufficientBalance:
+        return _response({"ok": False, "error": "insufficient_balance"}, 402)
+    except AstroPurchaseCapacity:
+        return _response({"ok": False, "error": "queue_full"}, 429)
     except (ValueError, TypeError, AstroReportError):
         logger.info("astro_report_invalid request_id=%s kind=%s", request_id, kind)
         return _response({"ok": False, "error": "invalid_input"}, 400)
@@ -196,7 +305,7 @@ async def astro_report_start(request: web.Request) -> web.Response:
 
 async def astro_report_status(request: web.Request) -> web.Response:
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _report_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -206,7 +315,7 @@ async def astro_report_status(request: web.Request) -> web.Response:
     status = await jobs.status(owner_id=owner_id, job_id=job_id)
     if status is None:
         return _response({"ok": False, "error": "job_not_found"}, 404)
-    if not config.is_admin(owner_id):
+    if not config.is_admin(owner_id) and status.get("payment_state") is None:
         raise web.HTTPForbidden()
     return _response({"ok": True, **status})
 
@@ -233,9 +342,9 @@ async def astro_report_retry(request: web.Request) -> web.Response:
 
 
 async def astro_report_history(request: web.Request) -> web.Response:
-    """Admin-only job metadata; never list decrypted birth facts or report text."""
+    """Owner-scoped job metadata; no decrypted facts or report text."""
     body = await _body(request)
-    owner_id = await _admin_actor(request, body)
+    owner_id = await _report_actor(request, body)
     jobs = request.app.get(ASTRO_REPORT_JOBS)
     if jobs is None:
         return _response({"ok": False, "error": "reports_not_enabled"}, 503)
@@ -250,7 +359,7 @@ async def astro_report_history(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         return _response({"ok": False, "error": "invalid_history_config"}, 503)
     if not config.is_admin(owner_id):
-        raise web.HTTPForbidden()
+        history = [item for item in history if item.get("payment_state") is not None]
     return _response({"ok": True, "jobs": history})
 
 
@@ -323,6 +432,7 @@ async def _astro_report_runtime(app: web.Application):
 def setup_astro_report_routes(
     app: web.Application, miniapp_root: str, *, initialize_worker: bool = True,
 ) -> None:
+    app.router.add_post(miniapp_root + "/api/astro/reports/prices", astro_report_prices)
     app.router.add_post(miniapp_root + "/api/astro/reports/start", astro_report_start)
     app.router.add_post(miniapp_root + "/api/astro/reports/status", astro_report_status)
     app.router.add_post(miniapp_root + "/api/astro/reports/history", astro_report_history)
