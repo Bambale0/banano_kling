@@ -9,32 +9,16 @@ from typing import Any, ClassVar
 from bot.config import config
 from bot.services.kie_file_upload_service import kie_file_upload_service
 from bot.services.kling_service import KlingService
-from bot.services.media_input_utils import image_sources_to_provider_safe_png_urls
+from bot.services.media_input_utils import (
+    canonicalize_local_upload_url,
+    image_sources_to_provider_safe_png_urls,
+)
+from bot.services.seedance_reference_binding import (
+    canonicalize_seedance_reference_tags,
+    missing_seedance_reference_tags,
+)
 
 logger = logging.getLogger(__name__)
-
-SEEDANCE_IDENTITY_SOURCE_LOCK = """IDENTITY / SOURCE LOCK:
-Use the uploaded source image as the primary identity and character reference.
-Preserve the same recognizable person: face geometry, eyes, nose, lips, skin tone, hair, body proportions, outfit, and distinctive marks.
-Do not replace the person with a different actor, lookalike, or invented character.
-Do not add extra people unless the user explicitly asks for multiple people.
-The first-frame image is the exact starting frame and must anchor the video."""
-
-
-def prepare_seedance_prompt(prompt: str, *, max_length: int) -> str:
-    """Append only the Seedance identity lock and preserve it in full."""
-    if SEEDANCE_IDENTITY_SOURCE_LOCK in prompt:
-        return prompt[:max_length]
-
-    separator = "\n\n"
-    user_prompt_limit = max(
-        0,
-        max_length - len(separator) - len(SEEDANCE_IDENTITY_SOURCE_LOCK),
-    )
-    return (
-        f"{prompt[:user_prompt_limit]}{separator}"
-        f"{SEEDANCE_IDENTITY_SOURCE_LOCK}"
-    )[:max_length]
 
 
 def _clean_unique_urls(values: Iterable[str] | None) -> list[str]:
@@ -43,7 +27,10 @@ def _clean_unique_urls(values: Iterable[str] | None) -> list[str]:
     seen: set[str] = set()
     for value in values or []:
         url = str(value or "").strip()
-        if not url or url in seen:
+        if not url:
+            continue
+        url = canonicalize_local_upload_url(url)
+        if url in seen:
             continue
         seen.add(url)
         cleaned.append(url)
@@ -129,14 +116,15 @@ class SeedanceService(KlingService):
         reference_video_urls = _clean_unique_urls(reference_video_urls)
         reference_audio_urls = _clean_unique_urls(reference_audio_urls)
 
-        # Old repeat payloads could contain the same image in both first_frame_url
-        # and reference_image_urls. It is one first-frame scenario, not a mixed
-        # scenario, so remove exact duplicates before enforcing exclusivity.
-        frame_urls = {url for url in (first_frame_url, last_frame_url) if url}
-        if frame_urls and reference_image_urls:
-            reference_image_urls = [
-                url for url in reference_image_urls if url not in frame_urls
-            ]
+        # Backward compatibility: older Telegram/Mini App callers still know the
+        # ``first_frame_url`` argument. Seedance's public product contract is now
+        # reference-only, so downgrade that old field into an ordinary reference
+        # before validating or building the provider payload.
+        if first_frame_url:
+            reference_image_urls = _clean_unique_urls(
+                [first_frame_url, *reference_image_urls]
+            )
+            first_frame_url = None
 
         has_first_last = bool(first_frame_url or last_frame_url)
         has_multimodal_refs = bool(
@@ -145,7 +133,7 @@ class SeedanceService(KlingService):
         if has_first_last and has_multimodal_refs:
             return self._build_error(
                 "invalid_seedance_scenario",
-                "Seedance 2.0 does not allow first/last-frame inputs together with multimodal references in one task.",
+                "Seedance 2.0 does not allow last-frame inputs together with multimodal references in one task.",
             )
 
         frame_fields: list[str] = []
@@ -212,12 +200,49 @@ class SeedanceService(KlingService):
         except (TypeError, ValueError):
             normalized_duration = 5
 
-        seedance_prompt = prepare_seedance_prompt(
+        provider_prompt = canonicalize_seedance_reference_tags(
             prompt,
-            max_length=self.MAX_PROMPT_LENGTH,
+            image_count=len(prepared_reference_image_urls),
+            video_count=len(limited_reference_video_urls),
+            audio_count=len(limited_reference_audio_urls),
         )
+        if provider_prompt != prompt:
+            logger.info(
+                "Seedance reference aliases normalized: images=%s videos=%s audio=%s",
+                len(prepared_reference_image_urls),
+                len(limited_reference_video_urls),
+                len(limited_reference_audio_urls),
+            )
+        missing_tags = missing_seedance_reference_tags(
+            provider_prompt,
+            image_count=len(prepared_reference_image_urls),
+            video_count=len(limited_reference_video_urls),
+            audio_count=len(limited_reference_audio_urls),
+        )
+        if missing_tags:
+            logger.warning(
+                "Seedance request blocked: prompt references missing media tags=%s images=%s videos=%s audio=%s",
+                missing_tags,
+                len(prepared_reference_image_urls),
+                len(limited_reference_video_urls),
+                len(limited_reference_audio_urls),
+            )
+            return self._build_error(
+                "missing_seedance_references",
+                "Промпт ссылается на медиа, которого нет в текущей генерации: "
+                + ", ".join(missing_tags)
+                + ". Вернитесь к медиа и загрузите референс заново.",
+            )
+
+        if len(provider_prompt) > self.MAX_PROMPT_LENGTH:
+            logger.warning(
+                "Seedance prompt truncated to provider limit: original=%s limit=%s",
+                len(provider_prompt),
+                self.MAX_PROMPT_LENGTH,
+            )
+
         input_data: dict[str, Any] = {
-            "prompt": seedance_prompt,
+            "prompt": provider_prompt[: self.MAX_PROMPT_LENGTH],
             "duration": max(
                 self.MIN_DURATION,
                 min(normalized_duration, self.MAX_DURATION),
@@ -262,7 +287,10 @@ class SeedanceService(KlingService):
             len(limited_reference_video_urls),
             len(limited_reference_audio_urls),
         )
-        return await self._kie_post(self.CREATE_TASK_ENDPOINT, payload)
+        from bot.services.seedance_provider_fallback import submit_seedance
+        return await submit_seedance(
+            payload, lambda body: self._kie_post(self.CREATE_TASK_ENDPOINT, body)
+        )
 
 
 seedance_service = SeedanceService(kie_key=config.KIE_AI_API_KEY)

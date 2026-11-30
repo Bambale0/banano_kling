@@ -11,7 +11,6 @@ from typing import Any
 import aiosqlite
 import psycopg
 
-
 _HELPERS_READY = False
 _HELPERS_LOCK: asyncio.Lock | None = None
 _LASTROWID_TABLES = {
@@ -32,6 +31,8 @@ _LASTROWID_TABLES = {
     "referrals",
     "saved_references",
     "transactions",
+    "trend_reference_assets",
+    "trend_run_claims",
     "user_prompts",
     "user_settings",
     "users",
@@ -488,6 +489,9 @@ async def _ensure_postgres_helpers(conn: psycopg.AsyncConnection) -> None:
         if _HELPERS_READY:
             return
         async with conn.cursor() as cur:
+            await cur.execute(
+                'ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "telegram_chat_state" TEXT'
+            )
             for table, column in (
                 ("users", "credits"),
                 ("users", "referral_earned"),
@@ -505,6 +509,12 @@ async def _ensure_postgres_helpers(conn: psycopg.AsyncConnection) -> None:
                 'ALTER TABLE "generation_tasks" ADD COLUMN IF NOT EXISTS "feed_references_visible" BOOLEAN DEFAULT FALSE'
             )
             await cur.execute(
+                'ALTER TABLE "generation_tasks" ADD COLUMN IF NOT EXISTS "feed_reference_selection" TEXT'
+            )
+            await cur.execute(
+                'ALTER TABLE "generation_tasks" ADD COLUMN IF NOT EXISTS "feed_repeat_reference_selection" TEXT'
+            )
+            await cur.execute(
                 'ALTER TABLE "generation_tasks" ADD COLUMN IF NOT EXISTS "feed_blurred" BOOLEAN DEFAULT FALSE'
             )
             await cur.execute(
@@ -512,6 +522,106 @@ async def _ensure_postgres_helpers(conn: psycopg.AsyncConnection) -> None:
             )
             await cur.execute(
                 'ALTER TABLE "generation_tasks" ADD COLUMN IF NOT EXISTS "is_adult_content" BOOLEAN DEFAULT FALSE'
+            )
+            await cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS generation_repeat_personalization (
+                    generation_id BIGINT PRIMARY KEY,
+                    fields_json TEXT NOT NULL,
+                    write_token TEXT NOT NULL,
+                    updated_by_telegram_id BIGINT NOT NULL,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            # Native bootstrap is required: the adapter intentionally skips
+            # SQLite CREATE TABLE statements from database.init_db().
+            await cur.execute("""CREATE TABLE IF NOT EXISTS saved_references (
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, file_url TEXT NOT NULL, file_hash TEXT,
+                original_filename TEXT, content_type TEXT, source TEXT DEFAULT 'telegram',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP,
+                last_used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""")
+            await cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_references_user_kind_hash ON saved_references(user_id, kind, file_hash)")
+            from bot.reference_library_schema import REFERENCE_LIBRARY_SCHEMA
+
+            for statement in REFERENCE_LIBRARY_SCHEMA:
+                await cur.execute(statement)
+            await cur.execute(
+                """
+                ALTER TABLE generation_repeat_personalization
+                ADD COLUMN IF NOT EXISTS write_token TEXT NOT NULL DEFAULT ''
+                """
+            )
+            await cur.execute(
+                'ALTER TABLE "user_prompts" ADD COLUMN IF NOT EXISTS "source_generation_id" BIGINT'
+            )
+            await cur.execute(
+                "ALTER TABLE \"user_prompts\" ADD COLUMN IF NOT EXISTS \"generation_settings\" TEXT DEFAULT '{}'"
+            )
+            await cur.execute(
+                "ALTER TABLE \"user_prompts\" ADD COLUMN IF NOT EXISTS \"tags\" TEXT DEFAULT '[]'"
+            )
+            await cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trend_reference_assets (
+                    id BIGSERIAL PRIMARY KEY,
+                    prompt_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+                    media_type TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    source_position INTEGER NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'fixed_hidden',
+                    file_url TEXT NOT NULL,
+                    file_hash TEXT NOT NULL,
+                    mime_type TEXT,
+                    size_bytes BIGINT NOT NULL DEFAULT 0,
+                    label TEXT DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP,
+                    UNIQUE(prompt_id, media_type, position),
+                    UNIQUE(prompt_id, media_type, file_hash)
+                )
+                """
+            )
+            await cur.execute(
+                'CREATE INDEX IF NOT EXISTS "idx_trend_reference_assets_prompt_type_position" '
+                'ON "trend_reference_assets"("prompt_id", "media_type", "position")'
+            )
+            await cur.execute(
+                'CREATE INDEX IF NOT EXISTS "idx_user_prompts_source_generation" '
+                'ON "user_prompts"("source_generation_id")'
+            )
+            await cur.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_user_prompts_seedance_trend_source_unique
+                ON user_prompts(source_generation_id)
+                WHERE source_generation_id IS NOT NULL
+                  AND status != 'deactivated'
+                  AND tags LIKE '%"seedance-private-references"%'
+                """
+            )
+            await cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trend_run_claims (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    trend_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+                    client_request_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    task_id TEXT,
+                    http_status INTEGER,
+                    response_json TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, trend_id, client_request_id)
+                )
+                """
+            )
+            await cur.execute(
+                'CREATE INDEX IF NOT EXISTS "idx_trend_run_claims_status_updated" '
+                'ON "trend_run_claims"("status", "updated_at")'
             )
             await cur.execute(
                 'CREATE INDEX IF NOT EXISTS "idx_generation_tasks_feed_safe" '
@@ -742,6 +852,17 @@ class PostgresConnection:
         except psycopg.IntegrityError as exc:
             await self._conn.rollback()
             raise aiosqlite.IntegrityError(str(exc)) from exc
+        except psycopg.Error as exc:
+            await self._conn.rollback()
+            raise aiosqlite.OperationalError(str(exc)) from exc
+
+    async def execute_native_ddl(self, sql: str) -> PostgresCursor:
+        """Execute trusted application-owned DDL without SQLite translation."""
+        try:
+            async with self._conn.cursor() as cur:
+                await cur.execute(sql)
+                rowcount = cur.rowcount if cur.rowcount is not None else -1
+                return PostgresCursor(rowcount=rowcount)
         except psycopg.Error as exc:
             await self._conn.rollback()
             raise aiosqlite.OperationalError(str(exc)) from exc

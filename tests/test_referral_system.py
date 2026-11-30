@@ -52,10 +52,10 @@ def test_process_referral_adds_bonus_and_links_user(tmp_path, monkeypatch):
         stats = await db.get_referral_stats(master.telegram_id)
 
         assert updated_referred.referred_by == master.id
-        # new user already got PARTNER_NEW_USER_BONUS=15 at registration; process_referral gives signup_bonus=0 more
+        # new user already got PARTNER_NEW_USER_BONUS=5 at registration; process_referral gives signup_bonus=0 more
         assert updated_referred.credits == db.PARTNER_NEW_USER_BONUS
-        # inviter gets PARTNER_INVITER_BONUS credits into referral_earned
-        assert updated_master.referral_earned == db.PARTNER_INVITER_BONUS
+        # Attachment alone does not credit inviter; accepted generation is required
+        assert updated_master.referral_earned == 0
         assert stats["referrals_count"] == 1
 
     asyncio.run(run())
@@ -102,6 +102,131 @@ def test_process_referral_click_records_attached_event(tmp_path, monkeypatch):
         assert row["attached"] in (1, True)
         assert row["source"] == "test"
         assert row["start_param"] == f"ref_{referrer.referral_code}"
+
+    asyncio.run(run())
+
+
+def test_process_referral_click_autobans_referrer_on_burst(tmp_path, monkeypatch):
+    async def run():
+        monkeypatch.setenv("REFERRAL_ANTIFRAUD_BURST_MAX", "3")
+        monkeypatch.setenv("REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS", "60")
+        db = _reload_database(monkeypatch, tmp_path / "referral_burst.db")
+        from bot.services import referral_service as referral_service_module
+
+        referral_service = importlib.reload(referral_service_module)
+        notify_admins = AsyncMock()
+        monkeypatch.setattr(
+            referral_service,
+            "_notify_admins_about_referral_burst_autoban",
+            notify_admins,
+        )
+
+        await db.init_db()
+
+        referrer = await db.get_or_create_user(5101)
+        first = await db.get_or_create_user(5102)
+        second = await db.get_or_create_user(5103)
+        third = await db.get_or_create_user(5104)
+        fourth = await db.get_or_create_user(5105)
+
+        assert (
+            await referral_service.process_referral_click(
+                first.telegram_id, referrer.referral_code, source="test"
+            )
+        ).attached is True
+        assert (
+            await referral_service.process_referral_click(
+                second.telegram_id, referrer.referral_code, source="test"
+            )
+        ).attached is True
+
+        burst_result = await referral_service.process_referral_click(
+            third.telegram_id, referrer.referral_code, source="test"
+        )
+        blocked_result = await referral_service.process_referral_click(
+            fourth.telegram_id, referrer.referral_code, source="test"
+        )
+
+        assert burst_result.attached is False
+        assert burst_result.reason == "burst_autoban"
+        assert blocked_result.attached is False
+        assert blocked_result.reason == "blocked_referrer"
+
+        updated_third = await db.get_or_create_user(third.telegram_id)
+        assert updated_third.referred_by is None
+
+        async with db_backend.connect(db.DATABASE_PATH) as conn:
+            conn.row_factory = db_backend.Row
+            user_cursor = await conn.execute(
+                "SELECT COALESCE(is_banned, 0) AS is_banned FROM users WHERE telegram_id = ?",
+                (referrer.telegram_id,),
+            )
+            event_cursor = await conn.execute(
+                """
+                SELECT reason
+                FROM referral_events
+                WHERE visitor_telegram_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (third.telegram_id,),
+            )
+            user_row = await user_cursor.fetchone()
+            event_row = await event_cursor.fetchone()
+
+        assert user_row is not None
+        assert user_row["is_banned"] in (1, True)
+        assert event_row is not None
+        assert event_row["reason"] == "burst_autoban"
+        notify_admins.assert_awaited_once()
+        assert notify_admins.await_args.kwargs["referrer_id"] == referrer.id
+        assert notify_admins.await_args.kwargs["visitor_telegram_id"] == third.telegram_id
+
+    asyncio.run(run())
+
+
+def test_get_admin_referral_burst_autobans_returns_recent_events(tmp_path, monkeypatch):
+    async def run():
+        monkeypatch.setenv("REFERRAL_ANTIFRAUD_BURST_MAX", "3")
+        monkeypatch.setenv("REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS", "60")
+        db = _reload_database(monkeypatch, tmp_path / "referral_burst_report.db")
+        from bot.services import referral_service as referral_service_module
+
+        referral_service = importlib.reload(referral_service_module)
+        monkeypatch.setattr(
+            referral_service,
+            "_notify_admins_about_referral_burst_autoban",
+            AsyncMock(),
+        )
+
+        await db.init_db()
+
+        referrer = await db.get_or_create_user(6101)
+        await db.get_or_create_user(6102)
+        await db.get_or_create_user(6103)
+        trigger = await db.get_or_create_user(6104)
+
+        await referral_service.process_referral_click(6102, referrer.referral_code, source="test")
+        await referral_service.process_referral_click(6103, referrer.referral_code, source="test")
+        result = await referral_service.process_referral_click(
+            trigger.telegram_id,
+            referrer.referral_code,
+            source="start",
+            start_param=f"ref_{referrer.referral_code}",
+        )
+
+        assert result.reason == "burst_autoban"
+
+        report = await db.get_admin_referral_burst_autobans(limit=5)
+
+        assert report["total"] >= 1
+        assert report["last_24h"] >= 1
+        assert report["items"]
+        assert report["items"][0]["referrer_telegram_id"] == referrer.telegram_id
+        assert report["items"][0]["referral_code"] == referrer.referral_code
+        assert report["items"][0]["visitor_telegram_id"] == trigger.telegram_id
+        assert report["items"][0]["source"] == "start"
+        assert report["items"][0]["referrer_is_banned"] is True
 
     asyncio.run(run())
 
@@ -212,7 +337,7 @@ def test_process_referral_keeps_first_referrer(tmp_path, monkeypatch):
         updated_second = await db.get_or_create_user(second_referrer.telegram_id)
 
         assert updated_referred.referred_by == first_referrer.id
-        assert updated_first.referral_earned == db.PARTNER_INVITER_BONUS
+        assert updated_first.referral_earned == 0
         assert updated_second.referral_earned == 0
 
     asyncio.run(run())
@@ -273,7 +398,7 @@ def test_process_referral_allows_new_user_when_referrer_ancestry_is_already_cycl
         updated_referrer = await db.get_or_create_user(referrer.telegram_id)
 
         assert updated_referred.referred_by == referrer.id
-        assert updated_referrer.referral_earned == db.PARTNER_INVITER_BONUS
+        assert updated_referrer.referral_earned == 0
 
     asyncio.run(run())
 
@@ -741,6 +866,7 @@ def test_partner_overview_counts_only_payments_after_referral(tmp_path, monkeypa
 
         assert overview["total_payments"] == 1
         assert overview["monthly_revenue"] == 500
+        assert details["created_at"] == referrer.created_at.strftime("%d.%m.%Y %H:%M")
         assert details["referrals"][0]["payments_count"] == 1
         assert details["referrals"][0]["spent_rub"] == 500
 
@@ -887,5 +1013,16 @@ def test_stats_include_referrals(tmp_path, monkeypatch):
 
         assert user_stats["referrals_count"] == 1
         assert admin_stats["total_referrals"] == 1
+
+    asyncio.run(run())
+
+
+def test_new_user_receives_five_welcome_bananas(tmp_path, monkeypatch):
+    async def run():
+        db = _reload_database(monkeypatch, tmp_path / "welcome_bonus.db")
+        await db.init_db()
+        user = await db.get_or_create_user(550001)
+        assert db.PARTNER_NEW_USER_BONUS == 5
+        assert user.credits == 5
 
     asyncio.run(run())

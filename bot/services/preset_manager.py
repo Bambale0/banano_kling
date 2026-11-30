@@ -24,6 +24,10 @@ CANONICAL_IMAGE_ALIASES = {
     "seedream_45": "seedream_45",
     "seedream_edit": "seedream_edit",
     "seedream_5_pro": "seedream_edit",
+    # Display aliases target the 2K admin price cell. Runtime billing for
+    # variable resolutions/references remains in seedream55_pricing.
+    "seedream_55": "seedream_55_2k",
+    "seedream_55_layers": "seedream_55_2k",
     "flux_pro": "flux_pro",
     "grok_imagine_i2i": "grok_imagine_i2i",
     "wan_27": "wan_27",
@@ -45,7 +49,19 @@ CANONICAL_VIDEO_ALIASES = {
     "grok_imagine_v15": "grok_imagine_v15",
     "grok-imagine-video-1-5-preview": "grok_imagine_v15",
     "seedance_2": "seedance_2",
+    "seedance-2.0": "seedance_2",
+    "seedance_2.0": "seedance_2",
     "bytedance/seedance-2": "seedance_2",
+    "seedance_2_5": "seedance_2_5",
+    "seedance_2.5": "seedance_2_5",
+    "seedance-2.5": "seedance_2_5",
+    "bytedance/seedance-2-5": "seedance_2_5",
+    "seedance_2_mini": "seedance_2_mini",
+    "seedance-2.0-mini": "seedance_2_mini",
+    "seedance_2.0_mini": "seedance_2_mini",
+    "seedance_2_fast": "seedance_2_fast",
+    "seedance-2.0-fast": "seedance_2_fast",
+    "seedance_2.0_fast": "seedance_2_fast",
     "glow": "glow",
     "motion_control_v26": "motion_control_v26",
     "motion_control_v30": "motion_control_v30",
@@ -60,6 +76,14 @@ CANONICAL_VIDEO_ALIASES = {
     "gemini-omni-audio": "gemini_omni_audio",
     "gemini_omni_character": "gemini_omni_character",
     "gemini-omni-character": "gemini_omni_character",
+    "wan_3": "wan_3",
+    "wan3": "wan_3",
+    "wan/3-0-video": "wan_3",
+    "wan_3_prime": "wan_3_prime",
+    "wan/3-0-video-prime": "wan_3_prime",
+    "wan-3.0-video-prime": "wan_3_prime",
+    "wan3_prime": "wan_3_prime",
+    "wan3-video-prime": "wan_3_prime",
     "avatar_std": "avatar_std",
     "avatar_pro": "avatar_pro",
     "v26_motion_std": "v26_motion_std",
@@ -74,6 +98,8 @@ CANONICAL_VIDEO_ALIASES = {
 DEFAULT_IMAGE_COST = 3
 DEFAULT_VIDEO_COST = 8
 DEFAULT_PARTNER_EXCHANGE_RUB_PER_CREDIT = 10
+DEFAULT_CREDIT_RUB_VALUE = 10
+DEFAULT_PHOTO_PROMPT_PRICE_RUB = 1
 DEFAULT_VIDEO_PROMPT_COST = 3
 
 
@@ -167,6 +193,15 @@ class PresetManager:
 
         with open(self.price_path, "r", encoding="utf-8") as f:
             self._price_config = json.load(f)
+        # Production /app/data is volume-backed and may contain an older
+        # admin-edited price.json. Add new model defaults only in memory:
+        # preserve every existing price and never rewrite the live file on startup.
+        seedream55_defaults_path = Path(__file__).with_name("seedream55_default_prices.json")
+        with open(seedream55_defaults_path, "r", encoding="utf-8") as f:
+            seedream55_defaults = json.load(f)
+        image_prices = self._price_config.setdefault("costs_reference", {}).setdefault("image_models", {})
+        for key, initial_value in seedream55_defaults.items():
+            image_prices.setdefault(key, initial_value)
         self._admin_ids = self._price_config.get("admin_ids", [])
 
     def reload(self) -> bool:
@@ -202,6 +237,19 @@ class PresetManager:
         exchange_cfg = self._price_config.get("partner_exchange", {}) or {}
         value = exchange_cfg.get("rub_per_credit", DEFAULT_PARTNER_EXCHANGE_RUB_PER_CREDIT)
         return float(value or DEFAULT_PARTNER_EXCHANGE_RUB_PER_CREDIT)
+
+    def get_credit_rub_value(self) -> float:
+        value = self._price_config.get("credit_rub_value", DEFAULT_CREDIT_RUB_VALUE)
+        normalized = float(value or DEFAULT_CREDIT_RUB_VALUE)
+        return normalized if normalized > 0 else float(DEFAULT_CREDIT_RUB_VALUE)
+
+    def get_photo_prompt_price_rub(self) -> float:
+        service_prices = self._price_config.get("service_prices", {}) or {}
+        value = service_prices.get("photo_prompt_rub", DEFAULT_PHOTO_PROMPT_PRICE_RUB)
+        return round(float(value or DEFAULT_PHOTO_PROMPT_PRICE_RUB), 2)
+
+    def get_photo_prompt_cost(self) -> float:
+        return round(self.get_photo_prompt_price_rub() / self.get_credit_rub_value(), 4)
 
     def get_video_prompt_cost(self) -> float:
         service_prices = self._price_config.get("service_prices", {}) or {}

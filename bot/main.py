@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+import weakref
 from pathlib import Path
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any, Awaitable, Callable, Mapping
@@ -40,6 +41,18 @@ import aiohttp
 
 from bot import db as db_backend
 from bot.config import config
+from bot.services.telegram_video_geometry import telegram_video_geometry
+from bot.services.telegram_webhook_guard import (
+    read_webhook_body, resolve_webhook_secret, valid_webhook_secret,
+)
+from bot.services.kie_webhook_verification import serialize_kie_callback
+from bot.services.delivery_state import (
+    has_retryable_result,
+    stored_result_payload,
+    telegram_media_too_large as _telegram_media_too_large,
+    is_terminal_telegram_delivery_error as _is_terminal_telegram_delivery_error,
+    terminal_telegram_delivery_reason as _terminal_telegram_delivery_reason,
+)
 from bot.database import (
     cleanup_orphaned_reference_files,
     _merge_task_id_aliases,
@@ -59,6 +72,8 @@ from bot.handlers import (
     payments_router,
 )
 from bot.handlers.common import ensure_feed_cache_warmup
+from bot.handlers.creator_tariff_admin import router as creator_tariff_admin_router
+from bot.handlers.partner_rate_admin import router as partner_rate_admin_router
 from bot.handlers.payments import (
     cleanup_stale_cryptobot_pending,
     handle_cryptobot_webhook,
@@ -66,7 +81,10 @@ from bot.handlers.payments import (
     handle_yookassa_webhook,
     reconcile_lava_pending_transactions,
 )
+from bot.handlers.freekassa_payments import setup_freekassa_routes
+from bot.handlers.robokassa_payments import setup_robokassa_routes
 from bot.browser_auth import setup_browser_auth_routes
+from bot.feed_reference_media import setup_feed_reference_media_routes
 from bot.miniapp import setup_miniapp_routes
 from bot.keyboards import (
     get_main_menu_button_keyboard,
@@ -74,6 +92,8 @@ from bot.keyboards import (
 )
 from bot.services.preset_manager import preset_manager
 from bot.services.redis_service import redis_service
+from bot.services.telegram_transport import telegram_api_call
+from bot.services.runtime_http import database_availability_middleware
 from bot.services.subscription_service import (
     REQUIRED_CHANNEL_USERNAME,
     SUBSCRIPTION_CHECK_CALLBACK,
@@ -82,14 +102,51 @@ from bot.services.subscription_service import (
 )
 from bot.services.memory_dump_service import build_memory_dump, ensure_memory_tracing
 from bot.notification_service import ensure_notification_campaign_worker
+from bot.services.neironych_balance_monitor import (
+    ensure_neironych_balance_monitor,
+    stop_neironych_balance_monitor,
+)
 from bot.support_service import ensure_support_outbox_worker
-from bot.utils.user_facing_errors import make_user_friendly_generation_error
+from bot.utils.user_facing_errors import make_user_friendly_generation_error, sanitize_provider_log_payload
 from bot.services.yookassa_service import yookassa_service
 
 CLEANUP_INTERVAL_SECONDS = 24 * 3600
+
+
+def _feed_normalizer_interval_seconds() -> int:
+    """Keep feed migration responsive without overlapping maintenance sweeps."""
+    raw = os.environ.get("FEED_NORMALIZER_INTERVAL_SECONDS", "900")
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("Invalid feed normalization interval; using 900 seconds")
+        seconds = 900
+    return max(300, min(3600, seconds))
 UPLOAD_RETENTION_SECONDS = 24 * 3600
-LOG_RETENTION_SECONDS = 24 * 3600
+
+
+def _configured_log_retention_days() -> int:
+    """Keep at least a 72-hour incident window, including on invalid config."""
+    try:
+        days = int(os.environ.get("BANANO_LOG_RETENTION_DAYS", "7"))
+        if days >= 3:
+            return days
+    except ValueError:
+        pass
+    logging.getLogger(__name__).warning(
+        "BANANO_LOG_RETENTION_DAYS must be an integer >= 3; using 7 days"
+    )
+    return 7
+
+
+LOG_RETENTION_DAYS = _configured_log_retention_days()
+LOG_RETENTION_SECONDS = LOG_RETENTION_DAYS * 24 * 3600
 ACTIVE_LOG_FILENAMES = {"bot.log"}
+DURABLE_IMAGE_RESULT_HOSTS = {
+    host.strip().lower().lstrip(".")
+    for host in os.getenv("DURABLE_IMAGE_RESULT_HOSTS", "cdn.rendergrid.io").split(",")
+    if host.strip()
+}
 
 YOOKASSA_RECONCILE_INTERVAL_SECONDS = 5 * 60
 YOOKASSA_RECONCILE_BATCH_SIZE = 50
@@ -100,7 +157,55 @@ DB_BACKUP_INTERVAL_SECONDS = 3 * 3600
 DB_BACKUP_TIMEOUT_SECONDS = 30 * 60
 _TELEGRAM_WEBHOOK_TASKS: set[asyncio.Task] = set()
 TELEGRAM_WEBHOOK_CONCURRENCY_LIMIT = 8
+TELEGRAM_WEBHOOK_MAX_PENDING = 256
 _TELEGRAM_WEBHOOK_SEMAPHORE = asyncio.Semaphore(TELEGRAM_WEBHOOK_CONCURRENCY_LIMIT)
+_IMAGE_PROVIDER_POLL_IN_FLIGHT: set[str] = set()
+KIE_DELIVERY_LEASE_SECONDS = max(
+    120, int(os.getenv("KIE_DELIVERY_LEASE_SECONDS", "600"))
+)
+EPHEMERAL_RESULT_PERSIST_ATTEMPTS = max(
+    1, min(4, int(os.getenv("EPHEMERAL_RESULT_PERSIST_ATTEMPTS", "2")))
+)
+EPHEMERAL_RESULT_PERSIST_RETRY_DELAY_SECONDS = max(
+    0.0, float(os.getenv("EPHEMERAL_RESULT_PERSIST_RETRY_DELAY_SECONDS", "1"))
+)
+
+
+async def _result_storage_failure_response(task_id: str) -> web.Response:
+    from bot.database import get_task_by_id
+
+    current = await get_task_by_id(task_id)
+    if current and (
+        current.status == "failed"
+        or (current.status == "completed" and current.result_url and not has_retryable_result(current))
+    ):
+        return web.Response(status=200)
+    return web.Response(status=503)
+
+
+async def _finish_result_with_unavailable_telegram(
+    task_id: str,
+    result_url: str,
+    error: Exception | str,
+    *,
+    event: str,
+    telegram_id: int,
+) -> bool:
+    reason = _terminal_telegram_delivery_reason(error)
+    if not reason:
+        return False
+    from bot.database import complete_video_task, mark_task_delivery_status
+
+    await complete_video_task(task_id, result_url)
+    await mark_task_delivery_status(task_id, "unavailable", error=reason)
+    logger.info(
+        "Telegram delivery unavailable: event=%s reason=%s task_id=%s telegram_id=%s",
+        event,
+        reason,
+        task_id,
+        telegram_id,
+    )
+    return True
 
 USER_BOT_COMMANDS = [
     BotCommand(command="start", description="Текстовый бот и главное меню"),
@@ -117,7 +222,7 @@ USER_BOT_COMMAND_SCOPES = (
 USER_BOT_COMMAND_LANGUAGES = (None, "ru")
 
 async def _set_commands_chat_menu_button() -> None:
-    """Keep Telegram's system menu button on commands; Mini App is opened via inline buttons."""
+    """Keep Telegram's system menu button on quick commands."""
     url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/setChatMenuButton"
     timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -186,6 +291,24 @@ async def _lava_reconcile_loop(bot: Bot) -> None:
                 )
         except Exception:
             logger.exception("Lava reconcile loop failed")
+        # The independent website ledger uses the same authenticated provider
+        # but separate owner-scoped orders; never infer legacy Telegram credits.
+        # Reconciliation stays active if any prior web order exists, including
+        # after flags are disabled for a release rollback.
+        try:
+            from bot.web_commerce import reconcile_pending as reconcile_web_payments
+
+            # Recovery runs even after a rollback that forbids new invoices.
+            web_results = await reconcile_web_payments(limit=25)
+            if web_results:
+                logger.info(
+                    "Web Lava reconciliation: checked=%s credited=%s unavailable=%s",
+                    len(web_results),
+                    sum(item.get("action") == "credited" for item in web_results),
+                    sum(item.get("action") == "provider_unavailable" for item in web_results),
+                )
+        except Exception:
+            logger.exception("Web Lava reconcile loop failed")
         await asyncio.sleep(LAVA_RECONCILE_INTERVAL_SECONDS)
 
 async def _memory_dump_loop(bot: Bot) -> None:
@@ -204,11 +327,11 @@ async def _memory_dump_loop(bot: Bot) -> None:
 
         for admin_id in admin_ids:
             try:
-                await bot.send_document(
+                await telegram_api_call(lambda: bot.send_document(
                     chat_id=admin_id,
                     document=BufferedInputFile(data, filename=filename),
                     caption=caption,
-                )
+                ))
             except Exception:
                 logger.exception("Failed to send memory dump to admin_id=%s", admin_id)
 
@@ -284,12 +407,14 @@ def _configure_logging() -> None:
     formatter = logging.Formatter(
         "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     )
+    formatter.converter = time.gmtime
     file_handler = TimedRotatingFileHandler(
         "logs/bot.log",
         when="midnight",
         interval=1,
-        backupCount=1,
+        backupCount=LOG_RETENTION_DAYS,
         encoding="utf-8",
+        utc=True,
     )
     file_handler.setFormatter(formatter)
 
@@ -321,24 +446,144 @@ logger = logging.getLogger(__name__)
 ensure_memory_tracing()
 
 class FallbackFSMStorage(BaseStorage):
-    """Keep handlers responsive if Redis FSM storage fails after startup."""
+    """Keep handlers responsive if Redis FSM storage fails after startup.
 
-    def __init__(self, primary: BaseStorage, fallback: BaseStorage):
+    A failure is scoped to its StorageKey. A global lock or global memory
+    fallback would delay unrelated users and hide their valid Redis state.
+    """
+
+    def __init__(
+        self, primary: BaseStorage, fallback: BaseStorage,
+        *, recovery_interval_seconds: float | None = None,
+    ):
         self._primary = primary
         self._fallback = fallback
         self._fallback_active = False
+        self._recovery_interval = max(
+            0.0,
+            config.REDIS_RECOVERY_INTERVAL_SECONDS
+            if recovery_interval_seconds is None else recovery_interval_seconds,
+        )
+        self._next_recovery_at = 0.0
+        self._fallback_keys: set[StorageKey] = set()
+        self._dirty_states: set[StorageKey] = set()
+        self._dirty_data: set[StorageKey] = set()
+        self._replaced_data: set[StorageKey] = set()
+        # Weak references keep locks alive only while requests use them.
+        self._key_locks: weakref.WeakValueDictionary[StorageKey, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self._recovery_lock = asyncio.Lock()
 
-    async def _call(self, method_name: str, *args, **kwargs):
-        if not self._fallback_active:
+    def _key_lock(self, key: StorageKey) -> asyncio.Lock:
+        lock = self._key_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._key_locks[key] = lock
+        return lock
+
+    async def _recover(self, probe_key: StorageKey) -> None:
+        self._next_recovery_at = time.monotonic() + self._recovery_interval
+        recovered = 0
+        try:
+            # One probe guards replaying in-memory changes onto a dead Redis.
+            await self._primary.get_state(probe_key)
+            for dirty_key in list(self._fallback_keys):
+                # Never restore a snapshot while the same user's handler
+                # mutates it. Healthy users do not acquire this lock.
+                async with self._key_lock(dirty_key):
+                    if dirty_key not in self._fallback_keys:
+                        continue
+                    if dirty_key in self._dirty_data:
+                        write = (
+                            self._primary.set_data
+                            if dirty_key in self._replaced_data
+                            else self._primary.update_data
+                        )
+                        await write(
+                            dirty_key, await self._fallback.get_data(dirty_key)
+                        )
+                    if dirty_key in self._dirty_states:
+                        await self._primary.set_state(
+                            dirty_key, await self._fallback.get_state(dirty_key)
+                        )
+                    # Once replayed, switch THIS key to Redis. Other keys
+                    # continue using their fallback until they recover.
+                    await self._fallback.set_state(dirty_key, None)
+                    await self._fallback.set_data(dirty_key, {})
+                    self._dirty_data.discard(dirty_key)
+                    self._dirty_states.discard(dirty_key)
+                    self._replaced_data.discard(dirty_key)
+                    self._fallback_keys.discard(dirty_key)
+                    recovered += 1
+        except Exception as exc:
+            logger.warning(
+                "FSM Redis recovery deferred: error_type=%s remaining_keys=%s",
+                type(exc).__name__, len(self._fallback_keys),
+            )
+        finally:
+            self._fallback_active = bool(self._fallback_keys)
+        if recovered:
+            logger.info(
+                "FSM Redis storage recovered: migrated_keys=%s remaining_keys=%s",
+                recovered, len(self._fallback_keys),
+            )
+
+    async def _maybe_recover(self, probe_key: StorageKey) -> None:
+        if (
+            not self._fallback_keys
+            or time.monotonic() < self._next_recovery_at
+            or self._recovery_lock.locked()
+        ):
+            return
+        async with self._recovery_lock:
+            if not self._fallback_keys or time.monotonic() < self._next_recovery_at:
+                return
             try:
-                return await getattr(self._primary, method_name)(*args, **kwargs)
-            except Exception:
-                self._fallback_active = True
-                logger.exception(
-                    "FSM Redis storage failed; switching to in-memory FSM storage"
+                async with asyncio.timeout(
+                    max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)
+                ):
+                    await self._recover(probe_key)
+            except TimeoutError:
+                logger.warning(
+                    "FSM Redis recovery timed out; retaining temporary changes: "
+                    "remaining_keys=%s", len(self._fallback_keys),
                 )
 
-        return await getattr(self._fallback, method_name)(*args, **kwargs)
+    async def _call(self, method_name: str, *args, **kwargs):
+        key = kwargs.get("key") or kwargs["storage_key"]
+        # Recovery is opportunistic, single-flight and strictly bounded.
+        # Other users can continue through their independent state lock.
+        await self._maybe_recover(key)
+        async with self._key_lock(key):
+            if key not in self._fallback_keys:
+                try:
+                    async with asyncio.timeout(
+                        max(0.01, config.REDIS_OPERATION_TIMEOUT_SECONDS)
+                    ):
+                        return await getattr(self._primary, method_name)(*args, **kwargs)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if not self._fallback_active:
+                        self._next_recovery_at = (
+                            time.monotonic() + self._recovery_interval
+                        )
+                    self._fallback_keys.add(key)
+                    self._fallback_active = True
+                    logger.warning(
+                        "FSM Redis storage unavailable; using temporary memory: "
+                        "error_type=%s", type(exc).__name__,
+                    )
+
+            result = await getattr(self._fallback, method_name)(*args, **kwargs)
+            if method_name == "set_state":
+                self._dirty_states.add(key)
+            elif method_name in {"set_data", "update_data"}:
+                self._dirty_data.add(key)
+                if method_name == "set_data":
+                    self._replaced_data.add(key)
+            return result
 
     async def set_state(self, key: StorageKey, state: StateType = None) -> None:
         await self._call("set_state", key=key, state=state)
@@ -403,7 +648,7 @@ class AccessGuardMiddleware(BaseMiddleware):
 
     def _is_admin_management_event(self, event: types.TelegramObject) -> bool:
         callback_data = self._callback_data(event)
-        if callback_data.startswith("admin_"):
+        if callback_data.startswith(("admin_", "gpt25_")):
             return True
 
         text = self._message_text(event).strip()
@@ -412,22 +657,82 @@ class AccessGuardMiddleware(BaseMiddleware):
         command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
         return command in {"/admin", "/admin_ai"}
 
+    @staticmethod
+    async def _is_admin_test_state(data: dict[str, Any]) -> bool:
+        raw_state = str(data.get("raw_state") or "")
+        if not raw_state:
+            state_context = data.get("state")
+            get_state = getattr(state_context, "get_state", None)
+            if callable(get_state):
+                raw_state = str(await get_state() or "")
+        return raw_state in {
+            "PartnerRateAdminStates:user_id",
+            "PartnerRateAdminStates:percent",
+            "PromoAdminStates:text",
+            "PromoAdminStates:media",
+            "PromoAdminStates:button_label",
+            "PromoAdminStates:trend_query",
+            "AdminTestLabStates:gpt25_prompt",
+            "AdminTestLabStates:gpt25_references",
+            "SeedanceAdminTestStates:dashboard",
+            "SeedanceAdminTestStates:prompt",
+            "SeedanceAdminTestStates:references",
+            "SeedanceAdminTestStates:frames",
+            "Wan3LabStates:dashboard",
+            "Wan3LabStates:prompt",
+            "Wan3LabStates:references",
+            "Wan3LabStates:frames",
+            "Wan3LabStates:seed",
+            "GeminiImageLabStates:prompt",
+            "GeminiImageLabStates:references",
+        }
+
     async def __call__(
         self,
         handler: Callable[[types.TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: types.TelegramObject,
         data: dict[str, Any],
     ) -> Any:
+        # Settlement is a financial service event, not a new access request.
+        # Never discard an accepted charge because policy changed after invoicing.
+        if isinstance(event, types.Message) and event.successful_payment:
+            return await handler(event, data)
         user = getattr(event, "from_user", None)
         if not user:
             return await handler(event, data)
+
+        # Any verified incoming private message/callback proves the owner has
+        # opened this bot, even if access policy rejects the requested action.
+        # Create through the normal one-time user path before marking proof so
+        # a later/concurrent Mini App insert cannot resurrect never_started.
+        message = event.message if isinstance(event, types.CallbackQuery) else event
+        chat = getattr(message, "chat", None)
+        if (
+            getattr(chat, "type", None) == "private"
+            and getattr(chat, "id", None) == user.id
+        ):
+            try:
+                from bot.database import get_or_create_user, mark_telegram_chat_available
+
+                await get_or_create_user(user.id, initial_telegram_chat_state="available")
+                await mark_telegram_chat_available(user.id)
+            except Exception:
+                logger.exception("Unable to record incoming private-chat evidence")
 
         is_admin_user = config.is_admin(user.id)
         is_subscription_check_callback = (
             self._callback_data(event) == SUBSCRIPTION_CHECK_CALLBACK
         )
-        is_admin_management_event = (
-            is_admin_user and self._is_admin_management_event(event)
+        command_parts = self._message_text(event).strip().split(maxsplit=1)
+        is_browser_approval = self._callback_data(event).startswith("wba:") or (
+            isinstance(event, types.Message)
+            and len(command_parts) == 2
+            and command_parts[0].split("@", 1)[0].lower() == "/start"
+            and command_parts[1].startswith("auth_")
+        )
+        is_admin_management_event = is_admin_user and (
+            self._is_admin_management_event(event)
+            or await self._is_admin_test_state(data)
         )
 
         try:
@@ -440,11 +745,15 @@ class AccessGuardMiddleware(BaseMiddleware):
                     "🛠 Бот временно на техническом обслуживании. Попробуйте позже.",
                 )
                 return None
-            if is_subscription_check_callback:
-                return await handler(event, data)
-            if is_admin_management_event:
-                return await handler(event, data)
-            if await is_channel_subscription_required():
+            # Authentication and subscription confirmation bypass only the
+            # subscription check, never bans or maintenance. Run handlers
+            # OUTSIDE the access-check try block to prevent double execution.
+            bypass_subscription = (
+                is_subscription_check_callback
+                or is_browser_approval
+                or is_admin_management_event
+            )
+            if not bypass_subscription and await is_channel_subscription_required():
                 bot = data.get("bot") or getattr(event, "bot", None)
                 if not bot:
                     logger.warning("Access guard has no bot instance for subscription check")
@@ -571,6 +880,7 @@ def _build_dispatcher_storage():
 
         storage = RedisStorage.from_url(
             config.redis_url,
+            connection_kwargs={"socket_connect_timeout": 2, "socket_timeout": 2, "health_check_interval": 30},
             key_builder=DefaultKeyBuilder(prefix=config.REDIS_PREFIX, with_bot_id=True),
         )
         logger.info("FSM storage configured via Redis: %s", _safe_log_url(config.redis_url))
@@ -772,6 +1082,8 @@ def _normalize_user_prompt(candidate: str) -> str:
     return text
 
 def _extract_used_prompt(task) -> str:
+    if getattr(task, "source_feed_gen_id", None):
+        return ""
     request_data = _extract_task_request_data(task)
     for candidate in (
         request_data.get("user_prompt"),
@@ -786,6 +1098,8 @@ def _extract_used_prompt(task) -> str:
     return ""
 
 def _get_result_prompt_caption(task) -> tuple[str, str]:
+    if getattr(task, "source_feed_gen_id", None):
+        return "<b>Промпт скрыт</b>", "Промпт"
     used_prompt = _extract_used_prompt(task)
     if not used_prompt:
         return "<pre>—</pre>", "Промпт"
@@ -831,8 +1145,10 @@ def _is_local_static_result_url(url: str) -> bool:
     candidate = str(url or "").strip()
     if not candidate:
         return False
-    base_url = str(getattr(config, "static_base_url", "") or "").rstrip("/")
-    return bool(base_url) and candidate.startswith(f"{base_url}/uploads/")
+
+    from bot.services.media_input_utils import is_local_upload_source
+
+    return is_local_upload_source(candidate)
 
 def _guess_storage_extension(result_url: str, task_type: str = "image") -> str:
     candidate = Path(urlparse(str(result_url or "")).path).suffix.lower().lstrip(".")
@@ -845,7 +1161,72 @@ async def _persist_result_url_if_needed(result_url: str | None, *, task_type: st
     if not candidate or not candidate.startswith(("http://", "https://")):
         return result_url
     if _is_local_static_result_url(candidate):
+        from bot.services.media_input_utils import canonicalize_local_upload_url
+
+        return canonicalize_local_upload_url(candidate)
+
+    result_host = (urlparse(candidate).hostname or "").strip().lower().lstrip(".")
+    from bot.database import FEED_EPHEMERAL_RESULT_HOSTS
+
+    durable_hosts = set(FEED_EPHEMERAL_RESULT_HOSTS)
+    if str(task_type or "").strip().lower() == "image":
+        durable_hosts.update(DURABLE_IMAGE_RESULT_HOSTS)
+    force_durable_result = any(
+        result_host == host or result_host.endswith(f".{host}")
+        for host in durable_hosts
+    )
+    if force_durable_result:
+        from bot.services.feed_persist import persist_feed_result_urls
+
+        for attempt in range(1, EPHEMERAL_RESULT_PERSIST_ATTEMPTS + 1):
+            try:
+                persisted = await persist_feed_result_urls(
+                    [candidate],
+                    require_local=True,
+                )
+                if persisted:
+                    durable_url = str(persisted[0] or "").strip()
+                    if durable_url:
+                        logger.info(
+                            "Persisted ephemeral provider result durably: type=%s host=%s source=%s target=%s attempt=%s",
+                            task_type,
+                            result_host,
+                            candidate,
+                            durable_url,
+                            attempt,
+                        )
+                        return durable_url
+            except Exception:
+                logger.exception(
+                    "Durable provider result persistence failed: type=%s host=%s url=%s attempt=%s/%s",
+                    task_type,
+                    result_host,
+                    candidate,
+                    attempt,
+                    EPHEMERAL_RESULT_PERSIST_ATTEMPTS,
+                )
+            if attempt < EPHEMERAL_RESULT_PERSIST_ATTEMPTS:
+                delay = EPHEMERAL_RESULT_PERSIST_RETRY_DELAY_SECONDS * attempt
+                logger.warning(
+                    "Retrying ephemeral provider result persistence: type=%s host=%s attempt=%s/%s delay=%.1fs",
+                    task_type,
+                    result_host,
+                    attempt + 1,
+                    EPHEMERAL_RESULT_PERSIST_ATTEMPTS,
+                    delay,
+                )
+                if delay:
+                    await asyncio.sleep(delay)
+
+        logger.warning(
+            "Failed to persist ephemeral provider result durably after retries: type=%s host=%s url=%s attempts=%s",
+            task_type,
+            result_host,
+            candidate,
+            EPHEMERAL_RESULT_PERSIST_ATTEMPTS,
+        )
         return candidate
+
     if not getattr(config, "PERSIST_PROVIDER_RESULTS", False):
         return candidate
 
@@ -921,7 +1302,14 @@ def _guess_result_filename(result_url: str, fallback_base: str = "original") -> 
         name = f"{name}.png"
     return name
 
-async def _send_original_file(bot_instance: Bot, telegram_id: int, result_url: str, image_bytes: bytes | None = None) -> bool:
+async def _send_original_file(
+    bot_instance: Bot,
+    telegram_id: int,
+    result_url: str,
+    image_bytes: bytes | None = None,
+    *,
+    reply_markup=None,
+) -> bool:
     if not result_url:
         return False
     filename = _guess_result_filename(result_url)
@@ -931,16 +1319,26 @@ async def _send_original_file(bot_instance: Bot, telegram_id: int, result_url: s
                 chat_id=telegram_id,
                 document=types.BufferedInputFile(image_bytes, filename=filename),
                 caption="📎 Исходник файлом",
+                reply_markup=reply_markup,
             )
             return True
         await bot_instance.send_document(
             chat_id=telegram_id,
             document=result_url,
             caption="📎 Исходник файлом",
+            reply_markup=reply_markup,
         )
         return True
     except Exception as e:
-        logger.error(f"Failed to send original file to {telegram_id}: {e}")
+        if _is_terminal_telegram_delivery_error(e):
+            logger.info(
+                "Telegram delivery unavailable: event=original_file reason=%s telegram_id=%s",
+                _terminal_telegram_delivery_reason(e),
+                telegram_id,
+            )
+            raise
+        else:
+            logger.error(f"Failed to send original file to {telegram_id}: {e}")
         return False
 
 async def _send_video_file_from_url(
@@ -1006,6 +1404,7 @@ async def _send_video_file_from_url(
         await bot_instance.send_video(
             chat_id=telegram_id,
             video=FSInputFile(tmp_file),
+            **(await telegram_video_geometry(FSInputFile(tmp_file))),
             caption=caption,
             parse_mode="HTML",
             supports_streaming=True,
@@ -1013,6 +1412,8 @@ async def _send_video_file_from_url(
         )
         return True
     except Exception as e:
+        if _is_terminal_telegram_delivery_error(e):
+            raise
         logger.error(
             "Failed to download and send video file to %s: %s",
             telegram_id,
@@ -1172,8 +1573,12 @@ def _normalize_reference_key(url: str) -> str:
 def _score_reference_url(url: str) -> tuple[int, int]:
     candidate = str(url or "")
     score = 0
-    if "tanyapi.chillcreative.ru/uploads/refs/" in candidate:
+    canonical_media_base = config.static_base_url.rstrip("/")
+    if canonical_media_base and candidate.startswith(f"{canonical_media_base}/uploads/refs/"):
         score += 20
+    elif "tanyapi.chillcreative.ru/uploads/refs/" in candidate:
+        # Keep legacy stored references usable, but prefer the configured origin.
+        score += 15
     if "tempfile.redpandaai.co" in candidate:
         score -= 5
     if candidate.startswith("https://"):
@@ -1242,13 +1647,15 @@ def _sanitize_base_caption(base_caption: str) -> str:
     return base
 
 def _with_original_link(base_caption: str, result_url: str | None) -> str:
+    from bot.services.original_download import original_download_url
+
     base = str(base_caption or "").strip()
     if not result_url:
         return base
     if "Открыть оригинал" in base or "Скачать оригинал" in base:
         return base
-    safe_url = html.escape(str(result_url), quote=True)
-    return f"{base}\n\n🔗 <a href='{safe_url}'>Открыть оригинал</a>"
+    safe_url = html.escape(original_download_url(str(result_url)), quote=True)
+    return f"{base}\n\n📥 <a href='{safe_url}'>Скачать оригинал</a>"
 
 def _html_fragment(value, limit: int | None = None) -> str:
     text = "" if value is None else str(value)
@@ -1343,6 +1750,529 @@ async def _send_plain_result_link(
         disable_web_page_preview=False,
     )
 
+async def _send_polled_nexus_image_result(
+    bot_instance: Bot,
+    task,
+    result_url: str,
+    *,
+    provider_task_id: str | None = None,
+    service_name: str = "Nano Banana",
+) -> bool:
+    from bot.database import (
+        can_attempt_telegram_delivery,
+        complete_task_in_app,
+        complete_video_task,
+        mark_task_delivery_status,
+        store_task_result_ready,
+        claim_task_delivery,
+    )
+    from bot.keyboards import get_image_result_keyboard
+
+    task_lookup_id = provider_task_id or getattr(task, "task_id", "")
+    persisted_url = await _persist_result_url_if_needed(result_url, task_type="image")
+    if not await store_task_result_ready(task_lookup_id, persisted_url):
+        return False
+    if _extract_task_request_data(task).get("origin_platform") == "vk":
+        return await complete_task_in_app(task_lookup_id, persisted_url)
+    telegram_id = await _resolve_task_telegram_id(task, context="image_provider_poller")
+    if not telegram_id:
+        logger.error(
+            "Image provider poller: cannot resolve telegram_id for task %s",
+            getattr(task, "task_id", None),
+        )
+        return False
+
+    reference_preview_urls = _extract_reference_image_urls(task)
+    model_label = _get_task_model_label(getattr(task, "model", None), getattr(task, "type", None))
+    if not await can_attempt_telegram_delivery(
+        telegram_id,
+        probe=getattr(bot_instance, "get_chat", None),
+    ):
+        await complete_video_task(task_lookup_id, persisted_url)
+        await mark_task_delivery_status(
+            task_lookup_id,
+            "unavailable",
+            error="chat_not_started",
+        )
+        logger.info(
+            "Image provider result retained without Telegram delivery: task=%s telegram_id=%s",
+            task_lookup_id,
+            telegram_id,
+        )
+        return True
+    if not await claim_task_delivery(task_lookup_id, lease_seconds=KIE_DELIVERY_LEASE_SECONDS):
+        return False
+    display_task_id = _public_task_id(task, task_lookup_id)
+    full_caption = (
+        "✅ <b>Изображение готово</b>\n"
+        f"• Модель: <code>{_html_fragment(model_label)}</code>\n"
+        f"• ID задачи: <code>{_html_fragment(display_task_id)}</code>"
+        f"{_provider_task_id_line(task, task_lookup_id)}"
+    )
+    if getattr(task, "cost", None):
+        full_caption += f"\n• Стоимость: <code>{_html_fragment(task.cost)}🍌</code>"
+    if getattr(task, "aspect_ratio", None):
+        full_caption += (
+            f"\n• Формат: <code>{_html_fragment(str(task.aspect_ratio).replace(':', '∶'))}</code>"
+        )
+    preview_caption = _build_single_result_caption(
+        _with_original_link(full_caption, persisted_url),
+        task,
+        reference_preview_urls,
+    )
+    keyboard = get_image_result_keyboard(
+        persisted_url,
+        task_id=_task_callback_id(task, task_lookup_id),
+    )
+
+    sent_media = False
+    image_bytes = await _download_remote_bytes(persisted_url, timeout_seconds=30)
+    preview_sent = False
+    if image_bytes:
+        preview_bytes = _build_preview_photo_bytes(image_bytes)
+        if preview_bytes:
+            try:
+                photo = types.BufferedInputFile(
+                    preview_bytes,
+                    filename="generated_preview.jpg",
+                )
+                await bot_instance.send_photo(
+                    chat_id=telegram_id,
+                    photo=photo,
+                    caption=preview_caption,
+                    parse_mode="HTML",
+                    reply_markup=keyboard,
+                )
+                preview_sent = True
+                logger.info(
+                    "Image provider poller: %s image preview sent as file-photo to user %s",
+                    service_name,
+                    telegram_id,
+                )
+            except Exception as exc:
+                if await _finish_result_with_unavailable_telegram(
+                    task_lookup_id,
+                    persisted_url,
+                    exc,
+                    event="image_result_preview",
+                    telegram_id=telegram_id,
+                ):
+                    return True
+                logger.info(
+                    "Image provider poller: preview file-photo send failed for task %s (%s)",
+                    task_lookup_id,
+                    exc,
+                )
+
+    if not preview_sent:
+        try:
+            await bot_instance.send_photo(
+                chat_id=telegram_id,
+                photo=persisted_url,
+                caption=preview_caption,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+            preview_sent = True
+            logger.info(
+                "Image provider poller: %s image preview sent via URL to user %s",
+                service_name,
+                telegram_id,
+            )
+        except Exception as exc:
+            if await _finish_result_with_unavailable_telegram(
+                task_lookup_id,
+                persisted_url,
+                exc,
+                event="image_result_url",
+                telegram_id=telegram_id,
+            ):
+                return True
+            logger.info(
+                "Image provider poller: image URL send failed for task %s (%s)",
+                task_lookup_id,
+                exc,
+            )
+
+    try:
+        original_sent = await _send_original_file(
+            bot_instance,
+            telegram_id,
+            persisted_url,
+            image_bytes,
+            # The document may be the only delivered media when Telegram
+            # rejects both photo variants. Keep Repeat/Animate/Publish usable.
+            reply_markup=keyboard if not preview_sent else None,
+        )
+    except Exception as exc:
+        if await _finish_result_with_unavailable_telegram(
+            task_lookup_id,
+            persisted_url,
+            exc,
+            event="image_result_original",
+            telegram_id=telegram_id,
+        ):
+            return True
+        raise
+    if preview_sent or original_sent:
+        await complete_video_task(task_lookup_id, persisted_url)
+        await mark_task_delivery_status(task_lookup_id, "delivered")
+        sent_media = True
+        if _should_send_prompt_followup(task):
+            try:
+                await _send_used_prompt_message(
+                    bot_instance,
+                    telegram_id,
+                    task,
+                    persisted_url,
+                )
+            except Exception:
+                logger.exception(
+                    "Image provider poller: failed to send prompt follow-up for task %s",
+                    task_lookup_id,
+                )
+        return True
+
+    fallback_error = None
+    fallback_sent = False
+    try:
+        await _send_plain_result_link(
+            bot_instance,
+            telegram_id,
+            media_label="Изображение",
+            model_label=model_label,
+            task_id=display_task_id,
+            result_url=persisted_url,
+            reply_markup=keyboard,
+            notice="Telegram не смог отправить превью автоматически.",
+        )
+        fallback_sent = True
+        logger.info(
+            "Image provider poller: fallback text sent for task %s to user %s",
+            task_lookup_id,
+            telegram_id,
+        )
+    except Exception as exc:
+        fallback_error = exc
+        if _is_terminal_telegram_delivery_error(exc):
+            logger.info(
+                "Telegram delivery unavailable: event=image_result reason=%s task_id=%s telegram_id=%s",
+                _terminal_telegram_delivery_reason(exc),
+                task_lookup_id,
+                telegram_id,
+            )
+        else:
+            logger.exception(
+                "Image provider poller: all Telegram delivery attempts failed for task %s",
+                task_lookup_id,
+            )
+    if fallback_sent:
+        await complete_video_task(task_lookup_id, persisted_url)
+        await mark_task_delivery_status(task_lookup_id, "delivered")
+        return True
+
+    delivery_error = str(fallback_error or "Telegram delivery failed")
+    if _is_terminal_telegram_delivery_error(fallback_error):
+        await complete_video_task(task_lookup_id, persisted_url)
+        await mark_task_delivery_status(
+            task_lookup_id,
+            "unavailable",
+            error=_terminal_telegram_delivery_reason(fallback_error),
+        )
+        return True
+
+    await mark_task_delivery_status(
+        task_lookup_id,
+        "pending",
+        error=delivery_error,
+    )
+    logger.warning(
+        "Image provider poller: transient Telegram delivery failure kept recoverable for task %s",
+        task_lookup_id,
+    )
+    return False
+
+async def _fail_polled_nexus_image_task(
+    bot_instance: Bot,
+    task,
+    *,
+    provider_task_id: str | None = None,
+    service_name: str = "Nano Banana",
+    reason: str | None = None,
+) -> bool:
+    from bot.database import can_attempt_telegram_delivery
+    from bot.keyboards import get_failed_image_retry_keyboard
+    from bot.services.task_watchdog import force_fail_task
+
+    task_lookup_id = provider_task_id or getattr(task, "task_id", "")
+    database_task_id = getattr(task, "id", None)
+    internal_user_id = getattr(task, "user_id", None)
+    if database_task_id is None or internal_user_id is None:
+        logger.error(
+            "Image provider poller cannot atomically fail task %s: missing database identity",
+            task_lookup_id,
+        )
+        return False
+
+    claimed_failure = await force_fail_task(
+        int(database_task_id),
+        int(internal_user_id),
+        float(getattr(task, "cost", None) or 0),
+    )
+    if not claimed_failure:
+        logger.info(
+            "Image provider poller failure already reconciled for task %s",
+            task_lookup_id,
+        )
+        return False
+
+    if _extract_task_request_data(task).get("origin_platform") == "vk":
+        return True
+    telegram_id = await _resolve_task_telegram_id(
+        task,
+        context="image_provider_poller",
+    )
+    if not telegram_id:
+        return False
+    if not await can_attempt_telegram_delivery(telegram_id):
+        logger.info(
+            "Telegram delivery skipped: event=image_failure reason=chat_not_started task_id=%s telegram_id=%s",
+            task_lookup_id,
+            telegram_id,
+        )
+        return True
+
+    try:
+        await bot_instance.send_message(
+            chat_id=telegram_id,
+            text=_build_failure_notification_text(
+                service_name=service_name,
+                task_id=_public_task_id(task, task_lookup_id),
+                reason=reason,
+                media_kind="результата",
+                refund_text=(
+                    "\n\nБананы за эту попытку уже возвращены."
+                    if getattr(task, "cost", None)
+                    else "\n\nПопробуйте повторить попытку немного позже."
+                ),
+            ),
+            parse_mode="HTML",
+            reply_markup=get_failed_image_retry_keyboard(_task_callback_id(task, task_lookup_id)),
+        )
+        return True
+    except Exception as exc:
+        if _is_terminal_telegram_delivery_error(exc):
+            from bot.database import mark_task_delivery_status
+
+            terminal_reason = _terminal_telegram_delivery_reason(exc)
+            logger.info(
+                "Telegram delivery unavailable: event=image_failure reason=%s task_id=%s telegram_id=%s",
+                terminal_reason,
+                task_lookup_id,
+                telegram_id,
+            )
+            await mark_task_delivery_status(
+                task_lookup_id,
+                "unavailable",
+                error=terminal_reason,
+            )
+        else:
+            logger.exception(
+                "Image provider poller: failed to notify user about task failure %s",
+                task_lookup_id,
+            )
+        return False
+
+async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str, Any]) -> None:
+    from bot.database import get_task_by_id
+    from bot.handlers.generation import save_uploaded_file
+    from bot.services.nano_banana_2_service import nano_banana_2_service
+    from bot.services.nano_banana_pro_service import nano_banana_pro_service
+
+    request_data = task_row.get("request_data") or {}
+    provider_task_id = str(
+        request_data.get("provider_task_id") or task_row.get("task_id") or ""
+    ).strip()
+    if not provider_task_id or provider_task_id in _IMAGE_PROVIDER_POLL_IN_FLIGHT:
+        return
+
+    _IMAGE_PROVIDER_POLL_IN_FLIGHT.add(provider_task_id)
+    try:
+        task = await get_task_by_id(provider_task_id)
+        if not task:
+            return
+        if has_retryable_result(task):
+            await _send_polled_nexus_image_result(
+                bot_instance, task, task.result_url, provider_task_id=provider_task_id,
+            )
+            return
+        if getattr(task, "status", "") == "completed":
+            return
+
+        provider_model = str(
+            request_data.get("provider_model") or getattr(task, "model", "") or ""
+        ).strip().lower()
+        if provider_model == "nano-banana-pro":
+            service = nano_banana_pro_service
+            service_name = "Nano Banana Pro"
+        else:
+            service = nano_banana_2_service
+            service_name = "Nano Banana 2"
+
+        payload = await service.get_task_status(provider_task_id)
+        if not payload:
+            return
+
+        status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+        if status in {"pending", "processing", "running", "queued", "accepted"}:
+            return
+
+        if status == "completed":
+            provider_name = str(request_data.get("provider") or "").strip().lower()
+            provider_candidates = (
+                [getattr(service, "neironych_provider", None)]
+                if provider_name == "neironych"
+                else [
+                    getattr(service, "primary_provider", None),
+                    getattr(service, "fallback_provider", None),
+                ]
+            )
+            provider = next(
+                (
+                    candidate
+                    for candidate in provider_candidates
+                    if candidate is not None
+                    and hasattr(candidate, "get_completed_result")
+                    and (
+                        provider_name != "rendergrid"
+                        or candidate.__class__.__name__ == "RenderGridNanoBananaProvider"
+                    )
+                ),
+                None,
+            )
+            if not provider:
+                logger.error(
+                    "Image provider poller: provider=%s task=%s cannot resolve completed result",
+                    provider_name or "unknown",
+                    provider_task_id,
+                )
+                return
+            result = await provider.get_completed_result(provider_task_id, payload)
+            if not result:
+                retried_task_id = await _retry_nexus_banana_image_failure(
+                    task,
+                    provider_task_id,
+                    reason=f"{provider_name or 'provider'} completed task without a usable image result",
+                )
+                if retried_task_id:
+                    return
+                await _fail_polled_nexus_image_task(
+                    bot_instance,
+                    task,
+                    provider_task_id=provider_task_id,
+                    service_name=service_name,
+                    reason=f"{provider_name or 'provider'} completed task without a usable image result",
+                )
+                return
+            result_url = str(result.get("result_url") or "").strip()
+            if not result_url and result.get("image_bytes"):
+                result_url = save_uploaded_file(result["image_bytes"], "png")
+            if not result_url:
+                retried_task_id = await _retry_nexus_banana_image_failure(
+                    task,
+                    provider_task_id,
+                    reason=f"{provider_name or 'provider'} returned an empty image payload",
+                )
+                if retried_task_id:
+                    return
+                await _fail_polled_nexus_image_task(
+                    bot_instance,
+                    task,
+                    provider_task_id=provider_task_id,
+                    service_name=service_name,
+                    reason=f"{provider_name or 'provider'} returned an empty image payload",
+                )
+                return
+            if provider_name == "neironych":
+                from bot.services.neironych_nano_banana_provider import native_client_id
+                from bot.web_media_delivery import archive_web_result
+
+                key = native_client_id(provider_task_id)
+                if not key:
+                    return
+                try:
+                    # Signed links expire; retain a durable original before any
+                    # Telegram delivery or completion of the user's generation.
+                    result_url = await archive_web_result(
+                        result_url, f"neironych_{key}", "image", "image",
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "neironych_nano result archive retry client_request_id=%s error_type=%s",
+                        key, type(exc).__name__,
+                    )
+                    return
+            await _send_polled_nexus_image_result(
+                bot_instance,
+                task,
+                result_url,
+                provider_task_id=provider_task_id,
+                service_name=service_name,
+            )
+            return
+
+        if status == "failed":
+            retried_task_id = await _retry_nexus_banana_image_failure(
+                task,
+                provider_task_id,
+                reason=str(payload.get("error") or "unknown provider failure"),
+            )
+            if retried_task_id:
+                return
+            await _fail_polled_nexus_image_task(
+                bot_instance,
+                task,
+                provider_task_id=provider_task_id,
+                service_name=service_name,
+                reason=str(payload.get("error") or "unknown provider failure"),
+            )
+    finally:
+        _IMAGE_PROVIDER_POLL_IN_FLIGHT.discard(provider_task_id)
+
+async def _image_provider_poller_loop(bot_instance: Bot) -> None:
+    from bot.services.nexus_task_poller import (
+        NEXUS_POLL_BATCH_SIZE,
+        NEXUS_POLL_CONCURRENCY,
+        NEXUS_POLL_INTERVAL_SECONDS,
+        get_pending_provider_image_tasks,
+    )
+
+    await asyncio.sleep(5)
+    logger.info(
+        "Image provider poller started: interval=%ss batch_size=%s concurrency=%s",
+        NEXUS_POLL_INTERVAL_SECONDS,
+        NEXUS_POLL_BATCH_SIZE,
+        NEXUS_POLL_CONCURRENCY,
+    )
+    while True:
+        try:
+            pending_tasks = await get_pending_provider_image_tasks(
+                limit=NEXUS_POLL_BATCH_SIZE,
+            )
+            if pending_tasks:
+                semaphore = asyncio.Semaphore(NEXUS_POLL_CONCURRENCY)
+
+                async def _poll_with_limit(task_row: dict[str, Any]) -> None:
+                    async with semaphore:
+                        await _poll_single_image_provider_task(bot_instance, task_row)
+
+                await asyncio.gather(
+                    *(_poll_with_limit(task_row) for task_row in pending_tasks)
+                )
+        except Exception:
+            logger.exception("Image provider poller cycle error")
+        await asyncio.sleep(NEXUS_POLL_INTERVAL_SECONDS)
+
 def _build_failure_notification_text(
     *,
     service_name: str,
@@ -1359,7 +2289,7 @@ def _build_failure_notification_text(
     return (
         f"Не удалось завершить генерацию {media_kind}.\n"
         f"• Модель: <code>{_html_fragment(service_name or 'AI')}</code>\n"
-        f"• ID: <code>{_html_fragment(task_id)}</code>\n"
+        f"• ID задачи: <code>{_html_fragment(task_id)}</code>\n"
         f"• Причина: <code>{safe_reason}</code>"
         f"{refund_text}"
     )
@@ -1387,10 +2317,15 @@ def _is_retryable_kie_timeout_failure(task, fail_code, fail_msg) -> bool:
     }:
         return False
     normalized = str(fail_msg or "").lower()
-    retryable_markers = (
-        "timed out",
+    download_timeout_markers = (
         "timeout while downloading",
         "timeout downloading",
+    )
+    if any(marker in normalized for marker in download_timeout_markers):
+        return str(fail_code) in {"400", "500"}
+
+    retryable_markers = (
+        "timed out",
         "no results were returned",
     )
     return str(fail_code) == "500" and any(marker in normalized for marker in retryable_markers)
@@ -1490,11 +2425,36 @@ async def _retry_transient_seedance_real_person_failure(
     )
     return new_task_id
 
+async def _image_retry_private_references_allowed(task, request_data: dict) -> bool:
+    from bot.handlers.generation import (
+        _image_repeat_private_context,
+        validate_private_repeat_reference_access,
+    )
+
+    source_id = getattr(task, "source_feed_gen_id", None)
+    private_references = request_data.get("private_repeat_reference_images") or []
+    explicit_source = request_data.get("private_repeat_permission_source_id")
+    if private_references and type(explicit_source) is int and explicit_source > 0:
+        # First launch captured and validated this immediate public source.
+        # Do not revert to an earlier ancestor when retrying.
+        source_id = explicit_source
+    if source_id and not private_references:
+        # Old children have no explicit private-input marker. Reconstruct their
+        # provenance from the original root, never treat absence as consent.
+        private_references, source_id = await _image_repeat_private_context(task, task.user_id)
+    return await validate_private_repeat_reference_access(
+        source_feed_gen_id=source_id, private_reference_images=private_references,
+    )
+
+
 async def _retry_transient_wan_timeout_failure(task, failed_task_id: str) -> str | None:
     if not task or getattr(task, "type", None) != "image":
         return None
 
     request_data = _extract_task_request_data(task)
+    if not await _image_retry_private_references_allowed(task, request_data):
+        logger.warning("Image auto-retry blocked: private reference permission unavailable task_id=%s", failed_task_id)
+        return None
     retry_attempt = int(request_data.get("auto_retry_attempt") or 0)
     if retry_attempt >= 1:
         return None
@@ -1556,6 +2516,9 @@ async def _retry_transient_kie_image_failure(task, failed_task_id: str) -> str |
         return None
 
     request_data = _extract_task_request_data(task)
+    if not await _image_retry_private_references_allowed(task, request_data):
+        logger.warning("Image auto-retry blocked: private reference permission unavailable task_id=%s", failed_task_id)
+        return None
     runtime_img_service = (
         request_data.get("img_service") or getattr(task, "model", None) or ""
     ).strip()
@@ -1666,6 +2629,113 @@ async def _retry_transient_kie_image_failure(task, failed_task_id: str) -> str |
     )
     return new_task_id
 
+
+async def _retry_nexus_banana_image_failure(
+    task,
+    failed_task_id: str,
+    *,
+    reason: str | None = None,
+) -> str | None:
+    if not task or getattr(task, "type", None) != "image":
+        return None
+
+    request_data = _extract_task_request_data(task)
+    if not await _image_retry_private_references_allowed(task, request_data):
+        logger.warning("Image auto-retry blocked: private reference permission unavailable task_id=%s", failed_task_id)
+        return None
+    runtime_img_service = (
+        request_data.get("img_service") or getattr(task, "model", None) or ""
+    ).strip()
+    if runtime_img_service not in {"banana_pro", "banana_2"}:
+        return None
+
+    if str(request_data.get("provider") or "").strip().lower() != "nexus":
+        return None
+
+    retry_attempt = int(request_data.get("auto_retry_attempt") or 0)
+    if retry_attempt >= 1:
+        return None
+
+    prompt = (
+        request_data.get("effective_prompt")
+        or request_data.get("prompt")
+        or getattr(task, "prompt", None)
+    )
+    if not prompt:
+        return None
+
+    reference_images = (
+        request_data.get("source_reference_images")
+        or request_data.get("reference_images")
+        or []
+    )
+    img_ratio = (
+        request_data.get("img_ratio")
+        or getattr(task, "aspect_ratio", None)
+        or "1:1"
+    )
+    resolution = str(request_data.get("img_quality") or "2K").upper()
+    callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
+
+    if runtime_img_service == "banana_2":
+        from bot.services.nano_banana_2_service import nano_banana_2_service
+
+        new_task_id = await nano_banana_2_service.create_task(
+            prompt=prompt,
+            image_input=reference_images,
+            aspect_ratio=img_ratio,
+            resolution=resolution,
+            callback_url=callback_url,
+            model="nano-banana-2",
+        )
+        provider_model = "nano-banana-2"
+    else:
+        from bot.services.nano_banana_pro_service import nano_banana_pro_service
+
+        new_task_id = await nano_banana_pro_service.create_task(
+            prompt=prompt,
+            image_input=reference_images,
+            aspect_ratio=img_ratio,
+            resolution=resolution,
+            callback_url=callback_url,
+        )
+        provider_model = "nano-banana-pro"
+
+    if not new_task_id or new_task_id == failed_task_id:
+        return None
+
+    retry_request_data = dict(request_data)
+    retry_request_data["auto_retry_attempt"] = retry_attempt + 1
+    retry_request_data["last_auto_retry_from_task_id"] = failed_task_id
+    retry_request_data["provider"] = "kie"
+    retry_request_data["provider_model"] = provider_model
+    retry_request_data["provider_task_id"] = new_task_id
+    retry_request_data = _merge_task_id_aliases(
+        retry_request_data, failed_task_id, new_task_id
+    )
+
+    async with db_backend.connect() as db:
+        await db.execute(
+            "UPDATE generation_tasks SET task_id = ?, request_data = ?, status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND user_id = ?",
+            (
+                new_task_id,
+                json.dumps(retry_request_data, ensure_ascii=False),
+                failed_task_id,
+                task.user_id,
+            ),
+        )
+        await db.commit()
+
+    logger.warning(
+        "Auto-retried Nexus image failure via KIE fallback: old_task_id=%s new_task_id=%s model=%s attempt=%s reason=%s",
+        failed_task_id,
+        new_task_id,
+        runtime_img_service,
+        retry_attempt + 1,
+        str(reason or "")[:500],
+    )
+    return new_task_id
+
 async def _remove_old_files(
     base_dir: str,
     max_age_seconds: int,
@@ -1733,6 +2803,25 @@ async def _public_feed_protected_upload_paths() -> set[str]:
                 """
             )
             rows = await cursor.fetchall()
+            # Inputs remain owned even before completion or when the work is
+            # private. Generic upload expiry must not erase those references.
+            from bot.services.reference_retention import reference_snapshot_query
+
+            snapshot_cursor = await db.execute(
+                reference_snapshot_query(postgres=db_backend.is_postgres(), all_uploads=True)
+            )
+            owned_urls = [str(row[0] or "") for row in await snapshot_cursor.fetchall()]
+            preview_cursor = await db.execute(
+                "SELECT preview_url FROM user_prompts WHERE preview_url LIKE '%uploads/%' "
+                "UNION SELECT file_url FROM trend_reference_assets"
+            )
+            owned_urls.extend(str(row[0] or "") for row in await preview_cursor.fetchall())
+
+        for url in owned_urls:
+            if is_local_upload_source(url):
+                local_path = resolve_local_upload_path(url)
+                if local_path:
+                    protected.add(os.path.abspath(local_path))
 
         for row in rows:
             urls: list[str] = []
@@ -1756,7 +2845,8 @@ async def _public_feed_protected_upload_paths() -> set[str]:
                 if local_path:
                     protected.add(os.path.abspath(local_path))
     except Exception:
-        logger.exception("Failed to collect public feed protected upload paths")
+        logger.exception("Upload cleanup aborted: could not collect complete media ownership")
+        raise
     return protected
 
 
@@ -1781,66 +2871,133 @@ def _row_public_result_urls(row) -> list[str]:
 
 
 async def _normalize_public_feed_storage() -> dict[str, int]:
-    """Move every available public feed result into static/uploads/feed."""
+    """Normalize a bounded feed batch without holding DB locks over media I/O.
+
+    The former daily sweep read all public records and kept one write
+    transaction open through every provider download/S3 upload. It could
+    block Telegram /start and Mini App transactions for hours. Each SELECT
+    now completes before any media work and each successful UPDATE commits
+    individually using a compare-and-swap guard to avoid stale overwrites.
+    """
     stats = {"checked": 0, "updated": 0, "unchanged": 0, "failed": 0}
+    batch_limit = max(1, min(64, int(os.getenv("FEED_NORMALIZER_BATCH_LIMIT", "32"))))
+    started = time.monotonic()
+    last_id = getattr(_normalize_public_feed_storage, "_next_id", 0)
     try:
         from bot.services.feed_persist import persist_feed_result_urls
 
+        # A read-only, indexed keyset page. Close the connection before
+        # invoking any potentially slow or synchronous storage operations.
         async with db_backend.connect() as db:
             db.row_factory = db_backend.Row
-            cursor = await db.execute(
+            rows = await (await db.execute(
                 """
                 SELECT id, result_url, result_urls
                 FROM generation_tasks
-                WHERE is_public_feed = 1
+                WHERE id > ?
+                  AND is_public_feed = 1
                   AND status = 'completed'
                   AND (result_url IS NOT NULL OR result_urls IS NOT NULL)
-                """
-            )
-            rows = await cursor.fetchall()
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (last_id, batch_limit),
+            )).fetchall()
 
-            for row in rows:
-                stats["checked"] += 1
-                result_urls = _row_public_result_urls(row)
-                if not result_urls:
-                    stats["unchanged"] += 1
-                    continue
+        if not rows:
+            # Resume at the beginning only after the previous pass reaches
+            # the end, so the same early rows cannot starve later records.
+            _normalize_public_feed_storage._next_id = 0
+            return stats
 
-                try:
-                    persisted = await persist_feed_result_urls(result_urls)
-                except Exception:
-                    logger.exception(
-                        "Failed to persist public feed storage for generation %s",
-                        row["id"],
-                    )
-                    stats["failed"] += 1
-                    continue
+        for row in rows:
+            if time.monotonic() - started >= 120:
+                break
+            row_id = int(row["id"])
+            _normalize_public_feed_storage._next_id = row_id
+            stats["checked"] += 1
+            result_urls = _row_public_result_urls(row)
+            if not result_urls:
+                stats["unchanged"] += 1
+                continue
 
-                if not persisted or persisted == result_urls:
-                    stats["unchanged"] += 1
-                    continue
-
-                await db.execute(
-                    """
-                    UPDATE generation_tasks
-                    SET result_url = ?,
-                        result_urls = ?,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ?
-                    """,
-                    (
-                        persisted[0],
-                        json.dumps(persisted, ensure_ascii=False),
-                        row["id"],
-                    ),
+            try:
+                # persist_feed_result_urls includes synchronous image and S3
+                # work. A dedicated thread event loop protects Telegram's
+                # main asyncio loop without opening a DB transaction.
+                persisted = await asyncio.to_thread(
+                    asyncio.run, persist_feed_result_urls(result_urls)
                 )
-                stats["updated"] += 1
+            except Exception:
+                logger.exception(
+                    "Failed to persist public feed storage for generation %s",
+                    row_id,
+                )
+                stats["failed"] += 1
+                continue
 
-            await db.commit()
+            if not persisted or persisted == result_urls:
+                stats["unchanged"] += 1
+                continue
+
+            try:
+                async with db_backend.connect() as db:
+                    update = await db.execute(
+                        """
+                        UPDATE generation_tasks
+                        SET result_url = ?,
+                            result_urls = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                          AND is_public_feed = 1 AND status = 'completed'
+                          AND result_url IS NOT DISTINCT FROM ?
+                          AND result_urls IS NOT DISTINCT FROM ?
+                        """,
+                        (
+                            persisted[0],
+                            json.dumps(persisted, ensure_ascii=False),
+                            row_id,
+                            row["result_url"],
+                            row["result_urls"],
+                        ),
+                    )
+                    await db.commit()
+                    changed = update.rowcount == 1
+                if changed:
+                    stats["updated"] += 1
+                else:
+                    # Someone edited or withdrew the feed entry during
+                    # external I/O. Never overwrite their newer data.
+                    stats["unchanged"] += 1
+            except Exception:
+                logger.exception(
+                    "Failed to update normalized feed storage for generation %s",
+                    row_id,
+                )
+                stats["failed"] += 1
     except Exception:
         logger.exception("Failed to normalize public feed storage")
         stats["failed"] += 1
     return stats
+
+async def _feed_normalizer_loop() -> None:
+    """Migrate a small feed page per tick, separate from 24-hour retention.
+
+    The normalizer closes every database connection before external media I/O
+    and limits each pass to 32 rows by default. Keep retries serialized by
+    running only one background task, independent of the cleanup schedule.
+    """
+    interval = _feed_normalizer_interval_seconds()
+    await asyncio.sleep(interval)
+    while True:
+        try:
+            stats = await _normalize_public_feed_storage()
+            logger.info("Public feed normalization batch stats: %s", stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Feed normalization iteration failed")
+        await asyncio.sleep(interval)
 
 
 async def _cleanup_loop():
@@ -1848,15 +3005,13 @@ async def _cleanup_loop():
     await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
     while True:
         try:
-            feed_storage_stats = await _normalize_public_feed_storage()
-            if feed_storage_stats["updated"] or feed_storage_stats["failed"]:
-                logger.info("Public feed storage normalization stats: %s", feed_storage_stats)
             public_feed_paths = await _public_feed_protected_upload_paths()
             await _remove_old_files(
                 "static/uploads",
                 max_age_seconds=UPLOAD_RETENTION_SECONDS,
                 skip_filenames=set(),
-                skip_dirnames={"refs", "feed"},
+                # Author template assets are durable inputs, not temporary uploads.
+                skip_dirnames={"refs", "feed", "wan3_prime", "kling4", "trend-assets", "seedance_fallback", "repeat-choices"},
                 protected_paths=public_feed_paths,
             )
             await _remove_old_files(
@@ -1864,6 +3019,9 @@ async def _cleanup_loop():
                 max_age_seconds=LOG_RETENTION_SECONDS,
                 skip_filenames=ACTIVE_LOG_FILENAMES,
             )
+            from bot.services.seedance_provider_fallback import cleanup_seedance_routes
+
+            await cleanup_seedance_routes()
             pruned_refs = await cleanup_saved_references()
             orphaned_refs = await cleanup_orphaned_reference_files(
                 max_age_seconds=UPLOAD_RETENTION_SECONDS
@@ -1882,8 +3040,41 @@ async def _cleanup_loop():
             logger.exception("Cleanup iteration failed")
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
 
+
+async def _media_cache_cleanup_loop() -> None:
+    """Bound S3 materialization disk use independently of daily retention."""
+    from bot.services.media_storage import cleanup_materialized_cache, is_s3_enabled
+
+    interval = max(60, int(config.MEDIA_S3_CACHE_CLEANUP_INTERVAL_SECONDS))
+    while True:
+        try:
+            if is_s3_enabled():
+                stats = await asyncio.to_thread(cleanup_materialized_cache)
+                if stats["removed_count"]:
+                    logger.info("Materialized media cache cleanup stats: %s", stats)
+        except Exception:
+            logger.exception("S3 media cache cleanup iteration failed")
+        await asyncio.sleep(interval)
+
+async def _start_wan_for_polling(bot: Bot) -> None:
+    if config.WEBHOOK_HOST:
+        return  # The aiohttp application owns the webhook-mode lifecycle.
+    from bot.services.wan3_prime_lifecycle import wan3_prime_lifecycle
+
+    from bot.services.kling4_lifecycle import kling4_lifecycle
+    kling4_lifecycle.telegram_bot = bot
+    await kling4_lifecycle.start()
+    wan3_prime_lifecycle.telegram_bot = bot
+    await wan3_prime_lifecycle.startup()
+    await wan3_prime_lifecycle.start_worker()
+
+
 async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
     """Действия при старте бота"""
+    # Fail closed in polling mode too, not just when aiohttp routes are built.
+    from bot.services.media_storage import validate_media_storage_configuration
+
+    validate_media_storage_configuration()
     logger.info("Bot starting...")
 
     # База данных уже инициализирована в main() функции
@@ -1932,7 +3123,7 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
     # Устанавливаем вебхук для Telegram (если используем webhook mode)
     if config.WEBHOOK_HOST:
         try:
-            webhook_kwargs = {}
+            webhook_kwargs = {"secret_token": resolve_webhook_secret(config.BOT_TOKEN)}
             if dispatcher is not None:
                 webhook_kwargs["allowed_updates"] = dispatcher.resolve_used_update_types()
             await bot.set_webhook(config.webhook_url, **webhook_kwargs)
@@ -1942,6 +3133,7 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
 
     # Загружаем пресеты
     preset_manager.load_all()
+    await _start_wan_for_polling(bot)
     logger.info(f"Loaded {len(preset_manager._presets)} presets")
 
     try:
@@ -1961,15 +3153,26 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         # aiogram.Bot does not expose an event loop attribute in some versions.
         # Use asyncio.create_task to schedule background tasks on the running loop.
         asyncio.create_task(_cleanup_loop())
+        asyncio.create_task(_feed_normalizer_loop())
+        asyncio.create_task(_media_cache_cleanup_loop())
         asyncio.create_task(_yookassa_reconcile_loop(bot))
         asyncio.create_task(_lava_reconcile_loop(bot))
+        # Previously accepted web jobs must reconcile even when purchases
+        # are switched off; without a task table this worker only probes.
+        from bot.web_generation import run_generation_worker
+
+        asyncio.create_task(run_generation_worker())
         asyncio.create_task(_memory_dump_loop(bot))
         asyncio.create_task(_db_backup_loop())
         ensure_notification_campaign_worker(bot)
         ensure_support_outbox_worker(bot)
+        from bot.referral_notifications import ensure_referral_notification_worker
+
+        ensure_referral_notification_worker(bot)
+        ensure_neironych_balance_monitor(bot)
         ensure_feed_cache_warmup()
         logger.info(
-            "Scheduled cleanup task for static/uploads/logs, payment reconciliation, memory dumps, DB backups, support outbox, and notification campaigns"
+            "Scheduled background workers, including Neironych balance alerts"
         )
     except Exception:
         logger.exception("Failed to schedule background tasks")
@@ -1977,6 +3180,16 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
 async def on_shutdown(bot: Bot):
     """Действия при остановке"""
     logger.info("Bot shutting down...")
+    from bot.referral_notifications import stop_referral_notification_worker
+
+    await stop_referral_notification_worker()
+    await stop_neironych_balance_monitor()
+    if not config.WEBHOOK_HOST:
+        from bot.services.wan3_prime_lifecycle import wan3_prime_lifecycle
+
+        await wan3_prime_lifecycle.cleanup()
+        from bot.services.kling4_lifecycle import kling4_lifecycle
+        await kling4_lifecycle.close()
     try:
         from bot.services.cryptobot_service import cryptobot_service
 
@@ -2005,16 +3218,11 @@ async def errors_handler(event: types.ErrorEvent):
     # Обработка ошибок Telegram API
     if isinstance(error, TelegramBadRequest):
         error_msg = str(error).lower()
-        if "chat not found" in error_msg:
-            logger.warning(
-                f"Chat not found error (user deleted chat or blocked bot): {error}"
+        if _is_terminal_telegram_delivery_error(error):
+            logger.info(
+                "Telegram delivery unavailable: event=dispatcher_error reason=%s",
+                _terminal_telegram_delivery_reason(error),
             )
-            return True
-        elif "bot was blocked" in error_msg:
-            logger.warning(f"Bot was blocked by user: {error}")
-            return True
-        elif "user is deactivated" in error_msg:
-            logger.warning(f"User is deactivated: {error}")
             return True
         elif "message is not modified" in error_msg:
             return True
@@ -2035,6 +3243,9 @@ def setup_dispatcher() -> Dispatcher:
     access_guard = AccessGuardMiddleware()
     dp.message.outer_middleware(access_guard)
     dp.callback_query.outer_middleware(access_guard)
+    from bot.telegram_payment_surface import install_telegram_payment_surface
+
+    install_telegram_payment_surface(dp)
 
     # ⭐ КРИТИЧЕСКИ ВАЖНО: Порядок роутеров в aiogram 3.x
     # Первый зарегистрированный роутер имеет НАИВЫСШИЙ приоритет!
@@ -2048,8 +3259,15 @@ def setup_dispatcher() -> Dispatcher:
     # 4. batch_generation_router (пакетная генерация)
     # 5. common_router (общие команды /start /help - самые общие)
 
+    # Browser auth /start must win even when a generation FSM is active.
+    # Its router matches only the signed-shape auth_ deep link and callbacks.
+    from bot.handlers.telegram_browser_approval_handlers import router as browser_approval_router
+
+    dp.include_router(browser_approval_router)
     dp.include_router(generation_router)  # FSM состояния - ПЕРВЫЙ!
     dp.include_router(image_analyzer_router)  # Анализ фото в промпт
+    dp.include_router(creator_tariff_admin_router)  # Отдельный тариф креатора
+    dp.include_router(partner_rate_admin_router)  # Индивидуальная ставка первой линии
     dp.include_router(admin_router)  # Админ-команды
     dp.include_router(payments_router)  # Платежи
     dp.include_router(batch_generation_router)  # Пакетная генерация
@@ -2062,7 +3280,16 @@ async def handle_telegram_webhook(
 ) -> web.Response:
     """Обработчик вебхука от Telegram"""
     try:
-        raw_body = await request.read()
+        secret = resolve_webhook_secret(config.BOT_TOKEN)
+    except RuntimeError:
+        logger.error("Telegram webhook secret configuration is invalid")
+        return web.Response(status=503)
+    if not valid_webhook_secret(request, secret):
+        return web.Response(status=403)
+    if len(_TELEGRAM_WEBHOOK_TASKS) >= TELEGRAM_WEBHOOK_MAX_PENDING:
+        return web.Response(status=503, headers={"Retry-After": "1"})
+    try:
+        raw_body = await read_webhook_body(request)
         if not raw_body:
             logger.warning("Telegram webhook received empty body")
             return web.Response(text="OK", status=200)
@@ -2075,19 +3302,37 @@ async def handle_telegram_webhook(
 
         # Создаём объект Update
         update = Update(**update_data)
+        received_at = time.monotonic()
 
         async def _process_update():
             try:
                 async with _TELEGRAM_WEBHOOK_SEMAPHORE:
-                    await dp.feed_update(bot, update)
+                    queue_wait_ms = (time.monotonic() - received_at) * 1000
+                    if queue_wait_ms >= config.TELEGRAM_WEBHOOK_QUEUE_WARN_MS:
+                        logger.warning(
+                            "Telegram webhook queue slow: update_id=%s queue_wait_ms=%.1f "
+                            "in_flight=%s",
+                            update.update_id, queue_wait_ms, len(_TELEGRAM_WEBHOOK_TASKS),
+                        )
+                    handler_started = time.monotonic()
+                    try:
+                        await dp.feed_update(bot, update)
+                    finally:
+                        handler_ms = (time.monotonic() - handler_started) * 1000
+                        if handler_ms >= config.TELEGRAM_HANDLER_SLOW_WARN_MS:
+                            logger.warning(
+                                "Telegram update processing slow: update_id=%s "
+                                "queue_wait_ms=%.1f handler_ms=%.1f in_flight=%s",
+                                update.update_id, queue_wait_ms, handler_ms,
+                                len(_TELEGRAM_WEBHOOK_TASKS),
+                            )
             except TelegramBadRequest as e:
                 error_msg = str(e).lower()
-                if (
-                    "chat not found" in error_msg
-                    or "bot was blocked" in error_msg
-                    or "user is deactivated" in error_msg
-                ):
-                    logger.warning(f"Chat error (safe to ignore): {e}")
+                if _is_terminal_telegram_delivery_error(e):
+                    logger.info(
+                        "Telegram delivery unavailable: event=webhook_update reason=%s",
+                        _terminal_telegram_delivery_reason(e),
+                    )
                     return
                 if "query is too old" in error_msg or "query id is invalid" in error_msg:
                     logger.info(f"Ignoring stale callback query in background task: {e}")
@@ -2098,21 +3343,25 @@ async def handle_telegram_webhook(
 
         # Сразу отвечаем Telegram, а обработку уводим в фон,
         # чтобы длинные операции не вызывали повторную доставку update.
+        # Recheck after the body read: no await between admission and task tracking.
+        if len(_TELEGRAM_WEBHOOK_TASKS) >= TELEGRAM_WEBHOOK_MAX_PENDING:
+            return web.Response(status=503, headers={"Retry-After": "1"})
         task = asyncio.create_task(_process_update())
         _TELEGRAM_WEBHOOK_TASKS.add(task)
         task.add_done_callback(_TELEGRAM_WEBHOOK_TASKS.discard)
 
         return web.Response(text="OK", status=200)
+    except web.HTTPRequestEntityTooLarge:
+        return web.Response(status=413)
     except TelegramBadRequest as e:
         # Ошибки Telegram API (chat not found, user blocked bot, etc.)
         # Возвращаем 200, чтобы Telegram не повторял запрос
         error_msg = str(e).lower()
-        if (
-            "chat not found" in error_msg
-            or "bot was blocked" in error_msg
-            or "user is deactivated" in error_msg
-        ):
-            logger.warning(f"Chat error (safe to ignore): {e}")
+        if _is_terminal_telegram_delivery_error(e):
+            logger.info(
+                "Telegram delivery unavailable: event=webhook_request reason=%s",
+                _terminal_telegram_delivery_reason(e),
+            )
             return web.Response(text="OK", status=200)
         logger.exception(f"Telegram API error: {e}")
         return web.Response(text="Bad Request", status=200)
@@ -2120,6 +3369,49 @@ async def handle_telegram_webhook(
         logger.exception(f"Webhook error: {e}")
         # Возвращаем 200 даже при ошибках, чтобы Telegram не спамил
         return web.Response(text="OK", status=200)
+
+async def _complete_vk_kling_result(task_id: str, provider_url: str) -> web.Response:
+    """Prepare one durable result under a cross-process lease, then retry bookkeeping."""
+    from bot.database import (
+        claim_vk_result_persistence,
+        complete_task_in_app,
+        get_task_by_id,
+        release_vk_result_persistence,
+        store_task_result_ready,
+    )
+
+    started = time.monotonic()
+    token = await claim_vk_result_persistence(
+        task_id, lease_seconds=KIE_DELIVERY_LEASE_SECONDS,
+    )
+    task = await get_task_by_id(task_id)
+    if not task or task.status == "failed":
+        if token:
+            await release_vk_result_persistence(task_id, token)
+        return web.Response(status=200)
+    if token:
+        try:
+            # Include claim/read latency so preparation cannot outlive its lease.
+            remaining = KIE_DELIVERY_LEASE_SECONDS - 10 - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("VK result preparation lease budget exhausted")
+            result_url = await asyncio.wait_for(
+                _persist_result_url_if_needed(provider_url, task_type=task.type),
+                timeout=remaining,
+            )
+            if not await store_task_result_ready(
+                task_id, result_url, persistence_token=token,
+            ):
+                return web.Response(status=503)
+        finally:
+            await release_vk_result_persistence(task_id, token)
+        task = await get_task_by_id(task_id)
+    if not task or task.status != "completed" or not task.result_url:
+        return web.Response(status=503)
+    if not await complete_task_in_app(task_id, task.result_url):
+        return await _result_storage_failure_response(task_id)
+    return web.Response(status=200)
+
 
 async def handle_kling_webhook(request: web.Request) -> web.Response:
     """Обработчик уведомлений от Kling/PiAPI/Replicate/Kie.ai"""
@@ -2209,14 +3501,21 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
             video_url = data["data"].get("result_video_url")
             if task_id and video_url:
                 from bot.database import (
+                    can_attempt_telegram_delivery,
+                    claim_task_delivery,
                     complete_video_task,
                     get_task_by_id,
+                    mark_task_delivery_status,
+                    store_task_result_ready,
                 )
                 from bot.keyboards import get_video_result_keyboard
 
                 task = await get_task_by_id(task_id)
-                # P1-04: Idempotency — skip if already completed
-                if task and task.status == "completed":
+                # VK completion replays retry idempotent reward hooks; stored terminal URLs stay immutable.
+                if task and (task.status == "failed" or (
+                    task.status == "completed" and not has_retryable_result(task)
+                    and _extract_task_request_data(task).get("origin_platform") != "vk"
+                )):
                     logger.info(f"Webhook: task {task_id} already completed, skipping")
                     return web.Response(status=200)
                 model_display = task.model if task and task.model else "Kling"
@@ -2228,15 +3527,51 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                     f"{model_display} success webhook: task {task_id}, video {video_url[:50]}..."
                 )
                 if task:
+                    if _extract_task_request_data(task).get("origin_platform") == "vk":
+                        return await _complete_vk_kling_result(task_id, video_url)
+                    # Persist provider success independently of Telegram delivery.
+                    video_url = await _persist_result_url_if_needed(
+                        video_url, task_type=task.type,
+                    )
+                    if not await store_task_result_ready(task_id, video_url):
+                        logger.warning(
+                            "Kie.ai Kling result persistence failed; requesting retry: task=%s",
+                            task_id,
+                        )
+                        return await _result_storage_failure_response(task_id)
+
                     reference_preview_urls = _extract_reference_image_urls(task, data.get("data"))
                     telegram_id = await _resolve_task_telegram_id(
                         task, context="kling_success_code200"
                     )
                     if telegram_id:
-                        video_url = await _persist_result_url_if_needed(
-                            video_url,
-                            task_type=task.type if task else "video",
-                        )
+                        if not await can_attempt_telegram_delivery(
+                            telegram_id,
+                            probe=getattr(request.app["bot"], "get_chat", None),
+                        ):
+                            await complete_video_task(task_id, video_url)
+                            await mark_task_delivery_status(
+                                task_id,
+                                "unavailable",
+                                error="chat_not_started",
+                            )
+                            logger.info(
+                                "Kie.ai Kling result retained without Telegram delivery: task=%s user=%s",
+                                task_id,
+                                telegram_id,
+                            )
+                            return web.Response(status=200)
+
+                        if not await claim_task_delivery(
+                            task_id,
+                            lease_seconds=KIE_DELIVERY_LEASE_SECONDS,
+                        ):
+                            logger.info(
+                                "Kie.ai Kling delivery already claimed or finalized: task=%s user=%s",
+                                task_id,
+                                telegram_id,
+                            )
+                            return web.Response(status=200)
                         bot_instance = request.app["bot"]
                         try:
                             caption = f"✅ <b>Видео ({_html_fragment(model_display)}) готово!</b>\\n\\nID: <code>{_html_fragment(task_id)}</code>"
@@ -2263,6 +3598,8 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                             )
 
                             delivered = False
+                            link_sent = False
+                            delivery_metadata = _extract_task_request_data(task)
                             media_caption = _build_single_result_caption(
                                 _with_original_link(caption, video_url),
                                 task,
@@ -2272,6 +3609,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                 await bot_instance.send_video(
                                     chat_id=telegram_id,
                                     video=video_url,
+                                    **(await telegram_video_geometry(video_url)),
                                     caption=media_caption,
                                     parse_mode="HTML",
                                     supports_streaming=True,
@@ -2279,6 +3617,14 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                 )
                                 delivered = True
                             except Exception as send_e:
+                                if await _finish_result_with_unavailable_telegram(
+                                    task_id,
+                                    video_url,
+                                    send_e,
+                                    event="kling_video_url",
+                                    telegram_id=telegram_id,
+                                ):
+                                    return web.Response(status=200)
                                 logger.error(
                                     f"Failed to send {model_display} video media to {telegram_id}: {send_e}"
                                 )
@@ -2289,7 +3635,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                     caption=media_caption,
                                     reply_markup=video_kb,
                                 )
-                            if not delivered:
+                            if not delivered and not delivery_metadata.get("delivery_link_sent"):
                                 try:
                                     await _send_plain_result_link(
                                         bot_instance,
@@ -2300,22 +3646,47 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                         result_url=video_url,
                                         reply_markup=video_kb,
                                     )
-                                    delivered = True
+                                    link_sent = True
+                                    await mark_task_delivery_status(task_id, "link_sent")
                                 except Exception as link_e:
+                                    if await _finish_result_with_unavailable_telegram(
+                                        task_id,
+                                        video_url,
+                                        link_e,
+                                        event="kling_video_link",
+                                        telegram_id=telegram_id,
+                                    ):
+                                        return web.Response(status=200)
                                     logger.error(
                                         f"Failed to send {model_display} video link to {telegram_id}: {link_e}"
                                     )
-                            await complete_video_task(task_id, video_url)
                             if delivered:
+                                await complete_video_task(task_id, video_url)
+                                await mark_task_delivery_status(task_id, "delivered")
                                 logger.info(f"{model_display} video sent to {telegram_id}")
                             else:
+                                await mark_task_delivery_status(
+                                    task_id,
+                                    "pending",
+                                    error="Telegram/CDN media delivery failed; reconciliation scheduled",
+                                )
                                 logger.warning(
-                                    f"{model_display} result stored but Telegram delivery failed for {telegram_id}"
+                                    "%s media delivery pending after provider success: task=%s user=%s link_sent=%s",
+                                    model_display,
+                                    task_id,
+                                    telegram_id,
+                                    link_sent or bool(delivery_metadata.get("delivery_link_sent")),
                                 )
                         except Exception as e:
-                            logger.error(
-                                f"Failed to notify {model_display} user {telegram_id}: {e}"
-                            )
+                            if await _finish_result_with_unavailable_telegram(
+                                task_id,
+                                video_url,
+                                e,
+                                event="kling_video_file",
+                                telegram_id=telegram_id,
+                            ):
+                                return web.Response(status=200)
+                            logger.error(f"Failed to notify {model_display} user {telegram_id}: {e}")
                 return web.Response(status=200)
 
         # Detect Kie.ai format (code:200/501, data.taskId, data.resultJson or failMsg)
@@ -2325,23 +3696,34 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
             status = kie_data.get("state", "").lower()
             result_json_str = kie_data.get("resultJson", "{}")
             fail_code = kie_data.get("failCode")
-            fail_msg = kie_data.get("failMsg", "")
+            fail_msg = str(sanitize_provider_log_payload(kie_data.get("failMsg", "")))
             try:
                 result_json = json.loads(result_json_str)
-                video_url = result_json.get("resultUrls", [None])[0]
+                video_url = (result_json.get("resultUrls") or [None])[0]
             except (json.JSONDecodeError, KeyError):
                 video_url = None
 
             if task_id:
                 from bot.database import (
-                    add_credits,
+                    can_attempt_telegram_delivery,
+                    claim_task_delivery,
                     complete_video_task,
                     get_task_by_id,
+                    mark_task_delivery_status,
+                    store_task_result_ready,
                 )
 
                 task = await get_task_by_id(task_id)
-                # P1-04: Idempotency — skip if already completed
-                if task and task.status == "completed":
+                # VK completion replays retry idempotent reward hooks; stored terminal URLs stay immutable.
+                if task and (
+                    task.status == "failed"
+                    or (task.status == "completed" and (
+                        status not in {"success", "completed"} or (
+                            not has_retryable_result(task)
+                            and _extract_task_request_data(task).get("origin_platform") != "vk"
+                        )
+                    ))
+                ):
                     logger.info(f"Webhook: task {task_id} already completed, skipping")
                     return web.Response(status=200)
                 model_display = _get_task_model_label(
@@ -2354,18 +3736,66 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                     + f"fail: {fail_code}/{fail_msg[:50]}..."
                 )
                 if task:
+                    if status in {"success", "completed"} and video_url:
+                        if _extract_task_request_data(task).get("origin_platform") == "vk":
+                            return await _complete_vk_kling_result(task_id, video_url)
+                        # Persist provider success independently of Telegram delivery.
+                        video_url = await _persist_result_url_if_needed(
+                            video_url, task_type=task.type,
+                        )
+                        if not await store_task_result_ready(task_id, video_url):
+                            logger.warning(
+                                "Kie.ai legacy result persistence failed; requesting retry: task=%s",
+                                task_id,
+                            )
+                            return await _result_storage_failure_response(task_id)
+
+                    if _extract_task_request_data(task).get("origin_platform") == "vk":
+                        if status in {"fail", "failed", "error", "rejected"}:
+                            from bot.services.task_watchdog import force_fail_task
+
+                            await force_fail_task(
+                                task.id, task.user_id, task.cost or 0,
+                                expected_provider_task_id=task_id,
+                                provider_confirmed_failed=True,
+                            )
+                        return web.Response(status=200)
+
                     reference_preview_urls = _extract_reference_image_urls(task, kie_data)
                     telegram_id = await _resolve_task_telegram_id(
                         task, context="kie_legacy"
                     )
                     if telegram_id:
-                        video_url = await _persist_result_url_if_needed(
-                            video_url,
-                            task_type=task.type if task else "video",
-                        )
                         bot_instance = request.app["bot"]
                         try:
                             if status in {"success", "completed"} and video_url:
+                                if not await can_attempt_telegram_delivery(
+                                    telegram_id,
+                                    probe=getattr(request.app["bot"], "get_chat", None),
+                                ):
+                                    await complete_video_task(task_id, video_url)
+                                    await mark_task_delivery_status(
+                                        task_id,
+                                        "unavailable",
+                                        error="chat_not_started",
+                                    )
+                                    logger.info(
+                                        "Kie.ai legacy result retained without Telegram delivery: task=%s user=%s",
+                                        task_id,
+                                        telegram_id,
+                                    )
+                                    return web.Response(status=200)
+
+                                if not await claim_task_delivery(
+                                    task_id,
+                                    lease_seconds=KIE_DELIVERY_LEASE_SECONDS,
+                                ):
+                                    logger.info(
+                                        "Kie.ai legacy delivery already claimed or finalized: task=%s user=%s",
+                                        task_id,
+                                        telegram_id,
+                                    )
+                                    return web.Response(status=200)
                                 # Success case
                                 model_display = _get_task_model_label(
                                     task.model, task.type
@@ -2373,7 +3803,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                 caption = (
                                     f"✅ <b>{'Видео' if task.type == 'video' else 'Изображение'} готово</b>\n"
                                     f"• Модель: <code>{_html_fragment(model_display)}</code>\n"
-                                    f"• ID: <code>{_html_fragment(task_id)}</code>"
+                                    f"• ID задачи: <code>{_html_fragment(task_id)}</code>"
                                 )
                                 if task.duration:
                                     caption += f"\n• Длительность: <code>{_html_fragment(task.duration)}с</code>"
@@ -2412,6 +3842,8 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                     is_public_feed=task.is_public_feed if task else False,
                                 )
                                 delivered = False
+                                link_sent = False
+                                delivery_metadata = _extract_task_request_data(task)
                                 tmp_file = None
                                 try:
                                     async with aiohttp.ClientSession() as sess:
@@ -2444,6 +3876,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                     await bot_instance.send_video(
                                         chat_id=telegram_id,
                                         video=video_file,
+                                        **(await telegram_video_geometry(video_file)),
                                         caption=_build_single_result_caption(_with_original_link(caption, video_url), task, reference_preview_urls),
                                         parse_mode="HTML",
                                         supports_streaming=True,
@@ -2454,6 +3887,14 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                         f"Kie.ai video downloaded and sent to {telegram_id}"
                                     )
                                 except Exception as dl_e:
+                                    if await _finish_result_with_unavailable_telegram(
+                                        task_id,
+                                        video_url,
+                                        dl_e,
+                                        event="kie_legacy_video_file",
+                                        telegram_id=telegram_id,
+                                    ):
+                                        return web.Response(status=200)
                                     logger.error(
                                         f"Kie.ai video download failed: {dl_e}"
                                     )
@@ -2462,6 +3903,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                         await bot_instance.send_video(
                                             chat_id=telegram_id,
                                             video=video_url,
+                                            **(await telegram_video_geometry(video_url)),
                                             caption=_build_single_result_caption(_with_original_link(caption, video_url), task, reference_preview_urls),
                                             parse_mode="HTML",
                                             supports_streaming=True,
@@ -2472,72 +3914,142 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                                             f"Kie.ai video sent via URL to {telegram_id}"
                                         )
                                     except Exception as url_e:
+                                        if await _finish_result_with_unavailable_telegram(
+                                            task_id,
+                                            video_url,
+                                            url_e,
+                                            event="kie_legacy_video_url",
+                                            telegram_id=telegram_id,
+                                        ):
+                                            return web.Response(status=200)
                                         logger.error(
                                             f"Kie.ai video URL send failed: {url_e}"
                                         )
-                                        try:
-                                            await _send_plain_result_link(
-                                                bot_instance,
-                                                telegram_id,
-                                                media_label="Видео",
-                                                model_label=model_display,
-                                                task_id=task_id,
-                                                result_url=video_url,
-                                                reply_markup=video_kb,
-                                                notice=(
-                                                    "Telegram не смог прикрепить видео файлом "
-                                                    "из-за ограничения размера."
-                                                ),
-                                            )
-                                            delivered = True
-                                            logger.info(
-                                                f"Kie.ai video link sent to {telegram_id}"
-                                            )
-                                        except Exception as link_e:
-                                            logger.error(
-                                                f"Kie.ai video link fallback failed: {link_e}"
-                                            )
+                                        if not delivery_metadata.get("delivery_link_sent"):
+                                            try:
+                                                await _send_plain_result_link(
+                                                    bot_instance,
+                                                    telegram_id,
+                                                    media_label="Видео",
+                                                    model_label=model_display,
+                                                    task_id=task_id,
+                                                    result_url=video_url,
+                                                    reply_markup=video_kb,
+                                                    notice=(
+                                                        "Telegram не смог прикрепить видео файлом "
+                                                        "из-за ограничения размера."
+                                                    ),
+                                                )
+                                                link_sent = True
+                                                await mark_task_delivery_status(
+                                                    task_id,
+                                                    "link_sent",
+                                                )
+                                                logger.info(
+                                                    "Kie.ai video fallback link sent to %s; media delivery remains pending",
+                                                    telegram_id,
+                                                )
+                                            except Exception as link_e:
+                                                if await _finish_result_with_unavailable_telegram(
+                                                    task_id,
+                                                    video_url,
+                                                    link_e,
+                                                    event="kie_legacy_video_link",
+                                                    telegram_id=telegram_id,
+                                                ):
+                                                    return web.Response(status=200)
+                                                logger.error(
+                                                    f"Kie.ai video link fallback failed: {link_e}"
+                                                )
                                 finally:
                                     if tmp_file and os.path.exists(tmp_file):
                                         try:
                                             os.remove(tmp_file)
                                         except Exception:
                                             pass
-                                await complete_video_task(task_id, video_url)
                                 if delivered:
+                                    await complete_video_task(task_id, video_url)
+                                    await mark_task_delivery_status(task_id, "delivered")
                                     logger.info(f"Kie.ai result sent to {telegram_id}")
                                 else:
+                                    await mark_task_delivery_status(
+                                        task_id,
+                                        "pending",
+                                        error="Telegram/CDN media delivery failed; reconciliation scheduled",
+                                    )
                                     logger.warning(
-                                        f"Kie.ai result stored but Telegram delivery failed for {telegram_id}"
+                                        "Kie.ai media delivery pending after provider success: task=%s user=%s link_sent=%s",
+                                        task_id,
+                                        telegram_id,
+                                        link_sent or bool(delivery_metadata.get("delivery_link_sent")),
                                     )
                             else:
                                 # Fail case
+                                from bot.services.task_watchdog import force_fail_task
+
+                                if not await force_fail_task(
+                                    task.id,
+                                    task.user_id,
+                                    task.cost or 0,
+                                    expected_provider_task_id=task_id,
+                                    provider_confirmed_failed=str(status).lower() in {"fail", "failed", "error", "rejected"},
+                                ):
+                                    logger.info(
+                                        "Kie.ai legacy failure already reconciled: task=%s",
+                                        task_id,
+                                    )
+                                    return web.Response(status=200)
                                 policy_violation = "Prohibited Use policy" in fail_msg
                                 error_msg = (
                                     "Запрос не прошёл проверку политики безопасности из-за чувствительного контента."
                                     if policy_violation
                                     else fail_msg[:100]
                                 )
-                                await add_credits(telegram_id, task.cost or 0)
+                                if not await can_attempt_telegram_delivery(telegram_id):
+                                    logger.info(
+                                        "Telegram delivery skipped: event=generation_failure reason=chat_not_started task_id=%s telegram_id=%s",
+                                        task_id,
+                                        telegram_id,
+                                    )
+                                    return web.Response(status=200)
                                 refund_text = "\n\nБананы за эту попытку уже возвращены."
-                                await bot_instance.send_message(
-                                    chat_id=telegram_id,
-                                    text=_build_failure_notification_text(
-                                        service_name=model_display,
-                                        task_id=task_id,
-                                        reason=error_msg,
-                                        media_kind=(
-                                            "видео"
-                                            if task.type == "video"
-                                            else "результата"
+                                try:
+                                    await bot_instance.send_message(
+                                        chat_id=telegram_id,
+                                        text=_build_failure_notification_text(
+                                            service_name=model_display,
+                                            task_id=task_id,
+                                            reason=error_msg,
+                                            media_kind=(
+                                                "видео"
+                                                if task.type == "video"
+                                                else "результата"
+                                            ),
+                                            refund_text=refund_text,
                                         ),
-                                        refund_text=refund_text,
-                                    ),
-                                    parse_mode="HTML",
-                                )
-                                await complete_video_task(task_id, None)
+                                        parse_mode="HTML",
+                                    )
+                                except Exception as notify_error:
+                                    if _is_terminal_telegram_delivery_error(notify_error):
+                                        reason = _terminal_telegram_delivery_reason(
+                                            notify_error
+                                        )
+                                        await mark_task_delivery_status(
+                                            task_id,
+                                            "unavailable",
+                                            error=reason,
+                                        )
+                                        logger.info(
+                                            "Telegram delivery unavailable: event=generation_failure reason=%s task_id=%s telegram_id=%s",
+                                            reason,
+                                            task_id,
+                                            telegram_id,
+                                        )
+                                    else:
+                                        raise
                                 logger.info(
-                                    f"Kie.ai fail notified to {telegram_id}, credits returned"
+                                    "Kie.ai failure reconciled for %s with atomic refund marker",
+                                    telegram_id,
                                 )
                         except Exception as e:
                             logger.error(f"Failed to notify user {telegram_id}: {e}")
@@ -2595,8 +4107,11 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
             )
 
             task = await get_task_by_id(task_id)
-            # P1-04: Idempotency — skip if already completed
-            if task and task.status == "completed":
+            # VK completion replays retry idempotent reward hooks; stored terminal URLs stay immutable.
+            if task and (task.status == "failed" or (
+                task.status == "completed"
+                and _extract_task_request_data(task).get("origin_platform") != "vk"
+            )):
                 logger.info(f"Webhook: task {task_id} already completed, skipping")
                 return web.Response(status=200)
 
@@ -2606,6 +4121,9 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                     task_id,
                 )
                 return web.Response(status=200)
+
+            if _extract_task_request_data(task).get("origin_platform") == "vk":
+                return await _complete_vk_kling_result(task_id, video_url)
 
             telegram_id = await _resolve_task_telegram_id(
                 task, context="kling_fallback_success"
@@ -2659,6 +4177,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                 await bot_instance.send_video(
                     chat_id=telegram_id,
                     video=video_url,
+                    **(await telegram_video_geometry(video_url)),
                     caption=_build_single_result_caption(_with_original_link(caption, video_url), task, reference_preview_urls),
                     parse_mode="HTML",
                     supports_streaming=True,
@@ -2710,6 +4229,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
                             await bot_instance.send_video(
                                 chat_id=telegram_id,
                                 video=video_file,
+                                **(await telegram_video_geometry(video_file)),
                                 caption=_build_single_result_caption(_with_original_link(caption, video_url), task, reference_preview_urls),
                                 parse_mode="HTML",
                                 supports_streaming=True,
@@ -2775,8 +4295,18 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
 
             task = await get_task_by_id(task_id)
             # P1-04: Idempotency — skip if already completed
-            if task and task.status == "completed":
+            if task and task.status in {"completed", "failed"}:
                 logger.info(f"Webhook: task {task_id} already completed, skipping")
+                return web.Response(status=200)
+            if task and _extract_task_request_data(task).get("origin_platform") == "vk":
+                if normalized_status in {"fail", "failed", "error", "rejected", "canceled", "cancelled"}:
+                    from bot.services.task_watchdog import force_fail_task
+
+                    await force_fail_task(
+                        task.id, task.user_id, task.cost or 0,
+                        expected_provider_task_id=task_id,
+                        provider_confirmed_failed=True,
+                    )
                 return web.Response(status=200)
             if task and task.cost:
                 telegram_id = await _resolve_task_telegram_id(
@@ -2835,7 +4365,7 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
 
                 task = await get_task_by_id(task_id)
                 # P1-04: Idempotency — skip if already completed
-                if task and task.status == "completed":
+                if task and task.status in {"completed", "failed"}:
                     logger.info(f"Webhook: task {task_id} already completed, skipping")
                     return web.Response(status=200)
                 if task:
@@ -2870,10 +4400,8 @@ async def handle_kling_webhook(request: web.Request) -> web.Response:
 
     except Exception as e:
         logger.exception(f"Kling webhook error: {e}")
-        # Return 200 even on unexpected errors to avoid webhook relayers
-        # repeatedly retrying the same payload. The error is logged above
-        # for investigation.
-        return web.Response(status=200)
+        # Never acknowledge a successful provider result before durable storage.
+        return web.Response(status=503)
 
 async def handle_seedream_webhook(request: web.Request) -> web.Response:
     """Обработчик уведомлений от Novita AI (Seedream) API
@@ -3015,6 +4543,12 @@ async def handle_seedream_webhook(request: web.Request) -> web.Response:
             reference_preview_urls = _extract_reference_image_urls(task)
             image_url = await _persist_result_url_if_needed(image_url, task_type="image")
 
+            # Preserve VK's application destination before any Telegram send.
+            if _extract_task_request_data(task).get("origin_platform") == "vk":
+                from bot.database import complete_task_in_app
+                if not await complete_task_in_app(task_id, image_url):
+                    return await _result_storage_failure_response(task_id)
+                return web.Response(status=200)
             # Обновляем задачу в БД
             await complete_video_task(task_id, image_url)
 
@@ -3196,6 +4730,12 @@ async def handle_novita_webhook(request: web.Request) -> web.Response:
             reference_preview_urls = _extract_reference_image_urls(task)
             image_url = await _persist_result_url_if_needed(image_url, task_type="image")
 
+            # Preserve VK's application destination before any Telegram send.
+            if _extract_task_request_data(task).get("origin_platform") == "vk":
+                from bot.database import complete_task_in_app
+                if not await complete_task_in_app(task_id, image_url):
+                    return await _result_storage_failure_response(task_id)
+                return web.Response(status=200)
             # Обновляем задачу в БД
             await complete_video_task(task_id, image_url)
 
@@ -3369,6 +4909,7 @@ async def handle_wanx_webhook(request: web.Request) -> web.Response:
                 await bot_instance.send_video(
                     chat_id=telegram_id,
                     video=video_url,
+                    **(await telegram_video_geometry(video_url)),
                     caption=media_caption,
                     parse_mode="HTML",
                     supports_streaming=True,
@@ -3407,6 +4948,7 @@ async def handle_wanx_webhook(request: web.Request) -> web.Response:
         logger.exception(f"WanX webhook error: {e}")
         return web.Response(status=500)
 
+@serialize_kie_callback
 async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
     """Обработчик уведомлений от Kie.ai (Nano Banana 2) API"""
     try:
@@ -3421,7 +4963,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 skip_secret_check = False
 
             if skip_secret_check:
-                logger.info("Kie.ai webhook secret check skipped for verified KIE Market relay")
+                logger.info("Kie.ai Market callback uses authenticated provider status verification")
             else:
                 secret = config.KIE_AI_WEBHOOK_SECRET
                 if secret:
@@ -3449,12 +4991,27 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             logger.warning(f"Kie.ai webhook received invalid JSON: {e}")
             return web.Response(status=200)
 
-        logger.info("Kie.ai webhook parsed data: %s", _preview_log_payload(data))
+        from bot.services.kie_webhook_verification import canonical_kie_callback
+
+        data, verification_status = await canonical_kie_callback(data)
+        if data is None:
+            return web.Response(status=verification_status)
+
+        logger.info(
+            "Kie.ai canonical task verified: task_id=%s state=%s",
+            data["data"].get("taskId"),
+            data["data"].get("state") or data["data"].get("status"),
+        )
 
         from bot.database import (
             add_credits,
+            can_attempt_telegram_delivery,
+            claim_task_delivery,
+            complete_task_in_app,
             complete_video_task,
             get_task_by_id,
+            mark_task_delivery_status,
+            store_task_result_ready,
         )
         from bot.keyboards import (
             get_gemini_omni_result_keyboard,
@@ -3520,7 +5077,13 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
         # Find task in DB early for both success and failure
         task = await get_task_by_id(task_id)
         # P1-04: Idempotency — skip if already completed
-        if task and task.status == "completed":
+        if task and (
+            task.status == "failed"
+            or (task.status == "completed" and (
+                normalized_status not in {"success", "completed", "succeeded", "finished"}
+                or not has_retryable_result(task)
+            ))
+        ):
             logger.info(f"Webhook: task {task_id} already completed, skipping")
             return web.Response(status=200)
         telegram_id = None
@@ -3536,6 +5099,10 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 normalized_status = "failed"
 
         if normalized_status in {"success", "completed", "succeeded", "finished"}:
+            if task is not None and task.model == "seedream_55_layers":
+                from bot.services.seedream55_completion import deliver_layer_task
+                request["seedream55_canonical_result"] = webhook_data
+                return await deliver_layer_task(request, task)
             # Parse resultJson for Kie.ai specific format
             result_json_str = webhook_data.get("resultJson", "{}")
             result_url = None
@@ -3595,11 +5162,28 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                             task_id,
                         )
                         return web.Response(status=200)
+                    if not await store_task_result_ready(task_id, asset_id):
+                        return await _result_storage_failure_response(task_id)
                     if not telegram_id:
                         logger.error(
                             "Cannot find telegram_id for user_id %s",
                             task.user_id,
                         )
+                        return web.Response(status=200)
+
+                    if not await can_attempt_telegram_delivery(
+                        telegram_id,
+                        probe=getattr(request.app["bot"], "get_chat", None),
+                    ):
+                        await complete_video_task(task_id, asset_id)
+                        await mark_task_delivery_status(
+                            task_id,
+                            "unavailable",
+                            error="chat_not_started",
+                        )
+                        return web.Response(status=200)
+
+                    if not await claim_task_delivery(task_id, lease_seconds=KIE_DELIVERY_LEASE_SECONDS):
                         return web.Response(status=200)
 
                     model_label = _get_task_model_label(task.model, task.type)
@@ -3609,19 +5193,28 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         else "Character ID готов"
                     )
                     bot_instance = request.app["bot"]
-                    await bot_instance.send_message(
-                        chat_id=telegram_id,
-                        text=(
-                            f"✅ <b>{title}</b>\n"
-                            f"• Модель: <code>{html.escape(model_label)}</code>\n"
-                            f"• ID: <code>{html.escape(asset_id)}</code>\n\n"
-                            "Этот ID можно использовать в Gemini Omni Video."
-                        ),
-                        parse_mode="HTML",
-                        reply_markup=get_gemini_omni_result_keyboard(),
-                    )
+                    try:
+                        await bot_instance.send_message(
+                            chat_id=telegram_id,
+                            text=(
+                                f"✅ <b>{title}</b>\n"
+                                f"• Модель: <code>{html.escape(model_label)}</code>\n"
+                                f"• ID: <code>{html.escape(asset_id)}</code>\n\n"
+                                "Этот ID можно использовать в Gemini Omni Video."
+                            ),
+                            parse_mode="HTML",
+                            reply_markup=get_gemini_omni_result_keyboard(),
+                        )
+                    except Exception as exc:
+                        if not await _finish_result_with_unavailable_telegram(
+                            task_id, asset_id, exc, event="gemini_omni_asset",
+                            telegram_id=telegram_id,
+                        ):
+                            await mark_task_delivery_status(task_id, "pending", error=str(exc))
+                        return web.Response(status=200)
 
                     await complete_video_task(task_id, asset_id)
+                    await mark_task_delivery_status(task_id, "delivered")
                     logger.info(
                         "%s asset id %s sent to user %s",
                         service_name,
@@ -3633,14 +5226,15 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 logger.error(
                     f"No result URL found in {service_name} result: {webhook_data.get('resultJson', 'N/A')}"
                 )
-                if telegram_id:
+                if (telegram_id and _extract_task_request_data(task).get("origin_platform") != "vk"
+                        and await can_attempt_telegram_delivery(telegram_id)):
                     bot_instance = request.app["bot"]
                     await bot_instance.send_message(
                         chat_id=telegram_id,
                         text=(
                             "Не получилось завершить генерацию.\n"
                             f"• Модель: <code>{service_name}</code>\n"
-                            f"• ID: <code>{task_id}</code>\n\n"
+                            f"• ID задачи: <code>{task_id}</code>\n\n"
                             "Мы не получили готовый файл от сервиса.\n"
                             "Попробуйте повторить запуск немного позже."
                         ),
@@ -3651,18 +5245,69 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             if not task:
                 logger.info(f"Ignoring orphan webhook for {service_name} task {task_id}: task not found in database")
                 return web.Response(status=200)
-            if not telegram_id:
-                logger.error(f"Cannot find telegram_id for user_id {task.user_id}")
-                return web.Response(status=200)
+            # Watchdog recovery for Kling also enters this KIE callback route.
+            # Use the same durable claim as /webhook/kling before downloading.
+            if _extract_task_request_data(task).get("origin_platform") == "vk":
+                from bot.services.kling_service import KlingService
 
-            logger.info(
-                f"Found {service_name} task for user {task.user_id}, telegram_id: {telegram_id}, preset: {task.preset_id}"
-            )
+                stored_model = str(task.model or "").strip().lower()
+                if (stored_model in KlingService.KLING_3_MODE_BY_KEY
+                        or stored_model in KlingService.KLING_25_MODELS
+                        or stored_model in KlingService.AVATAR_MODELS
+                        or stored_model in KlingService.GLOW_MODELS
+                        or stored_model in KlingService.MOTION_MODELS_BY_KEY):
+                    return await _complete_vk_kling_result(task_id, result_url)
 
+            # Persist provider success even when Telegram delivery is unavailable
+            # or another worker owns the delivery lease.
             result_url = await _persist_result_url_if_needed(
                 result_url,
                 task_type=task.type if task else ("video" if is_video else "image"),
             )
+            if not await store_task_result_ready(task_id, result_url):
+                logger.warning(
+                    "Kie.ai result persistence failed; requesting retry: task=%s user=%s",
+                    task_id,
+                    telegram_id,
+                )
+                return await _result_storage_failure_response(task_id)
+
+            if _extract_task_request_data(task).get("origin_platform") == "vk":
+                if not await complete_task_in_app(task_id, result_url):
+                    return await _result_storage_failure_response(task_id)
+                return web.Response(status=200)
+
+            if not telegram_id:
+                logger.error(f"Cannot find telegram_id for user_id {task.user_id}")
+                return web.Response(status=200)
+
+            if not await can_attempt_telegram_delivery(
+                telegram_id,
+                probe=getattr(request.app["bot"], "get_chat", None),
+            ):
+                await complete_video_task(task_id, result_url)
+                await mark_task_delivery_status(
+                    task_id,
+                    "unavailable",
+                    error="chat_not_started",
+                )
+                logger.info(
+                    "Kie.ai result retained without Telegram delivery: task=%s user=%s",
+                    task_id,
+                    telegram_id,
+                )
+                return web.Response(status=200)
+
+            if not await claim_task_delivery(
+                task_id,
+                lease_seconds=KIE_DELIVERY_LEASE_SECONDS,
+            ):
+                logger.info(
+                    "Kie.ai delivery already claimed or finalized: task=%s user=%s",
+                    task_id,
+                    telegram_id,
+                )
+                return web.Response(status=200)
 
             reference_preview_urls = _extract_reference_image_urls(
                 task,
@@ -3693,7 +5338,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             full_caption = (
                 f"✅ <b>{'Видео' if is_video else 'Изображение'} готово</b>\n"
                 f"• Модель: <code>{_html_fragment(model_label)}</code>\n"
-                f"• ID: <code>{_html_fragment(display_task_id)}</code>"
+                f"• ID задачи: <code>{_html_fragment(display_task_id)}</code>"
                 f"{_provider_task_id_line(task, task_id)}"
             )
             if task.cost:
@@ -3707,10 +5352,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             if is_video:
                 if source_links:
                     full_caption += source_links
-                full_caption += (
-                    f"\n\n🔗 <a href='{html.escape(str(result_url), quote=True)}'>"
-                    "Открыть оригинал</a>"
-                )
+                full_caption = _with_original_link(full_caption, result_url)
             if len(full_caption) > 980:
                 full_caption = full_caption[:977] + "..."
 
@@ -3730,6 +5372,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
             bot_instance = request.app["bot"]
             try:
                 sent_media = False
+                video_permanently_oversized = False
                 if is_video:
                     video_kb = get_video_result_keyboard(
                         result_url,
@@ -3741,6 +5384,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         await bot_instance.send_video(
                             chat_id=telegram_id,
                             video=result_url,
+                            **(await telegram_video_geometry(result_url)),
                             caption=_build_single_result_caption(_with_original_link(full_caption, result_url), task, reference_preview_urls),
                             parse_mode="HTML",
                             supports_streaming=True,
@@ -3753,6 +5397,15 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         )
                         sent_media = True
                     except Exception as e:
+                        if await _finish_result_with_unavailable_telegram(
+                            task_id,
+                            result_url,
+                            e,
+                            event="generation_video_url",
+                            telegram_id=telegram_id,
+                        ):
+                            return web.Response(status=200)
+                        video_permanently_oversized = _telegram_media_too_large(e)
                         logger.warning(
                             "Video URL send failed (%s), trying file upload",
                             e,
@@ -3786,6 +5439,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                             await bot_instance.send_video(
                                 chat_id=telegram_id,
                                 video=video_file,
+                                **(await telegram_video_geometry(video_file)),
                                 caption=_build_single_result_caption(_with_original_link(full_caption, result_url), task, reference_preview_urls),
                                 parse_mode="HTML",
                                 supports_streaming=True,
@@ -3796,7 +5450,26 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                             )
                             sent_media = True
                         except Exception as dl_e:
-                            logger.error(f"Video file upload failed: {dl_e}")
+                            if await _finish_result_with_unavailable_telegram(
+                                task_id,
+                                result_url,
+                                dl_e,
+                                event="generation_video_file",
+                                telegram_id=telegram_id,
+                            ):
+                                return web.Response(status=200)
+                            video_permanently_oversized = (
+                                video_permanently_oversized
+                                or _telegram_media_too_large(dl_e)
+                            )
+                            if video_permanently_oversized:
+                                logger.info(
+                                    "%s Telegram rejected oversized video upload: task=%s",
+                                    service_name,
+                                    task_id,
+                                )
+                            else:
+                                logger.error("Video file upload failed: %s", dl_e)
                         finally:
                             if tmp_file and os.path.exists(tmp_file):
                                 try:
@@ -3827,6 +5500,14 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                 )
                                 preview_sent = True
                             except Exception as preview_file_e:
+                                if await _finish_result_with_unavailable_telegram(
+                                    task_id,
+                                    result_url,
+                                    preview_file_e,
+                                    event="generation_image_preview",
+                                    telegram_id=telegram_id,
+                                ):
+                                    return web.Response(status=200)
                                 logger.info(
                                     f"Preview file-photo send failed ({preview_file_e}), trying URL photo"
                                 )
@@ -3844,11 +5525,27 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                             )
                             preview_sent = True
                         except Exception as url_send_e:
+                            if await _finish_result_with_unavailable_telegram(
+                                task_id,
+                                result_url,
+                                url_send_e,
+                                event="generation_image_url",
+                                telegram_id=telegram_id,
+                            ):
+                                return web.Response(status=200)
                             logger.info(
                                 f"Image URL send failed ({url_send_e})"
                             )
 
-                    original_sent = await _send_original_file(bot_instance, telegram_id, result_url, image_bytes)
+                    original_sent = await _send_original_file(
+                        bot_instance,
+                        telegram_id,
+                        result_url,
+                        image_bytes,
+                        # The webhook delivery path needs the same action buttons
+                        # when Telegram rejects the preview photo and URL.
+                        reply_markup=kb_link if not preview_sent else None,
+                    )
 
                     if preview_sent:
                         await complete_video_task(task_id, result_url)
@@ -3862,39 +5559,104 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 if sent_media:
                     if is_video:
                         await complete_video_task(task_id, result_url)
-                    elif _should_send_prompt_followup(task):
+                    await mark_task_delivery_status(task_id, "delivered")
+                    if not is_video and _should_send_prompt_followup(task):
                         try:
                             await _send_used_prompt_message(bot_instance, telegram_id, task, result_url)
                         except Exception as prompt_e:
-                            logger.error(
-                                f"Failed to send prompt follow-up to {telegram_id}: {prompt_e}"
-                            )
+                            if _is_terminal_telegram_delivery_error(prompt_e):
+                                from bot.database import mark_telegram_chat_unavailable
+
+                                await mark_telegram_chat_unavailable(telegram_id)
+                                logger.info(
+                                    "Telegram delivery unavailable: event=prompt_followup reason=%s telegram_id=%s task_id=%s",
+                                    _terminal_telegram_delivery_reason(prompt_e),
+                                    telegram_id,
+                                    task_id,
+                                )
+                            else:
+                                logger.error(
+                                    "Failed to send prompt follow-up to %s: %s",
+                                    telegram_id,
+                                    prompt_e,
+                                )
                 else:
-                    await _send_plain_result_link(
-                        bot_instance,
-                        telegram_id,
-                        media_label="Видео" if is_video else "Изображение",
-                        model_label=model_label,
-                        task_id=task_id,
-                        result_url=result_url,
-                        reply_markup=kb_link,
-                    )
-                    await complete_video_task(task_id, result_url)
-                    logger.info(
-                        f"{service_name} fallback text sent to user {telegram_id}"
-                    )
+                    delivery_metadata = _extract_task_request_data(task)
+                    if not delivery_metadata.get("delivery_link_sent"):
+                        await _send_plain_result_link(
+                            bot_instance,
+                            telegram_id,
+                            media_label="Видео" if is_video else "Изображение",
+                            model_label=model_label,
+                            task_id=task_id,
+                            result_url=result_url,
+                            reply_markup=kb_link,
+                        )
+                        await mark_task_delivery_status(task_id, "link_sent")
+                        logger.info(
+                            "%s fallback link sent to user %s; media delivery remains pending",
+                            service_name,
+                            telegram_id,
+                        )
+                    if is_video and video_permanently_oversized:
+                        # Explicit 413 is permanent for this media. The
+                        # original result remains durable and the user already
+                        # has a link; never replay the same oversized upload.
+                        await mark_task_delivery_status(
+                            task_id,
+                            "link_only",
+                            error="telegram_media_too_large",
+                        )
+                        logger.info(
+                            "%s result available via link (oversized media): task=%s",
+                            service_name,
+                            task_id,
+                        )
+                    else:
+                        await mark_task_delivery_status(
+                            task_id,
+                            "pending",
+                            error="Telegram/CDN media delivery failed; reconciliation scheduled",
+                        )
+                        logger.warning(
+                            "%s media delivery pending after provider success: task=%s user=%s",
+                            service_name,
+                            task_id,
+                            telegram_id,
+                        )
             except Exception as send_e:
-                logger.error(
-                    f"Failed to send {service_name} result to {telegram_id}: {send_e}"
-                )
-                try:
-                    await complete_video_task(task_id, result_url)
-                    logger.warning(
-                        f"{service_name} result stored but Telegram delivery failed for {telegram_id}"
+                if _is_terminal_telegram_delivery_error(send_e):
+                    logger.info(
+                        "Telegram delivery unavailable: event=generation_result reason=%s service=%s telegram_id=%s task_id=%s",
+                        _terminal_telegram_delivery_reason(send_e),
+                        service_name,
+                        telegram_id,
+                        task_id,
                     )
+                else:
+                    logger.error(
+                        f"Failed to send {service_name} result to {telegram_id}: {send_e}"
+                    )
+                try:
+                    if _is_terminal_telegram_delivery_error(send_e):
+                        await complete_video_task(task_id, result_url)
+                        await mark_task_delivery_status(
+                            task_id,
+                            "unavailable",
+                            error=_terminal_telegram_delivery_reason(send_e),
+                        )
+                    else:
+                        await mark_task_delivery_status(
+                            task_id,
+                            "pending",
+                            error=str(send_e),
+                        )
+                        logger.warning(
+                            f"{service_name} Telegram delivery will be retried by watchdog for {telegram_id}"
+                        )
                 except Exception as complete_e:
                     logger.error(
-                        f"Failed to store completed {service_name} task {task_id}: {complete_e}"
+                        f"Failed to persist delivery state for {service_name} task {task_id}: {complete_e}"
                     )
         else:
             # Enhanced failure logging and user notification
@@ -3910,6 +5672,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 or data.get("msg")
                 or "No details"
             )
+            fail_msg = str(sanitize_provider_log_payload(fail_msg))
             user_fail_msg = fail_msg
             fail_msg_lower = str(fail_msg).lower()
             if "generative ai prohibited use policy" in fail_msg_lower:
@@ -3919,12 +5682,11 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                     "не вернула картинку."
                 )
             logger.error(
-                "%s task %s FAILED: failCode=%s, failMsg=%s, data=%s",
+                "%s task %s FAILED: failCode=%s, failMsg=%s",
                 service_name,
                 task_id,
                 fail_code,
                 fail_msg,
-                _preview_log_payload(webhook_data),
             )
 
             if task and (
@@ -3942,10 +5704,10 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         )
                         return web.Response(status=200)
                 except Exception as retry_error:
-                    logger.exception(
+                    logger.error(
                         "Automatic retry failed for transient KIE image task %s: %s",
                         task_id,
-                        retry_error,
+                        sanitize_provider_log_payload(retry_error),
                     )
 
             if task and _is_retryable_wan_timeout_failure(task, fail_code, fail_msg):
@@ -3960,10 +5722,10 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         )
                         return web.Response(status=200)
                 except Exception as retry_error:
-                    logger.exception(
+                    logger.error(
                         "Automatic retry failed for transient WAN image task %s: %s",
                         task_id,
-                        retry_error,
+                        sanitize_provider_log_payload(retry_error),
                     )
 
             if task and _is_retryable_seedance_real_person_failure(task, fail_msg):
@@ -3982,18 +5744,25 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                         )
                         return web.Response(status=200)
                 except Exception as retry_error:
-                    logger.exception(
+                    logger.error(
                         "Automatic retry failed for Seedance task %s: %s",
                         task_id,
-                        retry_error,
+                        sanitize_provider_log_payload(retry_error),
                     )
 
-            if task and task.cost and task.cost > 0:
-                await add_credits(telegram_id, task.cost)
+            from bot.services.task_watchdog import force_fail_task
 
-            await complete_video_task(task_id, None)
+            if not task or not await force_fail_task(
+                task.id, task.user_id, task.cost or 0,
+                expected_provider_task_id=task_id,
+                provider_confirmed_failed=normalized_status in {"fail", "failed", "error", "rejected"},
+            ):
+                return web.Response(status=200)
 
-            if telegram_id:
+            from bot.database import can_attempt_telegram_delivery
+
+            if (telegram_id and _extract_task_request_data(task).get("origin_platform") != "vk"
+                    and await can_attempt_telegram_delivery(telegram_id)):
                 bot_instance = request.app["bot"]
                 try:
                     refund_text = (
@@ -4027,7 +5796,27 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                     )
                     logger.info(f"Failure notification sent to {telegram_id}")
                 except Exception as notify_e:
-                    logger.error(f"Failed to notify user {telegram_id}: {notify_e}")
+                    terminal_reason = _terminal_telegram_delivery_reason(notify_e)
+                    if terminal_reason:
+                        await mark_task_delivery_status(
+                            task_id,
+                            "unavailable",
+                            error=terminal_reason,
+                        )
+                        logger.info(
+                            "Telegram delivery unavailable: event=generation_failure reason=%s task_id=%s telegram_id=%s",
+                            terminal_reason,
+                            task_id,
+                            telegram_id,
+                        )
+                    else:
+                        logger.error(f"Failed to notify user {telegram_id}: {notify_e}")
+            elif telegram_id:
+                logger.info(
+                    "Telegram delivery skipped: event=generation_failure reason=chat_not_started task_id=%s telegram_id=%s",
+                    task_id,
+                    telegram_id,
+                )
             else:
                 logger.warning(
                     f"No telegram_id for failed task {task_id} (user_id: {task.user_id if task else 'unknown'})"
@@ -4037,7 +5826,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
 
     except Exception as e:
         logger.exception(f"Kie.ai webhook error: {e}")
-        return web.Response(status=200)
+        return web.Response(status=503)
 
 async def handle_kie_market_webhook(request: web.Request) -> web.Response:
     """Webhook for KIE Market models such as nano-banana-2-lite."""
@@ -4053,23 +5842,15 @@ async def handle_kie_market_webhook(request: web.Request) -> web.Response:
             logger.warning("KIE Market webhook received invalid JSON: %s", exc)
             return web.Response(status=200)
 
-        from bot.services.kie_market_service import kie_market_service
-
-        if not kie_market_service.verify_webhook_signature(
-            payload=payload,
-            headers=request.headers,
-        ):
-            return web.json_response(
-                {"ok": False, "error": "bad signature"},
-                status=401,
-            )
-
+        # The shared handler fetches the authoritative provider record.
+        # Callback HMAC does not authenticate result/status fields and is not
+        # required for this wakeup-only endpoint.
         request["skip_kie_ai_secret_check"] = True
         request._read_bytes = raw_body
         return await handle_kie_ai_webhook(request)
     except Exception as exc:
         logger.exception("KIE Market webhook error: %s", exc)
-        return web.Response(status=200)
+        return web.Response(status=503)
 
 def setup_web_server(dp: Dispatcher, bot: Bot) -> web.Application:
     """Настройка aiohttp сервера для вебхуков"""
@@ -4080,21 +5861,70 @@ def setup_web_server(dp: Dispatcher, bot: Bot) -> web.Application:
             return fallback
         return raw if raw.startswith("/") else f"/{raw}"
 
-    app = web.Application(client_max_size=60 * 1024 * 1024)
+    app = web.Application(client_max_size=220 * 1024 * 1024)
 
     # Rate limiter middleware — applies to all routes except /health GET
     from bot.services.rate_limiter import rate_limiter_middleware
+    app.middlewares.append(database_availability_middleware)
     app.middlewares.append(rate_limiter_middleware)
 
     app["bot"] = bot
     app["dp"] = dp
 
-    # Serve static uploads directory to fix 404 errors for Novita image downloads
-    app.router.add_static(
-        "/uploads/", path="static/uploads", show_index=False, name="uploads"
+    # Preserve the public /uploads contract while S3-backed objects are the
+    # canonical copy. Local mode keeps aiohttp's optimized static resource.
+    from bot.services.media_storage import (
+        is_s3_enabled,
+        presigned_upload_url,
+        validate_media_storage_configuration,
     )
+
+    validate_media_storage_configuration()
+    from bot.services.original_download import setup_original_download_routes
+
+    setup_original_download_routes(app)
+    if is_s3_enabled():
+        # Public Trend thumbnails are tiny JPEGs. Keep browsers on our origin
+        # instead of redirecting to the private S3 host; registration must
+        # precede the generic /uploads catch-all redirect route.
+        from bot.services.trend_poster_origin import register_public_trend_poster_route
+
+        register_public_trend_poster_route(app)
+        from bot.services.trend_catalog_live_video import (
+            live_preview_reconciliation_ctx,
+        )
+
+        app.cleanup_ctx.append(live_preview_reconciliation_ctx)
+
+        async def s3_upload_handler(request: web.Request) -> web.StreamResponse:
+            relative = str(request.match_info.get("path") or "")
+            try:
+                location = await asyncio.to_thread(presigned_upload_url, relative, method=request.method)
+            except ValueError:
+                raise web.HTTPNotFound(text="Media not found")
+            except Exception:
+                logger.exception("Failed to sign S3 media redirect: key=%s", relative)
+                raise web.HTTPServiceUnavailable(text="Media temporarily unavailable")
+            response = web.HTTPTemporaryRedirect(location=location)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+
+        app.router.add_get("/uploads/{path:.*}", s3_upload_handler, name="uploads")
+    else:
+        app.router.add_static(
+            "/uploads/", path="static/uploads", show_index=False, name="uploads"
+        )
     setup_browser_auth_routes(app)
+    setup_feed_reference_media_routes(app)
+    from bot.genjutsu.runtime import setup_genjutsu
+
+    setup_genjutsu(app)
+    from bot.services.vk_result_delivery import setup_vk_result_delivery
+
+    setup_vk_result_delivery(app)
     setup_miniapp_routes(app)
+    setup_robokassa_routes(app)
+    setup_freekassa_routes(app)
 
     # Вебхук Telegram
     async def telegram_webhook_handler(request: web.Request) -> web.Response:
@@ -4145,7 +5975,13 @@ def setup_web_server(dp: Dispatcher, bot: Bot) -> web.Application:
             auth = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             if auth != HEALTH_SECRET:
                 return web.json_response({"error": "unauthorized"}, status=401)
-        return web.json_response({"status": "ok", "service": "tanya-bot"})
+        return web.json_response(
+            {
+                "status": "ok",
+                "service": "tanya-bot",
+                "media_storage": str(config.MEDIA_STORAGE_BACKEND or "local").lower(),
+            }
+        )
 
     app.router.add_get("/health", health_check)
 
@@ -4154,6 +5990,175 @@ def setup_web_server(dp: Dispatcher, bot: Bot) -> web.Application:
     setup_internal_admin_routes(app)
 
     return app
+
+
+_KIE_WATCHDOG_RECOVERY_MODELS = {
+    "flux_pro",
+    "gpt-image-2",
+    "gpt_image_2",
+    "nano-banana-2-lite",
+    "nano_banana_2_lite",
+    "banana_2_lite",
+    "seedream_5_pro",
+    "seedream_edit",
+    "seedream_55",
+    "seedream_55_layers",
+    "seedance_2",
+    "seedance_2_5",
+    "wan_27",
+    "grok_imagine",
+    "grok_imagine_v15",
+    "motion_control_v26",
+    "v3_std",
+    "v3_pro",
+}
+
+
+async def _replay_completed_kie_task(task: Mapping[str, Any]) -> bool:
+    """Replay a lost KIE completion through the normal webhook delivery path."""
+    task_id = str(task.get("task_id") or "").strip()
+    model = str(task.get("model") or "").strip().lower()
+    if not task_id:
+        return False
+
+    from bot.database import get_task_by_id
+    from bot.services.kie_market_service import kie_market_service
+
+    current = await get_task_by_id(task_id)
+    if current and has_retryable_result(current):
+        payload = stored_result_payload(current)
+    else:
+        if model not in _KIE_WATCHDOG_RECOVERY_MODELS:
+            return False
+        provider_data = await kie_market_service.get_task_status(task_id)
+        if not isinstance(provider_data, dict):
+            return False
+        state = str(provider_data.get("state") or provider_data.get("status") or "").lower()
+        if state not in {"success", "completed", "succeeded", "finished"}:
+            return False
+        payload = {"code": 200, "msg": "watchdog reconciliation", "data": provider_data}
+    webhook_path = str(config.KIE_AI_WEBHOOK_PATH or "/webhook/kie_ai").strip()
+    if not webhook_path.startswith("/"):
+        webhook_path = f"/{webhook_path}"
+    params = {}
+    if config.KIE_AI_WEBHOOK_SECRET:
+        params["secret"] = config.KIE_AI_WEBHOOK_SECRET
+
+    url = f"http://127.0.0.1:{config.WEBHOOK_PORT}{webhook_path}"
+    async with aiohttp.ClientSession(trust_env=False) as session:
+        async with session.post(
+            url,
+            params=params,
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=90),
+        ) as response:
+            await response.read()
+            if response.status >= 300:
+                logger.warning(
+                    "Watchdog KIE replay HTTP %s for task %s model=%s",
+                    response.status,
+                    task_id,
+                    model,
+                )
+                return False
+
+    refreshed = await get_task_by_id(task_id)
+    return bool(refreshed and refreshed.status == "completed")
+
+
+async def _notify_watchdog_failed_task(
+    bot_instance: Bot,
+    task_row: Mapping[str, Any],
+) -> bool:
+    """Notify a user after watchdog has atomically failed/refunded a task."""
+    from bot.database import can_attempt_telegram_delivery, get_task_by_id
+    from bot.keyboards import get_failed_image_retry_keyboard
+
+    provider_task_id = str(task_row.get("task_id") or "").strip()
+    if not provider_task_id:
+        return False
+
+    task = await get_task_by_id(provider_task_id)
+    if not task:
+        logger.warning(
+            "Watchdog failure notification skipped: task not found provider_task_id=%s",
+            provider_task_id,
+        )
+        return False
+
+    if _extract_task_request_data(task).get("origin_platform") == "vk":
+        return True
+    telegram_id = await _resolve_task_telegram_id(
+        task,
+        context="watchdog_failed_notification",
+    )
+    if not telegram_id:
+        logger.warning(
+            "Watchdog failure notification skipped: telegram_id unavailable task=%s",
+            provider_task_id,
+        )
+        return False
+    if not await can_attempt_telegram_delivery(telegram_id):
+        logger.info(
+            "Watchdog failure notification skipped: reason=chat_not_started task=%s telegram_id=%s",
+            provider_task_id,
+            telegram_id,
+        )
+        return True
+
+    model_label = _get_task_model_label(
+        getattr(task, "model", None),
+        getattr(task, "type", None),
+    )
+    display_task_id = _public_task_id(task, provider_task_id)
+    refund_text = (
+        "\n\nБананы за эту попытку уже возвращены."
+        if getattr(task, "cost", None)
+        else "\n\nПопробуйте повторить попытку немного позже."
+    )
+
+    try:
+        await bot_instance.send_message(
+            chat_id=telegram_id,
+            text=_build_failure_notification_text(
+                service_name=model_label,
+                task_id=display_task_id,
+                reason="Сервис генерации завершил задачу с ошибкой.",
+                media_kind="результата",
+                refund_text=refund_text,
+            ),
+            parse_mode="HTML",
+            reply_markup=get_failed_image_retry_keyboard(
+                _task_callback_id(task, provider_task_id)
+            ),
+        )
+        logger.info(
+            "Watchdog failure notification sent: task=%s user=%s model=%s refunded=%s",
+            provider_task_id,
+            telegram_id,
+            getattr(task, "model", None),
+            bool(getattr(task, "cost", None)),
+        )
+        return True
+    except Exception as exc:
+        if _is_terminal_telegram_delivery_error(exc):
+            from bot.database import mark_telegram_chat_unavailable
+
+            await mark_telegram_chat_unavailable(telegram_id)
+            logger.info(
+                "Telegram delivery unavailable: event=watchdog_failure reason=%s task_id=%s telegram_id=%s",
+                _terminal_telegram_delivery_reason(exc),
+                provider_task_id,
+                telegram_id,
+            )
+        else:
+            logger.exception(
+                "Watchdog failure notification failed: task=%s user=%s",
+                provider_task_id,
+                telegram_id,
+            )
+        return False
+
 
 async def main():
     """Главная функция"""
@@ -4172,14 +6177,6 @@ async def main():
     await init_db()
     logger.info("Database initialized successfully")
 
-    # Запускаем Task Watchdog для зависших задач генерации
-    try:
-        from bot.services.task_watchdog import watchdog_loop
-        asyncio.create_task(watchdog_loop())
-        logger.info("Task watchdog started")
-    except Exception:
-        logger.exception("Failed to start task watchdog")
-
     # Запускаем очистку rate limiter'а
     from bot.services.rate_limiter import start_cleanup_task
     start_cleanup_task()
@@ -4188,9 +6185,38 @@ async def main():
     bot = Bot(
         token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML)
     )
+    from bot.telegram_payment_surface import TelegramPaymentRequestMiddleware
+
+    telegram_payment_request_middleware = TelegramPaymentRequestMiddleware()
+    bot.session.middleware(telegram_payment_request_middleware)
+
+    # Watchdog is a recovery path for provider tasks that escaped normal
+    # webhook/poller handling. A recovered failure must not refund silently.
+    try:
+        from bot.services.task_watchdog import watchdog_loop
+
+        async def notify_watchdog_failure(task_row: Mapping[str, Any]) -> bool:
+            return await _notify_watchdog_failed_task(bot, task_row)
+
+        asyncio.create_task(
+            watchdog_loop(
+                on_completed=_replay_completed_kie_task,
+                on_failed=notify_watchdog_failure,
+            )
+        )
+        logger.info("Task watchdog started")
+    except Exception:
+        logger.exception("Failed to start task watchdog")
+
+    try:
+        asyncio.create_task(_image_provider_poller_loop(bot))
+        logger.info("Image provider poller started")
+    except Exception:
+        logger.exception("Failed to start image provider poller")
 
     # Настраиваем диспатчер
     dp = setup_dispatcher()
+    telegram_payment_request_middleware.fsm = dp.fsm
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
 
@@ -4198,7 +6224,9 @@ async def main():
         # Webhook mode (для production)
         logger.info("Starting in webhook mode...")
         app = setup_web_server(dp, bot)
-        runner = web.AppRunner(app)
+        from bot.safe_access_log import PathOnlyAccessLogger
+
+        runner = web.AppRunner(app, access_log_class=PathOnlyAccessLogger)
         await runner.setup()
 
         site = web.TCPSite(runner, config.WEBHOOK_BIND_HOST, config.WEBHOOK_PORT)

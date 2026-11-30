@@ -20,7 +20,7 @@ from bot.database import (
     get_telegram_id_by_user_id,
     get_transaction_by_order,
 )
-from bot.services.lava_service import lava_service
+from bot.services.lava_service import LavaProviderUnavailable, lava_service
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +146,8 @@ async def _discover_invoice_id_by_contract(contract_id: str) -> str | None:
     for page_index in range(10):
         response = await lava_service._request("GET", path, params=params)
         if not response.get("ok"):
+            if response.get("status") != 404:
+                raise LavaProviderUnavailable(response.get("status"))
             if page_index == 0 and params and params.get("page") == 0:
                 params = {"page": 1, "size": 100}
                 continue
@@ -246,14 +248,63 @@ def _allowed_webhook_ips() -> set[str]:
     return {item.strip() for item in configured.split(",") if item.strip()}
 
 
+def _expected_foreign_amount_usd(order_id: Any) -> float | None:
+    """Resolve the USD price of the package encoded in a Lava order id.
+
+    Foreign Lava invoices are paid in USD while transactions.amount_rub
+    keeps the RUB price, so the expected USD amount has to be recovered
+    from the package id embedded in the order id
+    (``{telegram_id}_{timestamp}_{package_id}``).
+    """
+
+    raw = str(order_id or "").strip()
+    parts = raw.split("_", 2)
+    if len(parts) < 3 or not parts[2].strip():
+        return None
+
+    from bot.services.preset_manager import preset_manager
+
+    package = preset_manager.get_package(parts[2].strip())
+    if not isinstance(package, dict):
+        return None
+    try:
+        amount = float(package.get("price_usd"))
+    except (TypeError, ValueError):
+        return None
+    return amount if amount > 0 else None
+
+
 def _payload_amount_matches(transaction: Any, payload: dict[str, Any]) -> bool:
+    """Match a webhook amount against the invoice currency.
+
+    RUB invoices store the expected amount in ``transactions.amount_rub``.
+    Foreign USD invoices deliver the USD amount in the webhook, so the
+    expected value is resolved from the package encoded in the order id.
+    Unknown currencies still fail closed.
+    """
+
+    currency = str(payload.get("currency") or "").strip().upper()
     try:
         webhook_amount = float(payload.get("amount"))
-        expected_amount = float(getattr(transaction, "amount_rub", 0))
     except (TypeError, ValueError):
         return False
-    currency = str(payload.get("currency") or "").strip().upper()
-    return abs(webhook_amount - expected_amount) < 0.01 and currency == "RUB"
+
+    if currency == "RUB":
+        try:
+            expected_amount = float(getattr(transaction, "amount_rub", 0))
+        except (TypeError, ValueError):
+            return False
+        return abs(webhook_amount - expected_amount) < 0.01
+
+    if currency == "USD":
+        expected_usd = _expected_foreign_amount_usd(
+            getattr(transaction, "order_id", None)
+        )
+        return (
+            expected_usd is not None and abs(webhook_amount - expected_usd) < 0.01
+        )
+
+    return False
 
 
 async def _lookup_lava_transaction(
@@ -261,15 +312,19 @@ async def _lookup_lava_transaction(
     contract_id: str,
     order_id: str | None,
 ) -> Any | None:
-    if order_id:
-        transaction = await get_transaction_by_order(order_id)
-        if transaction and str(getattr(transaction, "provider", "")).lower() == "lava":
-            return transaction
-
     invoice_id = await _invoice_id_for_contract(contract_id)
     candidate_ids = [contract_id]
     if invoice_id and invoice_id not in candidate_ids:
         candidate_ids.append(invoice_id)
+
+    if order_id:
+        transaction = await get_transaction_by_order(order_id)
+        if transaction and str(getattr(transaction, "provider", "")).lower() == "lava":
+            # The callback's order hint must never select a different invoice
+            # and poison its contract binding during provider verification.
+            if str(getattr(transaction, "payment_id", "")) in candidate_ids:
+                return transaction
+            return None
 
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row
@@ -450,10 +505,26 @@ async def safe_handle_lava_webhook(
         logger.warning("Rejected Lava webhook without contractId event=%s", event_type)
         return web.Response(status=400)
 
-    transaction = await _lookup_lava_transaction(
-        contract_id=contract_id,
-        order_id=str(order_id) if order_id else None,
-    )
+    # Only after authenticating the provider sender and validating the exact
+    # contract identifier may we dispatch a web-native invoice. Disabled
+    # default means the existing Telegram callback path is untouched.
+    from bot.web_commerce import verified_webhook as verified_web_checkout
+
+    # Preflight is read-only when web commerce has never been enabled.
+    # Existing web orders MUST settle even if new purchases were disabled
+    # after the customer paid (late/duplicate provider webhooks).
+    web_result = await verified_web_checkout(payload, contract_id, event_type)
+    if web_result is not None:
+        return web_result
+
+    try:
+        transaction = await _lookup_lava_transaction(
+            contract_id=contract_id,
+            order_id=str(order_id) if order_id else None,
+        )
+    except LavaProviderUnavailable as exc:
+        logger.warning("Lava webhook lookup unavailable: provider_status=%s", exc.status)
+        return web.Response(status=503)
     if not transaction:
         logger.warning(
             "Lava transaction not ready contract_id=%s; requesting webhook retry",
@@ -469,10 +540,17 @@ async def safe_handle_lava_webhook(
         )
         return web.Response(status=409)
 
-    provider_status, invoice_id = await _provider_status(
-        transaction,
-        contract_id=contract_id,
-    )
+    try:
+        provider_status, invoice_id = await _provider_status(
+            transaction,
+            contract_id=contract_id,
+        )
+    except LavaProviderUnavailable as exc:
+        logger.warning(
+            "Lava webhook verification unavailable: order=%s provider_status=%s",
+            transaction.order_id, exc.status,
+        )
+        return web.Response(status=503)
     logger.info(
         "Lava provider verification order=%s contract_id=%s invoice_id=%s status=%s",
         transaction.order_id,
@@ -594,10 +672,20 @@ async def safe_reconcile_lava_pending_transactions(
             elif status in _FAILED_STATUSES:
                 changed = await _mark_failed_if_pending(order_id)
                 item["action"] = "failed" if changed else "already_final"
-            elif status in _PENDING_STATUSES:
+            elif status and status in _PENDING_STATUSES:
                 item["action"] = "still_pending"
             else:
                 item.update(action="error", error="invoice_lookup_failed")
+        except LavaProviderUnavailable as exc:
+            # A provider-wide failure must not fan out across the whole batch.
+            # Leave all balances/statuses unchanged for the next scheduled pass.
+            item.update(action="error", status="unavailable", error="provider_unavailable")
+            results.append(item)
+            logger.warning(
+                "Lava reconcile paused: provider_status=%s checked=%s remaining=%s",
+                exc.status, len(results), len(rows) - len(results),
+            )
+            break
         except Exception as exc:
             logger.exception(
                 "Safe Lava reconcile failed order_id=%s payment_id=%s",

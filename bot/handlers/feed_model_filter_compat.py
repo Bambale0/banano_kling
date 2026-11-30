@@ -22,7 +22,7 @@ _MODEL_ALIASES = {
     "nano_banana_pro": DEFAULT_FEED_MODEL,
     "gemini-3-pro-image-preview": DEFAULT_FEED_MODEL,
 }
-_MODEL_LABELS: dict[str, str] = {DEFAULT_FEED_MODEL: "Nano Banana Pro"}
+_MODEL_LABELS: dict[str, str] = {DEFAULT_FEED_MODEL: "Nano Banana Pro", "genjutsu": "Higgsfield Genjutsu"}
 _SELECTED_MODEL_BY_TELEGRAM_ID: dict[int, str] = {}
 _FILTER_CACHE: dict[
     tuple[str, str, int | None, bool],
@@ -411,7 +411,8 @@ def install_feed_model_filter_compat(common_module: Any) -> None:
                     item["can_remove"] = True
                 if is_admin or is_mine:
                     item["can_blur"] = True
-            response = miniapp_module.web.json_response(
+            await miniapp_module._attach_repeat_personalization(feed, telegram_id=telegram_id)
+            response = await miniapp_module.creator_tariff_display.priced_feed_response(
                 {
                     "ok": True,
                     "feed": feed,
@@ -420,7 +421,8 @@ def install_feed_model_filter_compat(common_module: Any) -> None:
                         {"id": item, "label": _model_label(item)}
                         for item in await _published_model_ids()
                     ],
-                }
+                },
+                telegram_id,
             )
             response.headers["Cache-Control"] = (
                 "no-store, no-cache, must-revalidate, max-age=0"

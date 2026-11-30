@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useMemo, useEffect } from 'react'
-import type { ImageModel, PromptPreset, UploadedFile } from '@/lib/types'
+import { useState, useMemo, useEffect, useCallback } from 'react'
+import type { ImageModel, PromptPreset, TrendUserField, UploadedFile } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -10,21 +10,28 @@ import { RatioSelect } from './ratio-select'
 import { QualitySelect } from './quality-select'
 import { UploadArea } from './upload-area'
 import { Banana, Sparkles, Loader2, AlertCircle, Palette, Shirt, Mountain, Sparkle, ScanFace } from 'lucide-react'
+import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-personalization-fields'
 
 interface ImageGeneratorFormProps {
   models: ImageModel[]
+  // True means at least one request was accepted and the draft can be reset.
   onSubmit: (data: {
     model: string
     ratio: string
     quality: string
+    outputFormat: string
+    background: string
+    layersMaxImages: number
+    layersTextRecognition: boolean
     count: number
     nsfwChecker: boolean
     nsfwEnabled: boolean
     promptId?: number | null
     sourceFeedGenId?: number | null
+    repeatUserValues?: Record<string, string>
     prompt: string
     references: string[]
-  }) => Promise<void>
+  }) => Promise<boolean>
   onUploadReference?: (file: File) => Promise<UploadedFile>
   savedReferences?: UploadedFile[]
   promptPreset?: PromptPreset | null
@@ -46,6 +53,10 @@ export function ImageGeneratorForm({
   const [selectedModel, setSelectedModel] = useState(models[0]?.id || '')
   const [selectedRatio, setSelectedRatio] = useState('1:1')
   const [selectedQuality, setSelectedQuality] = useState('basic')
+  const [outputFormat, setOutputFormat] = useState('png')
+  const [background, setBackground] = useState('auto')
+  const [layersMaxImages, setLayersMaxImages] = useState(30)
+  const [layersTextRecognition, setLayersTextRecognition] = useState(false)
   const [selectedCount, setSelectedCount] = useState(1)
   const [nsfwChecker, setNsfwChecker] = useState(false)
   const [nsfwEnabled, setNsfwEnabled] = useState(false)
@@ -55,20 +66,34 @@ export function ImageGeneratorForm({
   const [remixTitle, setRemixTitle] = useState('')
   const [references, setReferences] = useState<UploadedFile[]>([])
   const [activeChanges, setActiveChanges] = useState<Set<string>>(new Set())
+  const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
+  const [repeatUserValues, setRepeatUserValues] = useState<Record<string, string>>({})
 
   const model = useMemo(() => models.find(m => m.id === selectedModel), [models, selectedModel])
 
-  const isBanana = model?.id === 'banana_pro' || model?.id === 'banana_2'
-  const unitCost = Number(
+  const baseUnitCost = Number(
     (selectedQuality ? model?.quality_costs?.[selectedQuality] : undefined) ?? (model?.cost || 0)
   )
-  const cost = unitCost * selectedCount
+  const refFee = Number(model?.reference_unit_cost || 0)
+  const unitCost = model?.supports_layers
+    ? baseUnitCost * layersMaxImages + refFee
+    : model?.id === 'seedream_55'
+      ? baseUnitCost + references.length * refFee
+      : baseUnitCost
+  const cost = Math.round(unitCost * selectedCount * 1000) / 1000
   const canAfford = credits >= cost
   const isFeedRemix = sourceFeedGenId !== null
-  const needsReference = (model?.requires_reference || isFeedRemix) && references.length === 0
+  const requiresPersonalPhoto = isFeedRemix && repeatUserFields.some(field => field.image_choices?.length)
+  // Author/catalog references cannot fill the user's personal-photo picker.
+  const requiresLocalReference = requiresPersonalPhoto || (Boolean(model?.requires_reference) && !isFeedRemix)
+  const needsReference = requiresLocalReference && references.length === 0
   const referencesUploading = references.some((reference) => reference.uploading)
-  const hasPrompt = prompt.trim().length > 0 || isFeedRemix
+  const hasPrompt = prompt.trim().length > 0 || isFeedRemix || Boolean(model?.supports_layers)
   const isValid = hasPrompt && canAfford && !needsReference && !referencesUploading
+    && !(model?.id === 'seedream_55' && references.length === 0 && selectedRatio === 'auto')
+    && !(model?.supports_background && background === 'transparent' && outputFormat !== 'png')
+    && !((model?.id === 'seedream_55' && prompt.length > 5000) || (model?.supports_layers && prompt.length > 2000))
+    && repeatValuesComplete(repeatUserFields, repeatUserValues)
 
   const CHANGE_CHIPS = [
     {
@@ -110,24 +135,28 @@ export function ImageGeneratorForm({
 
   useEffect(() => {
     if (!promptPreset) return
-    setPrompt(promptPreset.prompt)
-    setSelectedPromptId(promptPreset.promptId || null)
+    const isSourceRepeat = Boolean(promptPreset.sourceFeedGenId)
+    setPrompt(isSourceRepeat ? '' : promptPreset.prompt)
+    setSelectedPromptId(isSourceRepeat ? null : (promptPreset.promptId || null))
     setSourceFeedGenId(promptPreset.sourceFeedGenId || null)
     setRemixTitle(promptPreset.sourceFeedGenId ? promptPreset.title : '')
     setActiveChanges(new Set())
+    setRepeatUserFields(promptPreset.repeatUserFields || [])
+    setRepeatUserValues({})
     if (promptPreset.model && models.some((item) => item.id === promptPreset.model)) {
       setSelectedModel(promptPreset.model)
     }
     if (promptPreset.ratio) {
       setSelectedRatio(promptPreset.ratio)
     }
-    setReferences(promptPreset.initialReferences || [])
+    const curatedRepeat = isSourceRepeat && promptPreset.repeatUserFields?.some(field => field.image_choices?.length)
+    setReferences(curatedRepeat ? [] : (promptPreset.initialReferences || []))
     onPromptPresetConsumed?.()
   }, [models, onPromptPresetConsumed, promptPreset])
 
   useEffect(() => {
     if (!model) return
-    if (!model.ratios.includes(selectedRatio)) {
+    if (!model.ratios.includes(selectedRatio) || (model.id === 'seedream_55' && references.length === 0 && selectedRatio === 'auto')) {
       setSelectedRatio(model.ratios[0] || '1:1')
     }
     const bananaQualities = ['1K', '2K', '4K']
@@ -145,7 +174,7 @@ export function ImageGeneratorForm({
     if (!(model.supports_nsfw_mode || model.id === 'grok_imagine_i2i')) {
       setNsfwEnabled(false)
     }
-  }, [model, selectedQuality, selectedRatio])
+  }, [model, selectedQuality, selectedRatio, references.length])
 
   const toggleChange = (chipId: string, insert: string) => {
     const isActive = activeChanges.has(chipId)
@@ -162,27 +191,58 @@ export function ImageGeneratorForm({
     })
   }
 
-  const handleSubmit = async () => {
+  const handleReferencesChange = (nextReferences: UploadedFile[]) => {
+    setReferences(nextReferences)
+  }
+
+  const handleSubmit = useCallback(async () => {
     if (!isValid) return
-    await onSubmit({
+    const accepted = await onSubmit({
       model: selectedModel,
       ratio: selectedRatio,
       quality: selectedQuality,
+      outputFormat,
+      background,
+      layersMaxImages,
+      layersTextRecognition,
       count: selectedCount,
       nsfwChecker,
       nsfwEnabled,
       promptId: selectedPromptId,
       sourceFeedGenId,
+      ...(repeatUserFields.length ? { repeatUserValues } : {}),
       prompt,
       references: references.map(r => r.url),
     })
+    if (!accepted) return
     setPrompt('')
     setSelectedPromptId(null)
     setSourceFeedGenId(null)
     setRemixTitle('')
     setReferences([])
     setActiveChanges(new Set())
-  }
+    setRepeatUserFields([])
+    setRepeatUserValues({})
+  }, [
+    isValid,
+    onSubmit,
+    selectedModel,
+    selectedRatio,
+    selectedQuality,
+    outputFormat,
+    background,
+    layersMaxImages,
+    layersTextRecognition,
+    selectedCount,
+    nsfwChecker,
+    nsfwEnabled,
+    selectedPromptId,
+    sourceFeedGenId,
+    repeatUserFields,
+    repeatUserValues,
+    prompt,
+    references,
+  ])
 
   return (
     <div className="space-y-4">
@@ -205,7 +265,9 @@ export function ImageGeneratorForm({
           <div className="space-y-2">
             <label className="text-sm font-medium text-foreground">Формат</label>
             <RatioSelect
-              ratios={model?.ratios || ['1:1']}
+              ratios={(model?.id === 'seedream_55' && !references.length
+                ? (model?.ratios || ['1:1']).filter((ratio) => ratio !== 'auto')
+                : (model?.ratios || ['1:1']))}
               value={selectedRatio}
               onChange={setSelectedRatio}
             />
@@ -238,6 +300,56 @@ export function ImageGeneratorForm({
           )}
         </div>
 
+        {model?.supports_output_format && (
+          <div className="grid gap-3 lg:grid-cols-2">
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-foreground">Формат файла</label>
+              <div className="flex gap-2">
+                {(['png', 'jpeg'] as const).map((format) => (
+                  <button key={format} type="button" onClick={() => {
+                    setOutputFormat(format)
+                    if (format === 'jpeg' && background === 'transparent') setBackground('auto')
+                  }} className={cn('rounded-xl border px-4 py-2 text-sm', outputFormat === format
+                    ? 'border-gold/50 bg-gold/15 text-gold'
+                    : 'border-border/50 bg-secondary/30 text-muted-foreground')}>
+                    {format.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {model.supports_background && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-foreground">Фон</label>
+                <select value={background} onChange={e => {
+                  setBackground(e.target.value)
+                  if (e.target.value === 'transparent') setOutputFormat('png')
+                }} className="w-full rounded-xl border border-border/50 bg-secondary px-4 py-2 text-sm">
+                  <option value="auto">Авто</option>
+                  <option value="transparent">Прозрачный PNG</option>
+                  <option value="opaque">Непрозрачный</option>
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+        {model?.supports_layers && (
+          <div className="rounded-xl border border-border/50 bg-secondary/20 p-3 space-y-3">
+            <label className="block text-sm font-medium text-foreground" htmlFor="seedream55-layers-count">
+              Максимум изображений: {layersMaxImages} (2–100)
+            </label>
+            <input id="seedream55-layers-count" type="number" min={2} max={100}
+              value={layersMaxImages} onChange={e => setLayersMaxImages(Math.max(2, Math.min(100, Number(e.target.value) || 2)))}
+              className="rounded-lg border border-border/50 bg-secondary/40 px-3 py-2 w-24 text-sm" />
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={layersTextRecognition}
+                onChange={e => setLayersTextRecognition(e.target.checked)} />
+              Распознавать текст и выделять его в отдельные слои
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Сперва резервируется максимум стоимости. После получения результата неиспользованная часть возвращается на баланс.
+            </p>
+          </div>
+        )}
         <div className="grid gap-3 lg:grid-cols-2">
           <div className="space-y-2">
             <label className="text-sm font-medium text-foreground">Количество</label>
@@ -312,7 +424,7 @@ export function ImageGeneratorForm({
 
           <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-xl bg-background/40 px-3 py-2 text-muted-foreground">
-              Режим: <span className="text-foreground">{model?.requires_reference ? 'Edit / reference' : 'Text / image mix'}</span>
+              Режим: <span className="text-foreground">{model?.requires_reference ? 'По образцу' : references.length ? 'По описанию и фото' : 'Только по описанию'}</span>
             </div>
             <div className="rounded-xl bg-background/40 px-3 py-2 text-muted-foreground">
               Формат: <span className="text-foreground">{selectedRatio} • {selectedCount}x</span>
@@ -323,37 +435,39 @@ export function ImageGeneratorForm({
         <div className="space-y-2">
           <label className="text-sm font-medium text-foreground">
             Референсы
-            {(model?.requires_reference || isFeedRemix) && (
+            {requiresLocalReference && (
               <span className="text-destructive ml-1">*</span>
             )}
           </label>
           <UploadArea
             files={references}
-            onFilesChange={setReferences}
+            onFilesChange={handleReferencesChange}
             maxFiles={model?.max_references || 4}
             accept="image/*"
-            required={model?.requires_reference || isFeedRemix}
+            required={requiresLocalReference}
             onUpload={onUploadReference}
             libraryFiles={savedReferences.filter((item) => item.type === 'image')}
             libraryLabel="Сохранённые фото-референсы"
           />
           <p className="text-xs text-muted-foreground">
-            {isFeedRemix
+            {requiresPersonalPhoto
+              ? 'Добавьте своё фото для повтора с промптом автора. Выбранные варианты его не заменяют.'
+              : isFeedRemix
               ? references.length > 0
-                ? 'Старые референсы уже подтянуты. Можно удалить фото человека, оставить вещь/образ и загрузить своё фото.'
-                : 'Добавьте своё фото или референс. Промпт из ленты подставлен ниже.'
+                ? 'Выбранные файлы заменят или дополнят исходные референсы перед повтором.'
+                : 'Для повтора используются доступные исходные референсы. Если чего-то не хватает, добавьте свои фото.'
               : model?.requires_reference
                 ? 'Для этой модели нужен хотя бы один исходник или референс.'
                 : 'Можно добавить референсы для стиля, композиции или сохранения деталей.'}
           </p>
-          {isFeedRemix && references.length === 0 ? (
-            <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              Фото в блоке «Сохранённые фото-референсы» ещё не выбрано. Нажмите «+» — в сводке должно стать «Файлы 1/8».
-            </p>
-          ) : null}
         </div>
 
         <div className="space-y-2">
+          <RepeatPersonalizationFields key={sourceFeedGenId}
+            fields={repeatUserFields}
+            values={repeatUserValues}
+            onChange={setRepeatUserValues}
+          />
           {isFeedRemix && (
             <div className="rounded-2xl border border-gold/25 bg-gold/10 p-4 space-y-3">
               <div>
@@ -361,7 +475,7 @@ export function ImageGeneratorForm({
                   {remixTitle || 'Повторить образ из ленты'}
                 </p>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  Можно заменить цвет волос, одежду, фон и другие детали перед запуском.
+                  Основной замысел автора сохранится. Укажите только свои изменения.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -388,7 +502,9 @@ export function ImageGeneratorForm({
               </div>
             </div>
           )}
-          <label className="text-sm font-medium text-foreground">Промпт</label>
+          <label className="text-sm font-medium text-foreground">
+            {isFeedRemix ? 'Что изменить' : 'Промпт'}
+          </label>
           <Textarea
             value={prompt}
             onChange={(e) => {
@@ -411,13 +527,13 @@ export function ImageGeneratorForm({
             <span>
               {isFeedRemix
                 ? prompt.trim().length > 0
-                  ? 'Промпт из ленты готов к запуску'
-                  : 'Промпт скрыт автором, запуск доступен'
+                  ? 'Изменения добавятся к исходному промпту автора'
+                  : 'Без изменений — повторим исходный образ автора'
                 : selectedPromptId
                   ? 'Используется промпт из библиотеки'
                   : prompt.trim().length > 0
                     ? 'Промпт готов к запуску'
-                    : 'Пустой prompt не отправится'}
+                    : (model?.supports_layers ? 'Промпт необязателен' : 'Пустой prompt не отправится')}
             </span>
             <span>{prompt.length} симв.</span>
           </div>
@@ -440,13 +556,13 @@ export function ImageGeneratorForm({
             <p className="text-muted-foreground mb-1">Файлы</p>
             <p className="text-foreground font-medium">{references.length} / {model?.max_references || 0}</p>
             <p className="text-muted-foreground mt-1">
-              {model?.requires_reference || isFeedRemix ? 'Минимум 1 обязателен' : 'Опционально'}
+              {requiresPersonalPhoto ? 'Своё фото обязательно' : isFeedRemix ? 'Свои фото для повтора' : requiresLocalReference ? 'Минимум 1 обязателен' : 'Опционально'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center justify-between">
-          <span className="text-sm text-muted-foreground">Стоимость</span>
+          <span className="text-sm text-muted-foreground">{model?.supports_layers ? "Максимальный резерв" : "Стоимость"}</span>
           <div className="flex items-center gap-1.5">
             <Banana className="w-4 h-4 text-gold" />
             <span className="text-lg font-semibold text-gold">{cost}</span>
@@ -466,7 +582,7 @@ export function ImageGeneratorForm({
           <div className="flex items-center gap-2 p-3 rounded-xl bg-gold/10 border border-gold/30">
             <AlertCircle className="w-4 h-4 text-gold flex-shrink-0" />
             <p className="text-xs text-gold">
-              {isFeedRemix ? 'Добавьте своё фото для повтора из ленты' : 'Загрузите референс для этой модели'}
+              {requiresPersonalPhoto ? 'Сначала добавьте своё фото для повтора' : 'Загрузите референс для этой модели'}
             </p>
           </div>
         )}
@@ -497,7 +613,7 @@ export function ImageGeneratorForm({
           ) : (
             <>
               <Sparkles className="w-5 h-5 mr-2" />
-              {isFeedRemix ? 'Повторить с моим фото' : 'Запустить фото'}
+              {isFeedRemix ? 'Повторить образ' : 'Запустить фото'}
             </>
           )}
         </Button>

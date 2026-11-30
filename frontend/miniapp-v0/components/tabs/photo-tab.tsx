@@ -1,11 +1,13 @@
 'use client'
 
+import { personalizationError } from '@/lib/personalization-errors'
+
 import { useState } from 'react'
 import { useApp } from '@/lib/app-context'
 import { ImageGeneratorForm } from '../forms/image-generator-form'
 import { ResultCard } from '../result-card'
 import type { Task, UploadedFile } from '@/lib/types'
-import { generateImage, uploadFile } from '@/lib/api'
+import { generateImage, remixFeedItem, uploadFile } from '@/lib/api'
 
 export function PhotoTab() {
   const { state, addTask, setCredits, setTaskDetail, selectTask, addSavedReference, promptPreset, setPromptPreset } = useApp()
@@ -17,54 +19,82 @@ export function PhotoTab() {
     model: string
     ratio: string
     quality: string
+    outputFormat: string
+    background: string
+    layersMaxImages: number
+    layersTextRecognition: boolean
     count: number
     nsfwChecker: boolean
     nsfwEnabled: boolean
     promptId?: number | null
     sourceFeedGenId?: number | null
+    repeatUserValues?: Record<string, string>
     prompt: string
     references: string[]
-  }) => {
+  }): Promise<boolean> => {
     if (state.mode !== 'live') {
       setError('Откройте Mini App через Telegram, чтобы запустить генерацию.')
-      return
+      return false
     }
     setIsSubmitting(true)
     setError(null)
+    let lastTask: Task | null = null
+    let latestCredits = state.user.credits
+    let acceptedCount = 0
     try {
-      let lastTask: Task | null = null
-      let latestCredits = state.user.credits
-
       for (let index = 0; index < data.count; index += 1) {
-        const result = await generateImage({
-          model: data.model,
-          ratio: data.ratio,
-          quality: data.quality,
-          nsfwChecker: data.nsfwChecker,
-          nsfwEnabled: data.nsfwEnabled,
-          promptId: data.promptId,
-          sourceFeedGenId: data.sourceFeedGenId,
-          prompt: data.prompt,
-          references: data.references,
-        })
-        addTask(result.task)
+        const result = data.sourceFeedGenId
+          ? await remixFeedItem({
+              genId: data.sourceFeedGenId,
+              model: data.model,
+              ratio: data.ratio,
+              quality: data.quality,
+              outputFormat: data.outputFormat,
+              background: data.background,
+              layersMaxImages: data.layersMaxImages,
+              layersTextRecognition: data.layersTextRecognition,
+              prompt: data.prompt,
+              repeatUserValues: data.repeatUserValues,
+              references: data.references,
+            })
+          : await generateImage({
+              model: data.model,
+              ratio: data.ratio,
+              quality: data.quality,
+              outputFormat: data.outputFormat,
+              background: data.background,
+              layersMaxImages: data.layersMaxImages,
+              layersTextRecognition: data.layersTextRecognition,
+              nsfwChecker: data.nsfwChecker,
+              nsfwEnabled: data.nsfwEnabled,
+              promptId: data.promptId,
+              sourceFeedGenId: data.sourceFeedGenId,
+              prompt: data.prompt,
+              repeatUserValues: data.repeatUserValues,
+              references: data.references,
+            })
+        acceptedCount += 1
         latestCredits = result.credits
         lastTask = result.task
+        addTask(result.task)
         if (result.detail) {
           setTaskDetail(result.detail)
         }
       }
 
-      setCredits(latestCredits)
+    } catch (e) {
+      const message = personalizationError(e, 'Не удалось запустить фото')
+      setError(acceptedCount > 0 ? `Запущено ${acceptedCount} из ${data.count}. ${message}` : message)
+    } finally {
       if (lastTask) {
+        setCredits(latestCredits)
         setLastРезультат(lastTask)
         selectTask(lastTask)
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось запустить фото')
-    } finally {
       setIsSubmitting(false)
     }
+    // Preserve a rejected draft, but never replay already accepted batch items.
+    return acceptedCount > 0
   }
 
   const handleUploadReference = async (file: File): Promise<UploadedFile> => {

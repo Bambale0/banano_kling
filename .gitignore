@@ -47,6 +47,10 @@ backups/
 tests/
 !tests/
 tests/*
+!tests/test_telegram_web_payments.py
+!tests/test_shared_wallet_openings.py
+!tests/test_seedance25_direct_edit.py
+!tests/test_astro_report_pdf.py
 !tests/live/
 tests/live/*
 !tests/live/test_kie_live_smoke.py
@@ -81,6 +85,7 @@ temp/
 *.tmp
 tmp_*.py
 *.bak
+*.bak.*
 *.bak_*
 *.bak2
 
@@ -105,3 +110,17 @@ docs/plans/
 claw/
 claw-tools/
 /root/claw-tools
+
+# Runtime generated Genjutsu media (private durable storage, volume ./data:/app/data)
+data/genjutsu_media/
+# Runtime backfill checkpoints (persistent cursor in /app/data, see docs/environment.md)
+data/*-checkpoint.json
+data/*_checkpoint.json
+
+# Optional bot-start lifecycle regression coverage
+!tests/test_bot_start_eligibility.py
+
+!tests/test_seedance_provider_fallback.py
+
+# Large offline GeoNames/JPL assets are operator-provisioned, never in Git.
+/astro-assets/

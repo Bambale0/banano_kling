@@ -41,18 +41,31 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     BANANO_SKIP_PROJECT_ENV=1 \
     BANANO_LOG_TO_STDOUT=1 \
+    BANANO_APP_REVISION="${VCS_REF}" \
     WEBHOOK_BIND_HOST=0.0.0.0 \
     WEBHOOK_PORT=1888
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        curl \
+# PGDG signing-key downloads can fail with curl (18) on HTTP/2.
+# Preserve signed APT and the PostgreSQL 16 version check; retry only transport.
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl --fail --silent --show-error --location --http1.1 \
+        --retry 5 --retry-all-errors --retry-delay 2 \
+        --connect-timeout 15 --max-time 60 \
+        -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+        https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: %s-pgdg\nComponents: main\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\n' "$VERSION_CODENAME" \
+        > /etc/apt/sources.list.d/pgdg.sources \
+    && apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         ffmpeg \
         gzip \
-        postgresql-client \
+        postgresql-client-16 \
         sqlite3 \
         util-linux \
+    && pg_dump --version | grep -Eq 'pg_dump \(PostgreSQL\) 16\.' \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid "${APP_GID}" app \
     && useradd --uid "${APP_UID}" --gid "${APP_GID}" --create-home --home-dir /home/app app
@@ -62,7 +75,17 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=app:app . /app
 
-RUN install -d -o app -g app -m 0755 \
+RUN python scripts/apply_visible_copy_fixes.py \
+    && PYTHONPYCACHEPREFIX=/tmp/banano-pycache python -m compileall -q \
+        bot/keyboards.py \
+        bot/handlers/image_analyzer.py \
+        bot/handlers/prompt_analyzer_v2.py \
+        bot/browser_auth.py \
+        bot/miniapp.py \
+        bot/services/trend_preview_service.py \
+        bot/trend_api.py \
+    && rm -rf /tmp/banano-pycache \
+    && install -d -o app -g app -m 0755 \
         /app/data \
         /app/static/uploads \
         /app/logs \
@@ -78,4 +101,4 @@ EXPOSE 1888
 HEALTHCHECK --interval=20s --timeout=7s --start-period=40s --retries=5 \
     CMD ["python", "scripts/docker_healthcheck.py"]
 
-CMD ["python", "-m", "bot.secure_main"]
+CMD ["python", "-m", "bot.main"]

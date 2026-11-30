@@ -1,11 +1,15 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { personalizationError } from '@/lib/personalization-errors'
+import { GenjutsuButton } from './genjutsu-entry'
+import { VkChatDelivery } from './vk-chat-delivery'
+
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
 import { notifyFeedChanged } from '@/lib/feed-events'
 import { cn } from '@/lib/utils'
 import { 
-  X, Image, Video, Clock, CheckCircle2, XCircle, 
+  X, Image, Video, Clock, Check, CheckCircle2, XCircle,
   Banana, ExternalLink, Copy, RefreshCw, Headphones, UserRound, Images, BookOpen, Eye, EyeOff, ShieldAlert
 } from 'lucide-react' 
 import { motion, AnimatePresence } from 'framer-motion'
@@ -18,10 +22,48 @@ import {
 } from '@/lib/api'
 import { toast } from 'sonner'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
+import { SeedanceTrendPublisher } from '@/components/seedance-trend-publisher'
+import { Wan3TrendPublisher } from '@/components/wan3-trend-publisher'
+import type { TrendUserField } from '@/lib/types'
+import { RepeatImageOptionsEditor } from '@/components/repeat-image-options-editor'
+
+const EMPTY_REFERENCE_URLS: string[] = []
+
+function RepeatChoicesEditor({
+  field,
+  index,
+  onChange,
+}: {
+  field: TrendUserField
+  index: number
+  onChange: (choices: string[]) => void
+}) {
+  const [draft, setDraft] = useState((field.choices || []).join(', '))
+  return (
+    <input
+      aria-label={`Варианты параметра ${index + 1}`}
+      value={draft}
+      placeholder="Варианты: платье, костюм, куртка"
+      onChange={(event) => {
+        const value = event.target.value
+        setDraft(value)
+        onChange(value
+          .split(/[\n,]/)
+          .map((choice) => choice.trim())
+          .filter(Boolean)
+          .slice(0, 12))
+      }}
+      className="min-h-10 rounded-md border border-border/60 bg-background px-3 text-sm text-foreground"
+    />
+  )
+}
 
 export function TaskDetailPanel() {
-  const { taskDetail, isTaskDetailOpen, closeTaskDetail, updateTask } = useApp()
+  const { state, taskDetail, isTaskDetailOpen, closeTaskDetail, updateTask, setVideoPromptPreset, setActiveTab } = useApp()
   const [publishBusy, setPublishBusy] = useState(false)
+  const [imageOptionUploads, setImageOptionUploads] = useState<Record<string, boolean>>({})
+  const imageOptionsBusy = Object.values(imageOptionUploads).some(Boolean)
   const [libraryBusy, setLibraryBusy] = useState(false)
   const [feedPromptVisible, setFeedPromptVisible] = useState(false)
   const [feedReferencesVisible, setFeedReferencesVisible] = useState(false)
@@ -30,27 +72,157 @@ export function TaskDetailPanel() {
   const [adultContent, setAdultContent] = useState(false)
   const [publicationEditorOpen, setPublicationEditorOpen] = useState(false)
   const [publicationLink, setPublicationLink] = useState<string | null>(null)
+  const publicationLinkInputRef = useRef<HTMLInputElement>(null)
+  const [selectedReferenceImages, setSelectedReferenceImages] = useState<Set<number>>(new Set())
+  const [selectedReferenceVideos, setSelectedReferenceVideos] = useState<Set<number>>(new Set())
+  const [selectedRepeatReferenceImages, setSelectedRepeatReferenceImages] = useState<Set<number>>(new Set())
+  const [selectedRepeatReferenceVideos, setSelectedRepeatReferenceVideos] = useState<Set<number>>(new Set())
+  const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
+  const catalogImageSlots = new Set(repeatUserFields.flatMap((field) =>
+    field.image_choices?.length && field.image_slot_index !== undefined ? [field.image_slot_index] : [],
+  ))
+  const publicationSourceRef = useRef<{
+    taskId?: string
+    repeatImages: number[]
+    repeatVideos: number[]
+  }>({ repeatImages: [], repeatVideos: [] })
 
-  const referenceCount =
-    (taskDetail?.request_data?.reference_images?.length || 0) +
-    (taskDetail?.request_data?.v_reference_videos?.length || 0)
+  const publicationReferenceImages = taskDetail?.publication_reference_images
+    ?? taskDetail?.request_data?.source_reference_images
+    ?? taskDetail?.request_data?.reference_images
+    ?? EMPTY_REFERENCE_URLS
+  const publicationReferenceVideos = taskDetail?.publication_reference_videos
+    ?? taskDetail?.request_data?.v_reference_videos
+    ?? EMPTY_REFERENCE_URLS
+  const publicationReferenceImageIndices = useMemo(
+    () => taskDetail?.publication_reference_image_indices
+      ?? publicationReferenceImages.map((_, index) => index),
+    [taskDetail?.publication_reference_image_indices, publicationReferenceImages],
+  )
+  const publicationReferenceVideoIndices = useMemo(
+    () => taskDetail?.publication_reference_video_indices
+      ?? publicationReferenceVideos.map((_, index) => index),
+    [taskDetail?.publication_reference_video_indices, publicationReferenceVideos],
+  )
+  const referenceCount = publicationReferenceImages.length + publicationReferenceVideos.length
+  const selectedReferenceCount = selectedReferenceImages.size + selectedReferenceVideos.size
 
   useEffect(() => {
-    setFeedPromptVisible(Boolean(taskDetail?.feed_prompt_visible))
+    const previousSource = publicationSourceRef.current
+    const taskChanged = previousSource.taskId !== taskDetail?.task_id
+    const savedRepeatImages = taskDetail?.feed_repeat_reference_selection?.images ?? []
+    const savedRepeatVideos = taskDetail?.feed_repeat_reference_selection?.videos ?? []
+    publicationSourceRef.current = {
+      taskId: taskDetail?.task_id,
+      repeatImages: [...savedRepeatImages],
+      repeatVideos: [...savedRepeatVideos],
+    }
+
+    if (!taskChanged && isTaskDetailOpen && publicationEditorOpen) {
+      // Polling/focus refreshes replace arrays even when their contents are equal.
+      // Keep the author's active draft, but never retain unavailable/revoked refs.
+      const revokedImages = new Set(
+        previousSource.repeatImages.filter((index) => !savedRepeatImages.includes(index)),
+      )
+      const revokedVideos = new Set(
+        previousSource.repeatVideos.filter((index) => !savedRepeatVideos.includes(index)),
+      )
+      setSelectedRepeatReferenceImages((current) => {
+        const retained = new Set([...current].filter((index) =>
+          publicationReferenceImageIndices.includes(index) && !revokedImages.has(index),
+        ))
+        return retained.size === current.size ? current : retained
+      })
+      setSelectedRepeatReferenceVideos((current) => {
+        const retained = new Set([...current].filter((index) =>
+          publicationReferenceVideoIndices.includes(index) && !revokedVideos.has(index),
+        ))
+        return retained.size === current.size ? current : retained
+      })
+      return
+    }
+
+    setFeedPromptVisible(Boolean(!taskDetail?.prompt_hidden && taskDetail?.feed_prompt_visible))
     setFeedReferencesVisible(Boolean(taskDetail?.feed_references_visible))
     setFeedBlurred(Boolean(taskDetail?.feed_blurred))
     setPublicationScope(taskDetail?.publication_scope === 'profile' ? 'profile' : 'feed')
     setAdultContent(Boolean(taskDetail?.is_adult_content))
-    setPublicationEditorOpen(false)
-    setPublicationLink(null)
+    setRepeatUserFields(taskDetail?.repeat_user_fields || [])
+    setImageOptionUploads({})
+    const savedSelection = taskDetail?.feed_reference_selection
+    setSelectedReferenceImages(new Set(savedSelection?.images ?? publicationReferenceImageIndices))
+    setSelectedReferenceVideos(new Set(savedSelection?.videos ?? publicationReferenceVideoIndices))
+    // Public visibility and legacy display selections never imply repeat consent.
+    setSelectedRepeatReferenceImages(new Set(
+      savedRepeatImages.filter((index) => publicationReferenceImageIndices.includes(index)),
+    ))
+    setSelectedRepeatReferenceVideos(new Set(
+      savedRepeatVideos.filter((index) => publicationReferenceVideoIndices.includes(index)),
+    ))
+    if (taskChanged || !isTaskDetailOpen) {
+      setPublicationEditorOpen(false)
+      setPublicationLink(null)
+    }
   }, [
     taskDetail?.task_id,
+    taskDetail?.type,
+    taskDetail?.prompt_hidden,
     taskDetail?.feed_prompt_visible,
     taskDetail?.feed_references_visible,
     taskDetail?.feed_blurred,
     taskDetail?.publication_scope,
     taskDetail?.is_adult_content,
+    taskDetail?.feed_reference_selection,
+    taskDetail?.feed_repeat_reference_selection,
+    taskDetail?.repeat_user_fields,
+    publicationReferenceImageIndices,
+    publicationReferenceVideoIndices,
+    publicationEditorOpen,
+    isTaskDetailOpen,
   ])
+
+  const toggleReference = (
+    index: number,
+    setSelected: React.Dispatch<React.SetStateAction<Set<number>>>,
+  ) => {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(index)) next.delete(index)
+      else next.add(index)
+      return next
+    })
+  }
+
+  const updateRepeatUserField = (index: number, patch: Partial<TrendUserField>) => {
+    if (patch.image_slot_index !== undefined) {
+      const sourceIndex = patch.image_slot_index
+      setSelectedRepeatReferenceImages((current) => {
+        const next = new Set(current)
+        next.delete(sourceIndex)
+        return next
+      })
+    }
+    setRepeatUserFields((current) => current.map((field, fieldIndex) =>
+      fieldIndex === index ? { ...field, ...patch } : field
+    ))
+  }
+
+  const addRepeatUserField = () => {
+    setRepeatUserFields((current) => {
+      if (current.length >= 6) return current
+      const used = new Set(current.map((field) => field.key))
+      let nextIndex = 1
+      while (used.has(`repeat_field_${nextIndex}`)) nextIndex += 1
+      return [...current, {
+        key: `repeat_field_${nextIndex}`,
+        label: '',
+        original_value: '',
+        type: 'text',
+        required: true,
+        max_length: 160,
+      }]
+    })
+  }
 
   const confirmPublication = (target: string) => {
     if (typeof window === 'undefined') return true
@@ -81,19 +253,30 @@ export function TaskDetailPanel() {
   }
 
   const isPublished = Boolean(taskDetail?.is_profile_visible || taskDetail?.is_public_feed)
+  const canCopyPrompt = Boolean(taskDetail?.prompt && !taskDetail?.prompt_hidden)
 
   const handlePublish = async () => {
     if (!taskDetail || publishBusy) return
     const target = publicationScope === 'profile' ? 'свой профиль' : 'ленту и свой профиль'
     if (!isPublished && !confirmPublication(target)) return
+    const repeatFieldsForPublication = repeatUserFields.map((field) =>
+      field.image_choices?.length ? { ...field, original_value: '' } : field
+    )
     setPublishBusy(true)
     try {
       const published = await publishGeneration(taskDetail.task_id, {
           promptVisible: feedPromptVisible,
           referencesVisible: feedReferencesVisible,
+          referenceImageIndices: [...selectedReferenceImages].sort((left, right) => left - right),
+          referenceVideoIndices: [...selectedReferenceVideos].sort((left, right) => left - right),
+          repeatReferenceImageIndices: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
+          ...(taskDetail.type === 'video' ? {
+            repeatReferenceVideoIndices: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
+          } : {}),
           blurred: feedBlurred,
           publicationScope,
           adultContent,
+          ...(taskDetail.repeat_personalization_editor_enabled ? { repeatUserFields: repeatFieldsForPublication } : {}),
         })
         updateTask(taskDetail.task_id, {
           is_public_feed: published.publication_scope === 'feed',
@@ -102,7 +285,20 @@ export function TaskDetailPanel() {
           is_adult_content: Boolean(published.is_adult_content),
           feed_interactions_enabled: published.feed_interactions_enabled,
           feed_prompt_visible: feedPromptVisible,
-          feed_references_visible: feedReferencesVisible,
+          feed_references_visible: Boolean(published.feed_references_visible),
+          feed_reference_selection: {
+            images: [...selectedReferenceImages].sort((left, right) => left - right),
+            videos: [...selectedReferenceVideos].sort((left, right) => left - right),
+          },
+          feed_repeat_reference_selection: {
+            images: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
+            ...(taskDetail.type === 'video' ? {
+              videos: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
+            } : {}),
+          },
+          ...(taskDetail.repeat_personalization_editor_enabled ? {
+            repeat_user_fields: repeatFieldsForPublication,
+          } : {}),
           feed_blurred: Boolean(published.feed_blurred),
         })
         notifyFeedChanged(published)
@@ -114,7 +310,7 @@ export function TaskDetailPanel() {
             : 'Опубликовано в ленте и профиле'
         )
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось опубликовать')
+      toast.error(personalizationError(e, 'Не удалось опубликовать'))
     } finally {
       setPublishBusy(false)
     }
@@ -129,14 +325,19 @@ export function TaskDetailPanel() {
         is_public_feed: false,
         is_profile_visible: false,
         publication_scope: 'private',
+        repeat_user_fields: [],
         is_adult_content: false,
+        feed_repeat_reference_selection: { images: [], ...(taskDetail.type === 'video' ? { videos: [] } : {}) },
       })
+      setSelectedRepeatReferenceImages(new Set())
+      setSelectedRepeatReferenceVideos(new Set())
+      setRepeatUserFields([])
       setPublicationLink(null)
       setPublicationEditorOpen(false)
       notifyFeedChanged()
       toast.success('Публикация убрана')
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось убрать публикацию')
+      toast.error(personalizationError(e, 'Не удалось убрать публикацию'))
     } finally {
       setPublishBusy(false)
     }
@@ -145,10 +346,15 @@ export function TaskDetailPanel() {
   const handleCopyPublicationLink = async () => {
     if (!publicationLink) return
     try {
-      await copyTextToClipboard(publicationLink)
+      await copyTextToClipboard(publicationLink, publicationLinkInputRef.current)
       toast.success('Ссылка скопирована')
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось скопировать ссылку')
+    } catch {
+      // Keep the published URL usable even when the host WebView denies both APIs.
+      publicationLinkInputRef.current?.focus()
+      publicationLinkInputRef.current?.select()
+      toast.error('Копирование заблокировано браузером', {
+        description: 'Ссылка выделена ниже — скопируйте её вручную.',
+      })
     }
   }
 
@@ -167,7 +373,7 @@ export function TaskDetailPanel() {
         toast.success('Промпт сохранён')
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось сохранить prompt')
+      toast.error(personalizationError(e, 'Не удалось сохранить описание'))
     } finally {
       setLibraryBusy(false)
     }
@@ -175,13 +381,22 @@ export function TaskDetailPanel() {
 
   const canPublishToFeed = Boolean(
     taskDetail &&
-      (taskDetail.type === 'image' || taskDetail.type === 'video') &&
-      taskDetail.prompt_actions_allowed !== false &&
-      !taskDetail.prompt_hidden
+      (taskDetail.type === 'image' || taskDetail.type === 'video')
   )
   const canSavePrompt = Boolean(
     taskDetail &&
       taskDetail.type === 'image' &&
+      taskDetail.prompt_actions_allowed !== false &&
+      !taskDetail.prompt_hidden
+  )
+
+  const canPublishSeedanceTrend = Boolean(
+    state.user.isAdmin &&
+      taskDetail &&
+      taskDetail.type === 'video' &&
+      taskDetail.status === 'completed' &&
+      taskDetail.result_url &&
+      (taskDetail.model === 'seedance_2' || taskDetail.model === 'seedance_2_5') &&
       taskDetail.prompt_actions_allowed !== false &&
       !taskDetail.prompt_hidden
   )
@@ -287,6 +502,21 @@ export function TaskDetailPanel() {
               )}
 
               {/* Info grid */}
+              {taskDetail.type === 'image' && taskDetail.status === 'completed' && taskDetail.result_url
+                ? <VkChatDelivery key={taskDetail.task_id} taskId={taskDetail.task_id} /> : null}
+              {taskDetail.type === 'video' && taskDetail.status === 'completed' && (
+                <GenjutsuButton taskId={taskDetail.task_id} compact />
+              )}
+              {state.user.isAdmin && (taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3') && taskDetail.status === 'completed' && taskDetail.prompt_actions_allowed !== false ? (
+                <Wan3TrendPublisher key={taskDetail.task_id} taskId={taskDetail.task_id} />
+              ) : null}
+              {(taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3') && taskDetail.status !== 'pending' ? (
+                  <Button type="button" variant="outline" className="w-full" onClick={() => {
+                    setVideoPromptPreset({ title: 'Повтор Wan 3.0', prompt: '', model: taskDetail.model, wan3OwnerTaskId: taskDetail.task_id })
+                    closeTaskDetail()
+                    setActiveTab(2)
+                  }}>Повторить Wan со всеми настройками</Button>
+              ) : null}
               <div className="grid grid-cols-2 gap-3">
                 <InfoItem 
                   label="Модель" 
@@ -331,15 +561,15 @@ export function TaskDetailPanel() {
                   statusColor="text-gold"
                 />
                 <InfoItem
-                  label="Референсы"
-                  value={`${taskDetail.request_data?.reference_images?.length || 0}`}
+                  label="Фото-референсы"
+                  value={`${publicationReferenceImages.length}`}
                 />
-                {taskDetail.request_data?.v_reference_videos && (
+                {taskDetail.type === 'video' || publicationReferenceVideos.length > 0 ? (
                   <InfoItem
                     label="Видео-референсы"
-                    value={`${taskDetail.request_data.v_reference_videos.length}`}
+                    value={`${publicationReferenceVideos.length}`}
                   />
-                )}
+                ) : null}
                 {taskDetail.duration && (
                   <InfoItem 
                     label="Длительность" 
@@ -350,7 +580,7 @@ export function TaskDetailPanel() {
 
               {/* Task ID */}
               <div className="flex items-center gap-2 p-3 rounded-xl bg-secondary/50">
-                <span className="text-xs text-muted-foreground">ID:</span>
+                <span className="text-xs text-muted-foreground">Номер работы:</span>
                 <code className="text-xs text-foreground font-mono flex-1 truncate">
                   {taskDetail.task_id}
                 </code>
@@ -366,45 +596,78 @@ export function TaskDetailPanel() {
               <div>
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <h3 className="text-sm font-medium text-foreground">Промпт</h3>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="h-8 px-3"
-                    onClick={handleCopyPrompt}
-                    disabled={!taskDetail.prompt || taskDetail.prompt_hidden}
-                  >
-                    <Copy className="mr-2 h-4 w-4" />
-                    Скопировать
-                  </Button>
+                  {canCopyPrompt ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="h-8 px-3"
+                      onClick={handleCopyPrompt}
+                    >
+                      <Copy className="mr-2 h-4 w-4" />
+                      Скопировать
+                    </Button>
+                  ) : null}
                 </div>
                 <p className="text-sm text-muted-foreground leading-relaxed p-3 rounded-xl bg-secondary/50 whitespace-pre-wrap break-words">
-                  {taskDetail.prompt_hidden ? 'Описание автора уже использовано для этой работы.' : taskDetail.prompt || '—'}
+                  {taskDetail.prompt_hidden ? 'Описание автора скрыто. Работу можно опубликовать и повторить.' : taskDetail.prompt || '—'}
                 </p>
               </div>
 
-              {/* References */}
-              {taskDetail.request_data?.reference_images && taskDetail.request_data.reference_images.length > 0 && (
+              {/* Owner/admin reference inspection. Public cards never receive these raw URLs. */}
+              {referenceCount > 0 ? (
                 <div>
-                  <h3 className="text-sm font-medium text-foreground mb-2">
-                    Референсы ({taskDetail.request_data.reference_images.length})
+                  <h3 className="mb-2 text-sm font-medium text-foreground">
+                    Референсы ({referenceCount})
                   </h3>
                   <div className="flex gap-2 overflow-x-auto pb-2">
-                    {taskDetail.request_data.reference_images.map((url, i) => (
-                      <div 
-                        key={i}
-                        className="w-20 h-20 rounded-xl overflow-hidden flex-shrink-0 bg-secondary/50"
+                    {publicationReferenceImages.map((url, index) => {
+                      const mediaUrl = normalizeMiniAppMediaUrl(url)
+                      return <a
+                        key={`detail-image-${publicationReferenceImageIndices[index] ?? index}`}
+                        href={mediaUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Открыть фото-референс ${index + 1}`}
+                        className="h-20 w-20 flex-shrink-0 overflow-hidden rounded-xl bg-secondary/50"
                       >
-                        <img src={url} alt="" className="w-full h-full object-cover" />
+                        <img src={mediaUrl} alt="" className="h-full w-full object-cover" />
+                      </a>
+                    })}
+                    {publicationReferenceVideos.map((url, index) => {
+                      const mediaUrl = normalizeMiniAppMediaUrl(url)
+                      return <div
+                        key={`detail-video-${publicationReferenceVideoIndices[index] ?? index}`}
+                        className="w-32 flex-shrink-0 overflow-hidden rounded-xl bg-secondary/50"
+                      >
+                        <video
+                          src={videoPreviewFrameUrl(mediaUrl)}
+                          muted
+                          playsInline
+                          controls
+                          preload="metadata"
+                          aria-label={`Видео-референс ${index + 1}`}
+                          className="h-20 w-full bg-black object-cover"
+                        />
+                        <a
+                          href={mediaUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Открыть видео-референс ${index + 1}`}
+                          className="block px-2 py-1 text-center text-[10px] text-cyan"
+                        >
+                          Открыть
+                        </a>
                       </div>
-                    ))}
+                    })}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Actions */}
               {taskDetail.status === 'completed' && taskDetail.result_url && (
                 <div className="space-y-2">
+                  {canPublishSeedanceTrend ? <SeedanceTrendPublisher task={taskDetail} /> : null}
                   {canPublishToFeed && publicationEditorOpen ? (
                 <div className="rounded-xl border border-border/50 bg-secondary/35 p-3">
                   <p className="mb-3 text-sm font-semibold text-foreground">Куда опубликовать?</p>
@@ -463,9 +726,11 @@ export function TaskDetailPanel() {
                       </span>
                     </button>
                   ) : null}
+                  <h3 className="mb-2 text-xs font-semibold text-foreground">Что показать в публикации</h3>
                   <div className="grid grid-cols-3 gap-2">
                         <button
                           type="button"
+                          disabled={taskDetail.prompt_hidden}
                           onClick={() => setFeedPromptVisible((prev) => !prev)}
                           className={cn(
                             'flex h-10 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors',
@@ -475,7 +740,7 @@ export function TaskDetailPanel() {
                           )}
                         >
                           {feedPromptVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                          Prompt
+                          Описание
                         </button>
                         <button
                           type="button"
@@ -489,7 +754,7 @@ export function TaskDetailPanel() {
                           )}
                         >
                           {feedReferencesVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                          Рефы {referenceCount ? `(${referenceCount})` : ''}
+                          Рефы {referenceCount ? `(${feedReferencesVisible ? selectedReferenceCount : referenceCount})` : ''}
                         </button>
                         <button
                           type="button"
@@ -505,8 +770,230 @@ export function TaskDetailPanel() {
                           Blur
                         </button>
                       </div>
+                  {feedReferencesVisible && referenceCount > 0 ? (
+                    <div className="mt-3 rounded-lg border border-border/50 bg-background/30 p-2.5">
+                      <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span>Референсы в публикации</span>
+                        <span>{selectedReferenceCount} из {referenceCount}</span>
+                      </div>
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {publicationReferenceImages.map((url, index) => {
+                          const sourceIndex = publicationReferenceImageIndices[index]
+                          const selected = selectedReferenceImages.has(sourceIndex)
+                          const mediaUrl = normalizeMiniAppMediaUrl(url)
+                          return (
+                            <div key={`image-${index}`} className={cn('relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border', selected ? 'border-cyan/50' : 'border-border/40 opacity-45')}>
+                              <img src={mediaUrl} alt={`Фото-референс ${index + 1}`} className="h-full w-full object-cover" />
+                              <button
+                                type="button"
+                                aria-label={`${selected ? 'Исключить' : 'Вернуть'} фото-референс ${index + 1}`}
+                                onClick={() => toggleReference(sourceIndex, setSelectedReferenceImages)}
+                                className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/85 text-foreground"
+                              >
+                                {selected ? <X className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                              </button>
+                            </div>
+                          )
+                        })}
+                        {publicationReferenceVideos.map((url, index) => {
+                          const sourceIndex = publicationReferenceVideoIndices[index]
+                          const selected = selectedReferenceVideos.has(sourceIndex)
+                          const mediaUrl = normalizeMiniAppMediaUrl(url)
+                          return (
+                            <div key={`video-${index}`} className={cn('relative h-20 w-28 shrink-0 overflow-hidden rounded-lg border bg-secondary/60', selected ? 'border-cyan/50' : 'border-border/40 opacity-45')}>
+                              <video src={videoPreviewFrameUrl(mediaUrl)} aria-label={`Видео-референс ${index + 1}`} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+                              <button
+                                type="button"
+                                aria-label={`${selected ? 'Исключить' : 'Вернуть'} видео-референс ${index + 1}`}
+                                onClick={() => toggleReference(sourceIndex, setSelectedReferenceVideos)}
+                                className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/85 text-foreground"
+                              >
+                                {selected ? <X className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                  {(taskDetail.type === 'image' || taskDetail.type === 'video') ? (
+                    <div
+                      role="group"
+                      aria-labelledby="repeat-reference-permission-heading"
+                      className="mt-3 rounded-lg border border-border/50 bg-background/30 p-3"
+                    >
+                      <h3 id="repeat-reference-permission-heading" className="text-xs font-semibold text-foreground">
+                        Референсы для повторов
+                      </h3>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        Выберите {taskDetail.type === 'video' ? 'фото и видео' : 'фото'}, которые разрешаете использовать при чужих повторах.
+                        При повторе исходные файлы не показываются. Их показ в публикации настраивается отдельно выше.
+                      </p>
+                      {referenceCount > 0 ? (
+                        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                          {publicationReferenceImages.map((url, index) => {
+                            const sourceIndex = publicationReferenceImageIndices[index]
+                            const selected = selectedRepeatReferenceImages.has(sourceIndex)
+                            const mediaUrl = normalizeMiniAppMediaUrl(url)
+                            return (
+                              <button
+                                key={`repeat-image-${sourceIndex}`}
+                                type="button"
+                                role="checkbox"
+                                aria-label={`Фото-референс ${index + 1} для повторов`}
+                                aria-checked={selected}
+                                disabled={publishBusy || catalogImageSlots.has(sourceIndex)}
+                                onClick={() => toggleReference(sourceIndex, setSelectedRepeatReferenceImages)}
+                                className={cn(
+                                  'relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan disabled:cursor-not-allowed disabled:opacity-50',
+                                  selected ? 'border-cyan' : 'border-border/50',
+                                )}
+                              >
+                                <img src={mediaUrl} alt="" className="h-full w-full object-cover" />
+                                <span className={cn(
+                                  'absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border bg-background/90',
+                                  selected ? 'border-cyan text-cyan' : 'border-border text-muted-foreground',
+                                )}>
+                                  {selected ? <Check className="h-4 w-4" /> : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                          {(taskDetail.type === 'video' ? publicationReferenceVideos : []).map((url, index) => {
+                            const sourceIndex = publicationReferenceVideoIndices[index]
+                            const selected = selectedRepeatReferenceVideos.has(sourceIndex)
+                            const mediaUrl = normalizeMiniAppMediaUrl(url)
+                            return (
+                              <button
+                                key={`repeat-video-${sourceIndex}`}
+                                type="button"
+                                role="checkbox"
+                                aria-label={`Видео-референс ${index + 1} для повторов`}
+                                aria-checked={selected}
+                                disabled={publishBusy}
+                                onClick={() => toggleReference(sourceIndex, setSelectedRepeatReferenceVideos)}
+                                className={cn(
+                                  'relative h-20 w-28 shrink-0 overflow-hidden rounded-lg border-2 bg-secondary/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan disabled:cursor-not-allowed disabled:opacity-50',
+                                  selected ? 'border-cyan' : 'border-border/50',
+                                )}
+                              >
+                                <video src={videoPreviewFrameUrl(mediaUrl)} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+                                <span className={cn(
+                                  'absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border bg-background/90',
+                                  selected ? 'border-cyan text-cyan' : 'border-border text-muted-foreground',
+                                )}>
+                                  {selected ? <Check className="h-4 w-4" /> : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <p className="mt-2 text-[11px] text-muted-foreground">
+                          {taskDetail.type === 'image' ? 'Нет доступных фото-референсов.' : 'Нет доступных референсов.'}
+                        </p>
+                      )}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-muted-foreground" aria-live="polite">
+                          {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0
+                            ? `Для повторов выбрано: ${selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size}`
+                            : 'Приватные референсы для повторов не разрешены'}
+                        </span>
+                        {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
+                          <button
+                            type="button"
+                            disabled={publishBusy}
+                            onClick={() => {
+                              setSelectedRepeatReferenceImages(new Set())
+                              setSelectedRepeatReferenceVideos(new Set())
+                            }}
+                            className="min-h-9 rounded-md px-2 text-cyan disabled:opacity-50"
+                          >
+                            Снять выбор
+                          </button>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        Чтобы отозвать разрешение для будущих повторов, снимите выбор и сохраните публикацию.
+                      </p>
+                    </div>
+                  ) : null}
+                  {taskDetail.repeat_personalization_editor_enabled ? (
+                    <div className="mt-3 space-y-3 rounded-lg border border-gold/30 bg-gold/10 p-3">
+                      <div>
+                        <h3 className="text-xs font-semibold text-foreground">Что можно изменить при повторе</h3>
+                        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                          Выберите, что можно менять при повторе: например, одежду или предмет. Добавьте название и варианты с картинками. Для текстовых вариантов укажите слова, которые нужно заменить.
+                        </p>
+                      </div>
+                      {repeatUserFields.map((field, index) => (
+                        <div key={field.key} className="grid gap-2 rounded-lg border border-border/50 bg-background/40 p-2 sm:grid-cols-[1fr_1fr_1.2fr_auto]">
+                          <input
+                            aria-label={`Название параметра ${index + 1}`}
+                            value={field.label}
+                            maxLength={64}
+                            placeholder="Например: Одежда"
+                            onChange={(event) => updateRepeatUserField(index, { label: event.target.value })}
+                            className="min-h-10 rounded-md border border-border/60 bg-background px-3 text-sm text-foreground"
+                          />
+                          {!field.image_choices?.length ? <RepeatChoicesEditor
+                            key={`${taskDetail.task_id}:${field.key}`}
+                            field={field}
+                            index={index}
+                            onChange={(choices) => updateRepeatUserField(index, { choices })}
+                          /> : null}
+                          {!field.image_choices?.length ? <input
+                            aria-label={`Исходный фрагмент ${index + 1}`}
+                            value={field.original_value || ''}
+                            maxLength={160}
+                            placeholder="Слова из описания, например: синее пальто"
+                            onChange={(event) => updateRepeatUserField(index, { original_value: event.target.value })}
+                            className="min-h-10 rounded-md border border-border/60 bg-background px-3 text-sm text-foreground"
+                          /> : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Удалить параметр ${index + 1}`}
+                            disabled={imageOptionsBusy}
+                            onClick={() => setRepeatUserFields((current) => current.filter((_, fieldIndex) => fieldIndex !== index))}
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                          {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
+                            onChange={patch => updateRepeatUserField(index, patch)}
+                            onBusyChange={busy => setImageOptionUploads(current => ({ ...current, [field.key]: busy }))} /> : null}
+                          {taskDetail.type === 'video' && field.image_choices?.length && publicationReferenceImages.length > 0 ? (
+                            <label className="col-span-full space-y-1 text-xs text-muted-foreground">
+                              <span>Какое фото автора заменяет «{field.label || 'этот вариант'}»?</span>
+                              <select aria-label={`Фото для варианта ${field.label || index + 1}`}
+                                value={field.image_slot_index ?? ''}
+                                onChange={(event) => updateRepeatUserField(index, {
+                                  image_slot_index: event.target.value === '' ? undefined : Number(event.target.value),
+                                })}
+                                className="block min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground">
+                                <option value="">Автоматически — последние доступные фото</option>
+                                {publicationReferenceImages.map((_, imageIndex) => (
+                                  <option key={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
+                                    value={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
+                                    disabled={repeatUserFields.some((other, otherIndex) => otherIndex !== index
+                                      && Boolean(other.image_choices?.length)
+                                      && other.image_slot_index === (publicationReferenceImageIndices[imageIndex] ?? imageIndex))}>
+                                    Фото {imageIndex + 1}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : null}
+                        </div>
+                      ))}
+                      <Button type="button" variant="outline" size="sm" disabled={repeatUserFields.length >= 6} onClick={addRepeatUserField}>
+                        Добавить параметр
+                      </Button>
+                    </div>
+                  ) : null}
                   <div className="mt-3 grid gap-2">
-                    <Button type="button" disabled={publishBusy} onClick={handlePublish}>
+                    <Button type="button" disabled={publishBusy || imageOptionsBusy} onClick={handlePublish}>
                       {publishBusy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Images className="h-4 w-4" />}
                       {isPublished ? 'Сохранить публикацию' : 'Опубликовать'}
                     </Button>
@@ -530,6 +1017,16 @@ export function TaskDetailPanel() {
                         <Copy className="h-4 w-4" />
                         Скопировать
                       </Button>
+                      <input
+                        ref={publicationLinkInputRef}
+                        aria-label="Ссылка на публикацию"
+                        type="text"
+                        readOnly
+                        value={publicationLink}
+                        onFocus={(event) => event.currentTarget.select()}
+                        onClick={(event) => event.currentTarget.select()}
+                        className="col-span-2 w-full min-w-0 rounded-md border border-border/60 bg-background px-3 py-2 text-sm text-foreground"
+                      />
                     </div>
                   ) : null}
                   {(canPublishToFeed || canSavePrompt) && (

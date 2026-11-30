@@ -4,28 +4,32 @@
 
 > Репозиторий исторически называется `banano_kling`, а в коде встречаются технические идентификаторы `banano-*`, `banana_*` и названия моделей семейства Nano Banana. Это внутренние и provider-идентификаторы. Пользовательский бренд продукта — **NEUROMIX**.
 
-Документация в этой ветке относится только к `tanyapi` и актуальной production-схеме.
+## Ветки и выпуск
+
+Рабочая линия проекта — `tanyapi`, согласно [AGENTS.md](AGENTS.md):
+
+```text
+tanyapi → feature/* | fix/* | agent/* → PR в tanyapi
+        → проверки и review → merge → production CI → автодеплой → smoke
+```
+
+Слияние в `tanyapi` запускает production-релиз. Ветки `dev` и `main` не участвуют в обычной работе агентов; отдельный DEV-контур используется только по прямому указанию Игоря. Его историческая конфигурация описана в [docs/development-deployment.md](docs/development-deployment.md).
 
 ## Production-схема
 
-| Компонент | Адрес | Сервер | Назначение |
-| --- | --- | --- | --- |
-| Telegram Mini App | `https://cdn.chillcreative.ru/mini-app/` | `91.200.84.187` | Статический Next.js export и reverse proxy к API |
-| Backend API | `https://tanyapi.chillcreative.ru` | `144.76.188.75` | Telegram webhook, Mini App API, webhooks провайдеров и платежей |
-| Media origin/CDN | `https://media.chillcreative.ru/uploads/...` | `144.76.188.75` через Cloudflare | Nginx-раздача существующей папки `static/uploads` |
-| Backend checkout | — | `144.76.188.75` | `/root/tanya/banano_kling`, строго ветка `tanyapi` |
-| Backend service | — | `144.76.188.75` | `banano-kling.service` |
+Проверено 2026-10-22:
 
-Поток запросов:
+| Компонент | Адрес / размещение | Назначение |
+| --- | --- | --- |
+| Telegram Mini App | `https://neuromixbot.com/mini-app/` | Канонический адрес; Nginx, статический Next.js export и reverse proxy к API |
+| Backend API | `https://tanyapi.chillcreative.ru` | Telegram webhook, Mini App API, webhooks провайдеров и платежей |
+| Media origin | `https://neuromixbot.com/uploads/...` | Стабильный URL-контракт; backend поддерживает local storage и Selectel S3 |
+| Production checkout | `144.76.188.75`, `/root/tanya/banano_kling`, ветка `tanyapi` | Backend и актуальный frontend Nginx размещены на этом сервере |
+| Backend runtime | Docker container `banano-kling-bot` | Compose, localhost API `127.0.0.1:1888`; старый `banano-kling.service` отключён |
 
-```text
-Telegram WebView
-    ├── HTML / CSS / JS ──> cdn.chillcreative.ru ──> Nginx static export
-    ├── /mini-app/api/* ──> cdn.chillcreative.ru ──HTTPS─> tanyapi.chillcreative.ru
-    └── /uploads/feed/* ──> media.chillcreative.ru ──Cloudflare─> Nginx ──> static/uploads
-```
+Mini App загружает HTML/CSS/JS с frontend-домена, а `/mini-app/api/*` проксируется к backend. Внешний доступ к порту `1888` не требуется. Проверенный production baseline от 2026-10-22 хранит файлы в `static/uploads`; код также поддерживает Selectel S3 без изменения `/uploads/...` URL. Фактический backend хранилища нужно подтверждать по `/health`, runtime env и логам, а не предполагать по коду.
 
-Публичный backend проходит через HTTPS-домен. Открывать внешний доступ к `aiohttp :1888` для frontend-сервера не требуется.
+При восстановлении 2026-11-16 с компьютера заявителя воспроизведён разрыв TLS для имени `neuromixbot.com`, при исправном TLS на сервере и доступном альтернативном имени на том же IP. Временное восстановление использует существующий `tanyapp.chillcreative.ru` через `MINI_APP_URL`, `STATIC_BASE_URL`, `MEDIA_S3_PUBLIC_BASE_URL`; DNS и сертификаты не менялись. Пользователь требует сохранить именно канонический `neuromixbot.com`: резервный адрес не является окончательным решением инцидента. Оба frontend-vhost используют один каталог, поэтому обычный exact-SHA deploy обновляет оба адреса. Исторические `/uploads/` в ответах API приводятся к текущему origin приложения. Изменение `MINI_APP_URL` не переписывает ранее отправленные сообщения или отдельную настройку Main Mini App в BotFather. Подробности и фактический статус: [журнал восстановления](docs/agents/EXECUTION/telegram-domain-recovery-20261116.md).
 
 ## Основные возможности
 
@@ -43,20 +47,24 @@ Telegram WebView
 
 - единый бренд **NEUROMIX** в заголовках, metadata, загрузчике и основных экранах;
 - отдельный полноэкранный загрузчик во время получения Telegram `initData` и bootstrap;
-- браузерный вход через Telegram Login Widget как fallback вне WebView;
+- браузерный вход через подтверждение в NEUROMIX Telegram-боте: `/login` → одноразовый deep link `/start auth_...` → кнопки «Подтвердить / Отклонить» → сайт автоматически выдаёт существующую веб-сессию; запрос действует 5 минут, привязан к открывшему сайт браузеру, Telegram OIDC/widget остаются резервными способами;
 - создание фото, видео и motion generation;
 - загрузка пользовательских файлов и сохранённых референсов;
 - лента, тренды, профили, remix/repeat/share;
+- публикация готового собственного Genjutsu-видео в ленту и приватный повтор со своими фото/видео ([контракт](docs/GENJUTSU_FEED.md));
 - синхронизация статуса задач с backend;
 - статическая production-сборка без Node.js runtime на frontend-сервере.
 
 ### Media delivery
 
-- файлы продолжают храниться в `/root/tanya/banano_kling/static/uploads`;
-- Nginx получает к ним доступ через постоянный bind mount;
+- backend выбирается через `MEDIA_STORAGE_BACKEND=local|s3`; default и старый production baseline — `local`;
+- в S3 mode Selectel хранит канонический объект `uploads/<relative>`, а локальный файл является staging/cache;
+- существующие `/uploads/...` URL и записи БД не переписываются;
 - публичная лента и WebP-превью кешируются Cloudflare;
 - приватные и временные uploads не получают годовой публичный кеш;
-- отдельное объектное хранилище или платный CDN сейчас не требуются.
+- DEV использует отдельный checkout/media root и не должен писать в production `static/uploads`.
+
+Пошаговая миграция, проверка и rollback: [docs/selectel-s3-media.md](docs/selectel-s3-media.md).
 
 ## Стек
 
@@ -65,99 +73,123 @@ Telegram WebView
 - SQLite/PostgreSQL compatibility layer;
 - Redis для FSM/cache с fallback;
 - Next.js 16, React 19, Tailwind CSS 4;
-- Nginx, systemd, Certbot;
-- Cloudflare Free для media proxy/cache;
-- provider integrations для генерации изображений и видео.
+- Nginx, Docker Compose, systemd, Certbot;
+- Cloudflare Free для production media proxy/cache;
+- provider integrations для генерации изображений и видео;
+- GitHub Actions для DEV и production CI/CD.
 
 ## Структура репозитория
 
 ```text
 .
-├── bot/                         # Backend, Telegram handlers, Mini App API
-├── data/                        # Цены и runtime data
-├── docs/                        # Основная документация
-├── frontend/miniapp-v0/         # Next.js Mini App frontend
-├── ops/media/                   # Nginx/media-конфигурация и инструкция
-├── scripts/                     # Deploy, migration, diagnostics, repair
-├── static/uploads/              # Фактическое локальное media-хранилище
-├── tests/                       # Regression и integration tests
-├── cdn.sh                       # Менеджер frontend-host и удалённого deploy
+├── .github/workflows/            # DEV/production CI и deploy
+├── bot/                          # Backend, Telegram handlers, Mini App API
+├── data/                         # Цены и runtime data
+├── docs/                         # Основная документация
+├── frontend/miniapp-v0/          # Next.js Mini App frontend
+├── ops/media/                    # Nginx/media-конфигурация и инструкция
+├── scripts/                      # Deploy, migration, diagnostics, repair
+├── static/uploads/               # Media текущего checkout/окружения
+├── tests/                        # Regression и integration tests
+├── cdn.sh                        # Менеджер frontend-host и удалённого deploy
 └── requirements.txt
 ```
 
-## Быстрые команды
+## Рабочий процесс разработчика
+
+1. Получить текущий `origin/tanyapi` и создать отдельную task-ветку или worktree.
+2. Добавить регрессию, внести изменение, пройти соответствующие backend/frontend проверки и review.
+3. Открыть PR в `tanyapi`; дождаться зелёных обязательных CI-проверок.
+4. После merge проверить production CI и автодеплой для точного merge SHA.
+5. Сверить SHA контейнера и Mini App `revision.txt`, health и smoke изменённого сценария, затем проверить логи.
+
+Обычный production deploy выполняет CI/CD. Ручной deploy используется для явно согласованного восстановления или диагностики.
+
+## Локальные проверки
 
 ### Backend
 
 ```bash
-cd /root/tanya/banano_kling
-git switch tanyapi
-git pull --ff-only origin tanyapi
-sudo systemctl restart banano-kling.service
-sudo systemctl status banano-kling.service --no-pager
-curl -fsS http://127.0.0.1:1888/health
+. venv/bin/activate
+python -m pytest tests/ --ignore=tests/live -m 'not live_smoke'
+python -m py_compile $(find bot tests scripts -name '*.py')
 ```
 
-### Frontend deploy на удалённый сервер
+### Frontend
+
+Актуальный frontend gate основан на production build и Browser E2E. Jest проверяет компоненты и API-контракты; browser E2E проверяет критические пользовательские сценарии с подменёнными внешними API.
+
+```bash
+cd frontend/miniapp-v0
+npm ci
+npm audit --audit-level=high
+npm run lint
+npm run build
+npx playwright install --with-deps chromium
+rm -rf .e2e-server
+mkdir -p .e2e-server/mini-app
+cp -R out/. .e2e-server/mini-app/
+node e2e/critical-flows.mjs
+```
+
+Проверка static export:
+
+```bash
+test -s out/index.html
+test -d out/_next/static
+grep -q '_next/static' out/index.html
+```
+
+## Ручные production-команды
+
+Команды ниже предназначены для диагностики, первоначальной настройки или аварийного восстановления. Обычный выпуск выполняется GitHub Actions после merge task PR в `tanyapi`.
+
+### Backend status
 
 ```bash
 cd /root/tanya/banano_kling
 git switch tanyapi
-git pull --ff-only origin tanyapi
-
-sudo bash cdn.sh --remote-deploy tanyafrontend
-sudo bash cdn.sh --remote-status tanyafrontend
+git status --short
+sudo bash scripts/deploy_backend_docker.sh status
+curl -fsS http://127.0.0.1:1888/health
 ```
 
-Команды нужно запускать последовательно: сначала дождаться полного завершения deploy, затем отдельно проверять status.
+### Frontend status
+
+```bash
+cd /root/tanya/banano_kling
+sudo bash cdn.sh --remote-status tanyafrontend
+```
 
 ### Media origin
 
 ```bash
 cd /root/tanya/banano_kling
-git switch tanyapi
-git pull --ff-only origin tanyapi
 
 LETSENCRYPT_EMAIL='admin@example.com' \
 ORIGIN_IPV4='144.76.188.75' \
 sudo -E bash scripts/deploy_media_origin.sh
 ```
 
-### Тесты backend
-
-```bash
-cd /root/tanya/banano_kling
-. venv/bin/activate
-python -m pytest
-python -m py_compile $(find bot tests scripts -name '*.py')
-```
-
-### Локальная проверка frontend
-
-```bash
-cd frontend/miniapp-v0
-npm ci
-npm run lint
-npm test
-npm run build
-test -f out/index.html
-```
-
 ## Источники истины
 
 При расхождении документации и реализации использовать следующий приоритет:
 
-1. `bot/main.py` — runtime wiring и HTTP server;
-2. `bot/miniapp.py` — Mini App API и auth contracts;
-3. `bot/config.py` — env surface;
-4. `frontend/miniapp-v0/lib/api.ts` и `lib/app-context.tsx` — frontend runtime contract;
-5. `data/price.json` и `bot/services/preset_manager.py` — модели и цены;
-6. `tests/` — ожидаемое поведение;
-7. документация.
+1. `.github/workflows/ci-development.yml`, `deploy-development.yml`, `deploy-frontend-development.yml` — DEV CI/CD;
+2. `.github/workflows/deploy-production.yml`, `deploy-frontend-production.yml` — production CI/CD;
+3. `bot/main.py` — runtime wiring и HTTP server;
+4. `bot/miniapp.py` — Mini App API и auth contracts;
+5. `bot/config.py` — env surface;
+6. `frontend/miniapp-v0/lib/api.ts` и `lib/app-context.tsx` — frontend runtime contract;
+7. `data/price.json` и `bot/services/preset_manager.py` — модели и цены;
+8. `tests/` — ожидаемое поведение;
+9. документация.
 
 ## Документация
 
+- [docs/development-deployment.md](docs/development-deployment.md) — DEV-бот, отдельные credentials, autodeploy и promotion `dev -> tanyapi`;
 - [docs/README.md](docs/README.md) — карта документации;
+- [docs/production_auto_deploy.md](docs/production_auto_deploy.md) — production autodeploy строго из `tanyapi`;
 - [docs/architecture.md](docs/architecture.md) — архитектура и потоки данных;
 - [docs/production-deployment.md](docs/production-deployment.md) — полный production deploy от DNS до smoke tests;
 - [docs/miniapp-frontend-deployment.md](docs/miniapp-frontend-deployment.md) — frontend/CDN и `cdn.sh`;
@@ -170,10 +202,14 @@ test -f out/index.html
 
 ## Безопасность
 
-- не коммитить `.env`, токены, private keys и Cloudflare credentials;
+- не коммитить `.env`, Telegram bot tokens, provider/payment keys, private keys и Cloudflare credentials;
+- не использовать production `BOT_TOKEN` в DEV runtime;
+- не использовать одну database, Redis prefix, upload root или payment webhook для DEV и production;
+- DEV workflows не должны fallback на `PROD_*` secrets;
+- environment `development` ограничить веткой `dev`, environment `production` — веткой `tanyapi`;
 - не передавать секреты в аргументах команд, если они попадут в shell history;
 - хранить Cloudflare token в root-only файле;
-- не публиковать порт backend runtime наружу без необходимости;
-- перед deploy создавать backup и проверять `nginx -t`;
+- не публиковать backend runtime port наружу без необходимости;
+- перед ручными аварийными действиями создавать backup и проверять `nginx -t`;
 - HTML не кешировать надолго, hashed assets кешировать как immutable;
 - не использовать `rsync --delete` при обычном frontend deploy из-за кеша Telegram WebView.

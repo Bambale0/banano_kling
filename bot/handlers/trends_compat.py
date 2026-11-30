@@ -17,12 +17,16 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
+    InputMediaVideo,
     WebAppInfo,
 )
 
 from bot import database
 from bot.config import config
+from bot.handlers.trend_text_upload import _build_image_generation_settings
 from bot.keyboards import _mini_app_url_with_start_param
+from bot.trend_user_fields import TrendUserFieldsError, normalize_user_fields_settings
+from bot.trend_visibility import without_trend_repeat_statistics
 from bot.utils.validators import detect_explicit_prompt_policy_violation
 
 logger = logging.getLogger(__name__)
@@ -32,6 +36,7 @@ TREND_TAG = "trend"
 TREND_LIMIT = 80
 _COMMAND_TASKS: set[asyncio.Task[Any]] = set()
 _INSTALLED = False
+_VIDEO_PREVIEW_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
 
 
 def is_trend_prompt(prompt: dict[str, Any] | None) -> bool:
@@ -41,12 +46,26 @@ def is_trend_prompt(prompt: dict[str, Any] | None) -> bool:
     return TREND_TAG in tags
 
 
+def _trend_preview_kind(prompt: dict[str, Any]) -> str:
+    settings = prompt.get("generation_settings")
+    if isinstance(settings, dict):
+        explicit = str(settings.get("preview_type") or "").strip().lower()
+        if explicit in {"image", "video"}:
+            return explicit
+    preview_url = str(prompt.get("preview_url") or "").lower().split("?", 1)[0].split("#", 1)[0]
+    return "video" if preview_url.endswith(_VIDEO_PREVIEW_EXTENSIONS) else "image"
+
+
 def _clean_model_label(value: Any) -> str:
     model = str(value or "banana_pro").strip()
     return model.replace("_", " ").replace("-", " ").title()
 
 
-def _trend_caption(prompt: dict[str, Any], *, index: int, total: int) -> str:
+def _trend_caption(
+    prompt: dict[str, Any], *, index: int, total: int, is_admin: bool = False,
+) -> str:
+    if not is_admin:
+        prompt = without_trend_repeat_statistics(prompt)
     title = html.escape(str(prompt.get("title") or "Тренд"))
     description = html.escape(str(prompt.get("description") or "").strip())
     model = html.escape(_clean_model_label(prompt.get("model")))
@@ -87,6 +106,8 @@ def _trend_keyboard(
                 )
             ]
         )
+    if prompt.get("model") in {"wan_3_prime", "wan_3"}:
+        rows.append([InlineKeyboardButton(text="Повторить Wan в боте", callback_data=f"wan3_trend:{prompt_id}")])
     if is_admin:
         rows.append(
             [
@@ -125,7 +146,11 @@ async def _render_trends(
     safe_index = max(0, min(index, len(trends) - 1))
     trend = trends[safe_index]
     preview_url = str(trend.get("preview_url") or "").strip()
-    caption = _trend_caption(trend, index=safe_index, total=len(trends))
+    preview_kind = _trend_preview_kind(trend)
+    caption = _trend_caption(
+        trend, index=safe_index, total=len(trends),
+        is_admin=config.is_admin(admin_telegram_id),
+    )
     markup = _trend_keyboard(
         trend,
         index=safe_index,
@@ -133,24 +158,35 @@ async def _render_trends(
         is_admin=config.is_admin(admin_telegram_id),
     )
 
-    if preview_url and getattr(message, "photo", None):
+    if preview_url and (getattr(message, "photo", None) or getattr(message, "video", None)):
         try:
-            await message.edit_media(
-                InputMediaPhoto(media=preview_url, caption=caption, parse_mode="HTML"),
-                reply_markup=markup,
+            media = (
+                InputMediaVideo(media=preview_url, caption=caption, parse_mode="HTML")
+                if preview_kind == "video"
+                else InputMediaPhoto(media=preview_url, caption=caption, parse_mode="HTML")
             )
+            await message.edit_media(media, reply_markup=markup)
             return
         except Exception:
             logger.debug("Unable to edit trend media", exc_info=True)
 
     if preview_url:
         try:
-            await message.answer_photo(
-                preview_url,
-                caption=caption,
-                reply_markup=markup,
-                parse_mode="HTML",
-            )
+            if preview_kind == "video":
+                await message.answer_video(
+                    preview_url,
+                    caption=caption,
+                    reply_markup=markup,
+                    parse_mode="HTML",
+                    supports_streaming=True,
+                )
+            else:
+                await message.answer_photo(
+                    preview_url,
+                    caption=caption,
+                    reply_markup=markup,
+                    parse_mode="HTML",
+                )
             return
         except Exception:
             logger.debug("Unable to send trend preview", exc_info=True)
@@ -281,14 +317,25 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
             body = await miniapp_module._miniapp_payload(request)
             init_data = body.get("init_data", "")
             limit = miniapp_module._bounded_int(body.get("limit"), default=80, maximum=120)
-            await miniapp_module._get_user_context(
+            telegram_id, _ctx = await miniapp_module._get_user_context(
                 request.app,
                 init_data,
                 body.get("start_param_fallback"),
             )
             trends = await database.get_prompts_by_tag(TREND_TAG, limit)
-            return miniapp_module.web.json_response({"ok": True, "prompts": trends})
-        except Exception as error:  # noqa: BLE001 - Mini App API boundary
+            from bot import trend_api
+            from bot.creator_tariff import get_actor_tariff
+
+            tariff = await get_actor_tariff(telegram_id)
+            priced_trends = [
+                trend_api.with_trend_repeat_cost(trend, tariff=tariff)
+                for trend in trends
+            ]
+            return miniapp_module.web.json_response(
+                {"ok": True, "prompts": priced_trends},
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as error:
             return miniapp_module._miniapp_error_response(
                 error,
                 log_message="Mini App trends list failed",
@@ -311,8 +358,18 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                     {"ok": False, "error": "Тренд не найден"},
                     status=404,
                 )
-            return miniapp_module.web.json_response({"ok": True, "prompt": prompt})
-        except Exception as error:  # noqa: BLE001 - Mini App API boundary
+            from bot import trend_api
+            from bot.creator_tariff import get_actor_tariff
+
+            tariff = await get_actor_tariff(telegram_id)
+            return miniapp_module.web.json_response(
+                {
+                    "ok": True,
+                    "prompt": trend_api.with_trend_repeat_cost(prompt, tariff=tariff),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as error:
             return miniapp_module._miniapp_error_response(
                 error,
                 log_message="Mini App trend detail failed",
@@ -332,6 +389,9 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                     {"ok": False, "error": "Тренды может публиковать только администратор"},
                     status=403,
                 )
+
+            if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime"}:
+                return await miniapp_module._miniapp_publish_wan_trend(body, telegram_id, ctx["user"])
 
             title = str(body.get("title", "") or "").strip()
             prompt_text = str(body.get("prompt_text", "") or body.get("prompt", "") or "").strip()
@@ -353,6 +413,23 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                     status=400,
                 )
 
+            raw_generation_settings = body.get("generation_settings")
+            generation_settings = (
+                dict(raw_generation_settings)
+                if isinstance(raw_generation_settings, dict) and raw_generation_settings
+                else _build_image_generation_settings(model)
+            )
+            try:
+                generation_settings = normalize_user_fields_settings(
+                    generation_settings,
+                    prompt=prompt_text,
+                )
+            except TrendUserFieldsError as exc:
+                return miniapp_module.web.json_response(
+                    {"ok": False, "error": str(exc)},
+                    status=400,
+                )
+
             prompt = await database.create_prompt(
                 author_id=ctx["user"].id,
                 prompt_text=prompt_text,
@@ -362,12 +439,25 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                 preview_url=preview_url,
                 model=model,
                 tags=[TREND_TAG],
+                generation_settings=generation_settings,
                 is_public=True,
             )
             if prompt:
                 prompt = await database.approve_prompt(prompt["id"])
-            return miniapp_module.web.json_response({"ok": True, "prompt": prompt})
-        except Exception as error:  # noqa: BLE001 - Mini App API boundary
+            from bot import trend_api
+            from bot.creator_tariff import get_actor_tariff
+
+            tariff = await get_actor_tariff(telegram_id)
+            priced_prompt = (
+                trend_api.with_trend_repeat_cost(prompt, tariff=tariff)
+                if prompt
+                else None
+            )
+            return miniapp_module.web.json_response(
+                {"ok": True, "prompt": priced_prompt},
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as error:
             return miniapp_module._miniapp_error_response(
                 error,
                 log_message="Mini App trend submit failed",
@@ -396,7 +486,7 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                 )
             prompt = await database.deactivate_prompt(prompt_id)
             return miniapp_module.web.json_response({"ok": True, "prompt": prompt})
-        except Exception as error:  # noqa: BLE001 - Mini App API boundary
+        except Exception as error:
             return miniapp_module._miniapp_error_response(
                 error,
                 log_message="Mini App trend deactivate failed",
@@ -420,7 +510,7 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                 )
             prompt = await database.use_prompt(prompt_id, ctx["user"].id)
             return miniapp_module.web.json_response({"ok": True, "prompt": prompt})
-        except Exception as error:  # noqa: BLE001 - Mini App API boundary
+        except Exception as error:
             return miniapp_module._miniapp_error_response(
                 error,
                 log_message="Mini App trend use failed",

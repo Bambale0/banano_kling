@@ -1,5 +1,5 @@
 import asyncio
-import base64
+import hashlib
 import html
 import io
 import json
@@ -8,10 +8,9 @@ import os
 import random
 import re
 import subprocess
-import time
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from aiogram import Bot, F, Router, types
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -19,22 +18,25 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from PIL import Image
+from PIL import Image, ImageOps
 
 from bot import db as db_backend
 from bot.config import config
-from bot.quality_pricing import QUALITY_COSTS, SEEDREAM_5_PRO_QUALITY_COSTS
+from bot.creator_tariff import VideoQuote, get_actor_tariff, quote_video_for_actor
 from bot.database import (
-    add_credits,
-    add_generation_history,
-    add_generation_task,
     _merge_task_id_aliases,
+    add_credits,
+    add_generation_task,
     check_can_afford,
     complete_video_task,
     credit_feed_prompt_repeat,
     deduct_credits,
     delete_saved_reference,
+    generation_has_private_recipe,
+    generation_reference_selection,
+    generation_repeat_reference_selection,
     get_feed_generation_card,
+    get_generation_task_payload,
     get_or_create_user,
     get_task_by_id,
     get_user_credits,
@@ -71,20 +73,28 @@ from bot.keyboards import (
     get_video_type_label,
 )
 from bot.miniapp_links import feed_bot_link, feed_link
-from bot.services.gemini_service import gemini_service
+from bot.partner_policy import generation_partner_snapshot, mark_generation_accepted
+from bot.quality_pricing import QUALITY_COSTS, SEEDREAM_5_PRO_QUALITY_COSTS
 from bot.services.gemini_omni_service import gemini_omni_service
+from bot.services.gemini_service import gemini_service
 from bot.services.gpt_image_service import gpt_image_service
 from bot.services.grok_service import grok_service
 from bot.services.media_input_utils import (
+    canonicalize_local_upload_url,
     filter_available_image_sources,
     is_reference_contact_sheet_url,
     missing_local_upload_sources,
+    reference_source_identity,
+    resolve_reference_source,
 )
 from bot.services.nano_banana_2_service import nano_banana_2_service
 from bot.services.nano_banana_pro_service import nano_banana_pro_service
 from bot.services.preset_manager import preset_manager
-from bot.services.seedream_service import seedream_service
 from bot.services.reference_storage_service import save_reference_file
+from bot.services.seedream55_pricing import image_generation_cost as seedream55_cost
+from bot.services.seedream55_service import seedream55_service
+from bot.services.seedream_service import seedream_service
+from bot.services.telegram_transport import telegram_api_call
 from bot.services.veo_service import veo_service
 from bot.services.wan27_service import wan27_service
 from bot.states import GenerationStates
@@ -95,9 +105,7 @@ from bot.utils.help_texts import (
     get_reference_images_help,
 )
 from bot.utils.user_facing_errors import make_user_friendly_generation_error
-from bot.utils.validators import detect_explicit_prompt_policy_violation
 from bot.video_reference_policy import (
-    apply_video_reference_cost,
     choose_video_reference_model,
     get_max_video_image_references,
     get_max_video_references,
@@ -182,7 +190,10 @@ def _clean_unique_urls(values) -> list[str]:
     seen: set[str] = set()
     for value in values or []:
         url = str(value or "").strip()
-        if not url or url in seen:
+        if not url:
+            continue
+        url = canonicalize_local_upload_url(url)
+        if url in seen:
             continue
         seen.add(url)
         cleaned.append(url)
@@ -329,10 +340,13 @@ async def _save_reference_image_from_message(
     else:
         return None, "Пожалуйста, отправьте фото JPEG, PNG или WEBP."
 
-    try:
+    async def download_reference():
         file = await message.bot.get_file(media.file_id)
         image_bytes = await message.bot.download_file(file.file_path)
-        image_data = image_bytes.read()
+        return image_bytes.read()
+
+    try:
+        image_data = await telegram_api_call(download_reference, retry_network=True)
     except Exception:
         logger.exception(
             "Failed to download reference image for user_id=%s",
@@ -427,6 +441,10 @@ def _get_image_provider_model(img_service: str, reference_images: list[str]) -> 
         return "nano-banana-pro"
     if img_service == "seedream_edit":
         return "seedream/4.5-edit"
+    if img_service == "seedream_55":
+        return "seedream/5-5-image-to-image" if reference_images else "seedream/5-5-text-to-image"
+    if img_service == "seedream_55_layers":
+        return "seedream/5-5-layer-decomposition"
     if img_service == "seedream_5_pro":
         return (
             "seedream/5-pro-image-to-image"
@@ -485,18 +503,25 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 
 
 def _get_max_image_references(img_service: str | None) -> int:
-    # Product rule: users may attach up to 8 reference images before generation.
-    # Saved-reference library is limited separately in storage.
+    normalized = str(img_service or "").strip()
+    if normalized == "seedream_55":
+        return 10
+    if normalized == "seedream_55_layers":
+        return 1
+    if normalized == "seedream_5_pro":
+        return 5
+    if normalized in {"seedream_edit", "flux_pro", "wan_27", "grok_imagine_i2i"}:
+        return 9
     return 8
 
 
 def _classify_image_generation_result(result) -> tuple[str, Optional[str]]:
     """Normalize provider responses into queued/done/failed states."""
     if isinstance(result, dict):
-        if result.get("task_id"):
-            return "queued", None
         if result.get("image_bytes"):
             return "done", None
+        if result.get("task_id"):
+            return "queued", None
         error_message = result.get("message") or result.get("error") or str(result)
         return "failed", make_user_friendly_generation_error(error_message)
     if isinstance(result, (bytes, bytearray)):
@@ -1008,17 +1033,173 @@ def _available_reference_images(
     return _snapshot_reference_images(available), missing
 
 
-def _source_reference_images_from_request(request_data: dict) -> list[str]:
-    """Return user-provided refs, excluding generated contact sheets."""
-    source_refs = request_data.get("source_reference_images")
-    if source_refs:
-        return _snapshot_reference_images(source_refs)
+def _private_repeat_reference_images(request_data: dict) -> list[str]:
+    """Server-only provenance; these inputs never become the child's own refs."""
+    return _snapshot_reference_images(request_data.get("private_repeat_reference_images", []))
 
+
+def _source_reference_images_from_request(request_data: dict) -> list[str]:
+    """Return user-visible inputs, excluding inherited private refs and boards."""
+    source_refs = request_data.get("source_reference_images")
+    if not isinstance(source_refs, list):
+        source_refs = request_data.get("reference_images", [])
+    hidden = {reference_source_identity(ref) for ref in _private_repeat_reference_images(request_data)}
     return [
-        ref
-        for ref in _snapshot_reference_images(request_data.get("reference_images", []))
-        if not is_reference_contact_sheet_url(ref)
+        ref for ref in _snapshot_reference_images(source_refs)
+        if reference_source_identity(ref) not in hidden and not is_reference_contact_sheet_url(ref)
     ]
+
+
+async def validate_private_repeat_reference_access(
+    *,
+    source_feed_gen_id: int | None,
+    private_reference_images: list[str],
+) -> bool:
+    """Recheck the clicked published author's live reference grant before sending.
+
+    For a derived publication, the caller checks its immediate parent (the
+    clicked post), not the original ancestor ID retained for genealogy.
+    Explicit per-slot grants and active publication are required. Never
+    downgrade a missing granted reference into a different composition.
+    """
+    if not private_reference_images:
+        return True
+    if not source_feed_gen_id:
+        return False
+    try:
+        from bot.database import (
+            _feed_reference_image_candidates,
+            _is_feed_result_url_available,
+        )
+
+        root = await get_generation_task_payload(source_feed_gen_id)
+        if not root or (
+            root.get("type") != "image"
+            or root.get("status") != "completed"
+            or not (root.get("is_public_feed") or root.get("is_profile_visible"))
+        ):
+            return False
+        granted = {reference_source_identity(ref) for ref in generation_repeat_reference_selection(root)}
+        candidates = {reference_source_identity(ref)
+                      for ref in _feed_reference_image_candidates(root.get("request_data") or {})}
+        return all(
+            reference_source_identity(ref) in granted
+            and reference_source_identity(ref) in candidates and not is_reference_contact_sheet_url(ref)
+            and _is_feed_result_url_available(root, ref)
+            for ref in private_reference_images
+        )
+    except Exception:  # noqa: BLE001 - permission boundary fails closed
+        # Exceptions may embed URLs. Keep operational context without raw details.
+        logger.warning("Private repeat permission validation failed: source_id=%s", source_feed_gen_id)
+        return False
+
+
+def _merge_repeat_private_reference_slots(
+    request_data: dict, references: list[str], private_refs: list[str]
+) -> list[str]:
+    """Restore exact ImageN positions while keeping hidden inputs out of FSM."""
+    if not private_refs:
+        return references
+    sources = _snapshot_reference_images(
+        request_data.get("source_reference_images") or request_data.get("reference_images", [])
+    )
+    resolved_private = [resolve_reference_source(ref, sources) for ref in private_refs]
+    if any(ref is None for ref in resolved_private):
+        raise ValueError("private_repeat_source_mismatch")
+    references = [resolve_reference_source(ref, sources) or ref for ref in references]
+    retained = set(resolved_private) | (set(sources) & set(references))
+    submitted = iter(ref for ref in references if ref not in retained)
+    last_retained = max(index for index, ref in enumerate(sources) if ref in retained)
+    merged = []
+    for ref in sources[:last_retained + 1]:
+        if ref in retained:
+            merged.append(ref)
+        else:
+            replacement = next(submitted, None)
+            if replacement is None:
+                raise ValueError("private_repeat_missing_replacement")
+            merged.append(replacement)
+    merged.extend(submitted)
+    return list(dict.fromkeys(merged))
+
+
+async def _image_repeat_private_context(
+    task, viewer_user_id: int, *, fresh_repeat: bool = False,
+) -> tuple[list[str], int | None]:
+    """Resolve hidden inputs and canonical lineage without copying URLs into FSM."""
+    request_data = json.loads(task.request_data) if task.request_data else {}
+    hidden = _private_repeat_reference_images(request_data)
+    source_id = getattr(task, "source_feed_gen_id", None)
+    if fresh_repeat and generation_has_private_recipe(task):
+        if getattr(task, "is_public_feed", False) or getattr(task, "is_profile_visible", False):
+            source_id = task.id
+        return [], source_id
+    if source_id and task.user_id != viewer_user_id:
+        return [], source_id
+    if source_id:
+        # Legacy child rows may predate the explicit hidden-input marker. Root
+        # inputs that are not currently public still cannot become owner inputs.
+        root = await get_generation_task_payload(source_id)
+        original = _snapshot_reference_images(
+            request_data.get("source_reference_images") or request_data.get("reference_images", [])
+        )
+        if root:
+            root_request = root.get("request_data") or {}
+            root_refs = set(_snapshot_reference_images(
+                root_request.get("source_reference_images") or root_request.get("reference_images", [])
+            ))
+            public_refs = set()
+            if root.get("feed_references_visible") and not root.get("source_feed_gen_id") and (
+                root.get("is_public_feed") or root.get("is_profile_visible")
+            ):
+                selection = generation_reference_selection(root)
+                public_refs = root_refs if selection is None else set(selection["images"])
+            hidden = list(dict.fromkeys([*hidden, *(ref for ref in original if ref in root_refs - public_refs)]))
+        elif not hidden:
+            # With no source row, legacy inputs cannot be proven independently owned.
+            hidden = original
+    if not source_id and task.user_id != viewer_user_id and (
+        getattr(task, "is_public_feed", False) or getattr(task, "is_profile_visible", False)
+    ):
+        source_id = task.id
+        hidden = generation_repeat_reference_selection(task)
+    return hidden, source_id
+
+
+def _private_repeat_fingerprint(refs: list[str]) -> str:
+    return hashlib.sha256(json.dumps(refs, ensure_ascii=False).encode()).hexdigest()
+
+
+def _repeat_source_prompt_hidden(task: Any, viewer_user_id: int | None) -> bool:
+    return bool(task and (
+        generation_has_private_recipe(task)
+        or (
+            getattr(task, "user_id", None) != viewer_user_id
+            and (getattr(task, "is_public_feed", False) or getattr(task, "is_profile_visible", False))
+        )
+    ))
+
+
+async def _classify_repeat_image_task(task):
+    if task and not generation_has_private_recipe(task) and getattr(task, "task_id", None):
+        from bot.trend_task_privacy import recipe_privacy_rows
+
+        classified = (await recipe_privacy_rows([vars(task)]))[0]
+        if generation_has_private_recipe(classified):
+            task.private_recipe = True
+    return task
+
+
+def _can_inherit_repeat_source_references(task: Any, viewer_user_id: int | None) -> bool:
+    try:
+        owner_id = int(getattr(task, "user_id", None) or 0)
+    except (TypeError, ValueError):
+        owner_id = 0
+    try:
+        viewer_id = int(viewer_user_id or 0)
+    except (TypeError, ValueError):
+        viewer_id = 0
+    return bool(owner_id and viewer_id and owner_id == viewer_id and not generation_has_private_recipe(task))
 
 
 def _is_identity_sensitive_prompt(prompt: str) -> bool:
@@ -1057,16 +1238,42 @@ def _prepare_banana_reference_images(
     img_service: str, reference_images: list[str] | None, prompt: str = ""
 ) -> list[str]:
     normalized = _snapshot_reference_images(reference_images)
-    if img_service not in {*BANANA_IMAGE_SERVICES, "seedream_edit", "seedream_5_pro"}:
+    if img_service not in {*BANANA_IMAGE_SERVICES, "seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         return normalized
-    max_refs = 5 if img_service in {"seedream_edit", "seedream_5_pro"} else 8
+    max_refs = (
+        5 if img_service in {"seedream_edit", "seedream_5_pro"}
+        else _get_max_image_references(img_service)
+        if img_service in {"seedream_55", "seedream_55_layers"}
+        else 8
+    )
     direct_refs = [
         ref for ref in normalized if not is_reference_contact_sheet_url(ref)
     ]
     return direct_refs[:max_refs]
 
 
-def _resolve_image_unit_cost(img_service: str, img_quality: str) -> float:
+def _resolve_image_unit_cost(
+    img_service: str,
+    img_quality: str,
+    *,
+    tariff: str = "standard",
+    reference_count: int = 0,
+    max_images: int = 30,
+) -> float:
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return seedream55_cost(
+            img_service, img_quality,
+            reference_count=reference_count, max_images=max_images,
+            tariff=tariff,
+        )
+    if tariff == "creator":
+        from bot.creator_tariff import resolve_image_unit_cost
+
+        return resolve_image_unit_cost(
+            img_service,
+            img_quality,
+            tariff=tariff,
+        )
     quality_value = str(img_quality or "").strip()
     quality_upper = quality_value.upper()
     if img_service in {
@@ -1085,6 +1292,53 @@ def _resolve_image_unit_cost(img_service: str, img_quality: str) -> float:
     return preset_manager.get_generation_cost(img_service)
 
 
+def _seedream55_repeat_quote_options(
+    img_service: str, reference_images: list[str], request_data: dict,
+) -> dict:
+    """Match repeat quotes to the selected refs and the original layer limit."""
+    if img_service not in {"seedream_55", "seedream_55_layers"}:
+        return {}
+    return {
+        "reference_count": (
+            max(1, len(reference_images))
+            if img_service == "seedream_55_layers"
+            else len(reference_images)
+        ),
+        "max_images": int(request_data.get("img_layers_max_images", 30)),
+    }
+
+
+def _seedream55_repeat_launch_options(img_service: str, request_data: dict) -> dict:
+    if img_service not in {"seedream_55", "seedream_55_layers"}:
+        return {}
+    return {
+        "img_output_format": str(request_data.get("img_output_format", "png")),
+        "img_background": str(request_data.get("img_background", "auto")),
+        "img_layers_max_images": int(request_data.get("img_layers_max_images", 30)),
+        "img_layers_text_recognition": bool(request_data.get("img_layers_text_recognition", False)),
+    }
+
+
+async def _resolve_repeat_image_unit_cost(
+    actor_id: int,
+    img_service: str,
+    img_quality: str,
+    historical_cost: float | None,
+    *,
+    reference_count: int = 0,
+    max_images: int = 30,
+) -> float:
+    """Price a new repeat for its actor; source debit is historical accounting."""
+    tariff = await get_actor_tariff(actor_id)
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return _resolve_image_unit_cost(
+            img_service, img_quality, tariff=tariff,
+            reference_count=reference_count, max_images=max_images,
+        )
+    # Keep the original call signature for all legacy model families.
+    return _resolve_image_unit_cost(img_service, img_quality, tariff=tariff)
+
+
 async def _start_image_generation_task(
     *,
     user,
@@ -1094,26 +1348,72 @@ async def _start_image_generation_task(
     img_ratio: str,
     reference_images: list[str],
     unit_cost: int,
+    private_repeat_reference_images: list[str] | None = None,
     img_quality: str = "basic",
+    img_output_format: str = "png",
+    img_background: str = "auto",
+    img_layers_max_images: int = 30,
+    img_layers_text_recognition: bool = False,
     img_nsfw_checker: bool = False,
     nsfw_enabled: bool = False,
     callback_url: Optional[str] = None,
     source_feed_gen_id: Optional[int] = None,
+    private_repeat_permission_source_id: int | None = None,
     parent_generation_id: Optional[int] = None,
     action_type: Optional[str] = None,
     prompt_source_id: Optional[int] = None,
+    private_recipe: bool = False,
+    origin_platform: str = "telegram",
+    origin_vk_user_id: int | None = None,
+    origin_account_id: str | None = None,
+    vk_chat_delivery_requested: bool = False,
     on_task_created=None,
 ):
     """Launch one image generation task and persist enough data for repeats."""
     runtime_img_service = img_service
+    if origin_platform not in {"telegram", "vk"}:
+        return {"status": "failed", "task_id": None,
+                "runtime_img_service": runtime_img_service, "error": "invalid_origin_platform"}
+    if origin_platform == "vk" and (
+        type(origin_vk_user_id) is not int or origin_vk_user_id <= 0
+        or not isinstance(origin_account_id, str) or not re.fullmatch(r"[0-9a-f]{32}", origin_account_id)
+    ):
+        return {"status": "failed", "task_id": None,
+                "runtime_img_service": runtime_img_service, "error": "invalid_vk_recipient"}
+    private_refs = _snapshot_reference_images(private_repeat_reference_images or [])
+    try:
+        if source_feed_gen_id and private_repeat_reference_images is None:
+            # Compatibility for server callers that append grants before launch.
+            # Explicit metadata is preferred and retained for subsequent repeats.
+            root = await get_generation_task_payload(source_feed_gen_id)
+            grants = generation_repeat_reference_selection(root)
+            private_refs = [ref for ref in reference_images
+                            if resolve_reference_source(ref, grants) is not None]
+        resolved_private = [resolve_reference_source(ref, reference_images) for ref in private_refs]
+    except ValueError:
+        resolved_private = [None]
+    private_resolution_failed = any(ref is None for ref in resolved_private)
+    private_refs = [ref for ref in resolved_private if ref is not None]
+    if private_resolution_failed or (private_refs and (
+        not set(private_refs).issubset(reference_images)
+        or not await validate_private_repeat_reference_access(
+            source_feed_gen_id=private_repeat_permission_source_id or source_feed_gen_id,
+            private_reference_images=private_refs
+        )
+    )):
+        return {
+            "status": "failed", "task_id": None,
+            "runtime_img_service": runtime_img_service,
+            "error": "private_repeat_permission_unavailable",
+        }
     policy_error = _enforce_image_prompt_policy(prompt)
     if policy_error:
         logger.warning(
-            "Blocked image prompt by policy: user_id=%s telegram_id=%s model=%s prompt_prefix=%s",
+            "Blocked image prompt by policy: user_id=%s telegram_id=%s model=%s prompt_len=%s",
             getattr(user, "id", None),
             telegram_id,
             runtime_img_service,
-            (prompt or "")[:200],
+            len(prompt or ""),
         )
         return {
             "status": "failed",
@@ -1122,16 +1422,30 @@ async def _start_image_generation_task(
             "error": policy_error,
         }
     img_ratio = _resolve_image_aspect_ratio(runtime_img_service, img_ratio, prompt)
+    seedream55_tariff = "standard"
+    if runtime_img_service in {"seedream_55", "seedream_55_layers"}:
+        try:
+            seedream55_tariff = await get_actor_tariff(telegram_id)
+            calculated_cost = seedream55_cost(
+                runtime_img_service, img_quality,
+                reference_count=len(reference_images),
+                max_images=img_layers_max_images, tariff=seedream55_tariff,
+            )
+            if abs(float(unit_cost) - calculated_cost) > 0.00001:
+                logger.error("Seedream 5.5 charge mismatch: task model=%s expected=%s actual=%s",
+                             runtime_img_service, calculated_cost, unit_cost)
+                return {"status": "failed", "task_id": None, "error": "price_mismatch"}
+        except (ValueError, TypeError) as exc:
+            return {"status": "failed", "task_id": None, "error": str(exc)}
     reference_images, missing_reference_images = _available_reference_images(
         reference_images
     )
     if missing_reference_images:
         logger.warning(
-            "Image task blocked before provider call: telegram_id=%s model=%s missing_local_refs=%s sample=%s",
+            "Image task blocked before provider call: telegram_id=%s model=%s missing_local_refs=%s",
             telegram_id,
             runtime_img_service,
             len(missing_reference_images),
-            missing_reference_images[:3],
         )
         return {
             "status": "failed",
@@ -1142,9 +1456,16 @@ async def _start_image_generation_task(
     source_reference_images = [
         ref for ref in reference_images if not is_reference_contact_sheet_url(ref)
     ]
+    original_reference_count = len(reference_images)
     reference_images = _prepare_banana_reference_images(
         runtime_img_service, reference_images, prompt
     )
+    if private_refs and len(reference_images) != original_reference_count:
+        return {
+            "status": "failed", "task_id": None,
+            "runtime_img_service": runtime_img_service,
+            "error": "private_repeat_reference_limit",
+        }
     provider_model = _get_image_provider_model(runtime_img_service, reference_images)
     effective_prompt = (
         _apply_reference_detail_preservation(
@@ -1153,16 +1474,45 @@ async def _start_image_generation_task(
         if runtime_img_service in BANANA_IMAGE_SERVICES and reference_images
         else ""
     )
-    banana_provider_prompt = effective_prompt or prompt
+    banana_provider_prompt = prompt
 
     local_task_id = f"img_{uuid.uuid4().hex[:12]}"
     request_snapshot = {
         "img_service": img_service,
+        "origin_platform": origin_platform,
+        **({"origin_vk_user_id": origin_vk_user_id, "origin_account_id": origin_account_id,
+            "vk_chat_delivery_requested": vk_chat_delivery_requested is True}
+           if origin_platform == "vk" else {}),
         "prompt": prompt,
         "img_ratio": img_ratio,
         "reference_images": reference_images,
         "source_reference_images": source_reference_images,
+        "private_repeat_reference_images": private_refs,
+        # On automatic retry use the clicked publication, while preserving
+        # original root ID for lineage accounting.
+        **({"private_repeat_permission_source_id": private_repeat_permission_source_id}
+           if private_repeat_permission_source_id else {}),
         "img_quality": img_quality,
+        **({
+            "img_output_format": img_output_format,
+            "img_background": img_background,
+            "img_layers_max_images": img_layers_max_images,
+            "img_layers_text_recognition": img_layers_text_recognition,
+            "seedream55_reserved_cost": float(unit_cost),
+            "seedream55_tariff": seedream55_tariff,
+            "seedream55_output_unit_cost": seedream55_cost(
+                "seedream_55", img_quality, reference_count=0,
+                tariff=seedream55_tariff,
+            ),
+            "seedream55_input_unit_cost": seedream55_cost(
+                "seedream_55", img_quality, reference_count=1,
+                tariff=seedream55_tariff,
+            ) - seedream55_cost(
+                "seedream_55", img_quality, reference_count=0,
+                tariff=seedream55_tariff,
+            ),
+            "seedream55_charge_exempt": bool(config.is_admin(telegram_id)),
+        } if runtime_img_service in {"seedream_55", "seedream_55_layers"} else {}),
         "img_nsfw_checker": img_nsfw_checker,
         "nsfw_enabled": nsfw_enabled,
         "provider_model": provider_model,
@@ -1170,6 +1520,7 @@ async def _start_image_generation_task(
         "parent_generation_id": parent_generation_id,
         "action_type": action_type,
         "prompt_source_id": prompt_source_id,
+        **({"private_recipe": True} if private_recipe else {}),
     }
     if effective_prompt:
         request_snapshot["effective_prompt"] = effective_prompt
@@ -1189,15 +1540,15 @@ async def _start_image_generation_task(
         action_type=action_type,
     )
     logger.info(
-        "Image route: local_task_id=%s selected_model=%s runtime_model=%s provider_model=%s references=%s ratio=%s ref_sample=%s prompt_len=%s",
+        "Image route: local_task_id=%s selected_model=%s runtime_model=%s provider_model=%s references=%s ratio=%s prompt_len=%s origin_platform=%s",
         local_task_id,
         img_service,
         runtime_img_service,
         provider_model,
         len(reference_images),
         img_ratio,
-        reference_images[:3],
         len(prompt or ""),
+        origin_platform,
     )
 
     if on_task_created:
@@ -1205,6 +1556,32 @@ async def _start_image_generation_task(
             await on_task_created(local_task_id)
         except Exception:
             logger.exception("Image local task notification failed: local_task_id=%s", local_task_id)
+
+    async def persist_native_image_intent(provider_task_id: str) -> None:
+        # Keep the canonical local ID until normal queue binding; aliases make
+        # a submitted native job recoverable by the poller after process loss.
+        async with db_backend.connect() as db:
+            db.row_factory = db_backend.Row
+            row = await (await db.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=? AND user_id=? AND status='pending'",
+                (local_task_id, user.id),
+            )).fetchone()
+            if not row:
+                raise RuntimeError("native_image_intent_missing")
+            metadata = _merge_task_id_aliases(
+                json.loads(row["request_data"] or "{}"), local_task_id, provider_task_id,
+            )
+            metadata.update(
+                provider="neironych", provider_model="nano-banana-2.1",
+                provider_task_id=provider_task_id,
+            )
+            updated = await db.execute(
+                "UPDATE generation_tasks SET request_data=? WHERE task_id=? AND user_id=? AND status='pending'",
+                (json.dumps(metadata, ensure_ascii=False), local_task_id, user.id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("native_image_intent_not_persisted")
+            await db.commit()
 
     if runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
         image_callback_url = (
@@ -1219,6 +1596,10 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=image_callback_url,
             model=_get_image_provider_model(runtime_img_service, reference_images),
+            **({
+                "local_task_id": local_task_id,
+                "before_submit": persist_native_image_intent,
+            } if runtime_img_service == "banana_2" and nano_banana_2_service.neironych_primary_active else {}),
         )
     elif runtime_img_service in {"banana_pro", "nanobanana"}:
         result = await nano_banana_pro_service.generate_image(
@@ -1228,6 +1609,28 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=callback_url,
         )
+    elif runtime_img_service == "seedream_55_layers":
+        result = await seedream55_service.generate_layers(
+            image_url=reference_images[0], prompt=prompt,
+            size=img_quality, output_format=img_output_format,
+            max_images=img_layers_max_images,
+            text_recognition=img_layers_text_recognition,
+            nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+        )
+    elif runtime_img_service == "seedream_55":
+        if reference_images:
+            result = await seedream55_service.generate_image(
+                prompt=prompt, image_urls=reference_images,
+                aspect_ratio=img_ratio, size=img_quality,
+                output_format=img_output_format, background=img_background,
+                nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+            )
+        else:
+            result = await seedream55_service.generate_text_to_image(
+                prompt=prompt, aspect_ratio=img_ratio, size=img_quality,
+                output_format=img_output_format, background=img_background,
+                nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+            )
     elif runtime_img_service in {"seedream_edit", "seedream_5_pro"}:
         if runtime_img_service == "seedream_edit" or reference_images:
             result = await seedream_service.generate_image(
@@ -1311,6 +1714,11 @@ async def _start_image_generation_task(
 
     if result_status == "queued":
         api_task_id = result["task_id"]
+        provider_name = str(result.get("provider") or "").strip()
+        provider_model_name = str(result.get("provider_model") or provider_model).strip()
+        provider_task_id = str(
+            result.get("provider_task_id") or api_task_id or ""
+        ).strip()
 
         async with db_backend.connect() as db:
             db.row_factory = db_backend.Row
@@ -1325,19 +1733,32 @@ async def _start_image_generation_task(
                     request_data = json.loads(row["request_data"])
                 except Exception:
                     request_data = {}
-            request_data = _merge_task_id_aliases(request_data, local_task_id, api_task_id)
+            request_data = _merge_task_id_aliases(
+                request_data,
+                local_task_id,
+                api_task_id,
+                provider_task_id,
+            )
+            if provider_name:
+                request_data["provider"] = provider_name
+            if provider_model_name:
+                request_data["provider_model"] = provider_model_name
+            if provider_task_id:
+                request_data["provider_task_id"] = provider_task_id
+            request_data = generation_partner_snapshot(request_data, accepted=True, previous=request_data)
             await db.execute(
                 "UPDATE generation_tasks SET task_id = ?, request_data = ? WHERE task_id = ? AND user_id = ?",
                 (api_task_id, json.dumps(request_data, ensure_ascii=False), local_task_id, user.id),
             )
             await db.commit()
+        await mark_generation_accepted(api_task_id)
         logger.info(
             "Image route confirmed: local_task_id=%s api_task_id=%s selected_model=%s runtime_model=%s provider_model=%s",
             local_task_id,
             api_task_id,
             img_service,
             runtime_img_service,
-            provider_model,
+            provider_model_name,
         )
         return {
             "status": "queued",
@@ -1349,13 +1770,42 @@ async def _start_image_generation_task(
     if result_status == "done":
         if isinstance(result, dict) and "image_bytes" in result:
             result_bytes = result["image_bytes"]
+            provider_task_id = str(
+                result.get("provider_task_id") or result.get("task_id") or ""
+            ).strip()
+            if provider_task_id:
+                async with db_backend.connect() as db:
+                    db.row_factory = db_backend.Row
+                    cursor = await db.execute(
+                        "SELECT request_data FROM generation_tasks WHERE task_id = ? AND user_id = ?",
+                        (local_task_id, user.id),
+                    )
+                    row = await cursor.fetchone()
+                    request_data = {}
+                    if row and row["request_data"]:
+                        try:
+                            request_data = json.loads(row["request_data"])
+                        except Exception:
+                            request_data = {}
+                    request_data = _merge_task_id_aliases(
+                        request_data,
+                        local_task_id,
+                        provider_task_id,
+                    )
+                    await db.execute(
+                        "UPDATE generation_tasks SET request_data = ? WHERE task_id = ? AND user_id = ?",
+                        (json.dumps(request_data, ensure_ascii=False), local_task_id, user.id),
+                    )
+                    await db.commit()
         else:
             result_bytes = bytes(result)
+            provider_task_id = ""
         saved_url = save_uploaded_file(result_bytes, "png")
         await complete_video_task(local_task_id, saved_url)
         return {
             "status": "done",
             "task_id": local_task_id,
+            "provider_task_id": provider_task_id,
             "result_bytes": result_bytes,
             "saved_url": saved_url,
             "runtime_img_service": runtime_img_service,
@@ -1368,7 +1818,7 @@ async def _start_image_generation_task(
             img_service,
             runtime_img_service,
             provider_model,
-            error_message,
+            make_user_friendly_generation_error(error_message),
         )
     await complete_video_task(local_task_id, None)
     return {
@@ -1476,6 +1926,20 @@ async def select_model_wan_27(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Wan 2.7 Pro выбран")
 
 
+def _repeat_source_prompt(request_data: dict, task) -> str:
+    """Restore a repeat prompt from legacy request payloads safely.
+
+    Older generation rows can contain an explicit but empty ``prompt`` key in
+    ``request_data`` while the canonical prompt is still stored on the task.
+    ``dict.get(key, fallback)`` does not fall back for empty strings, so repeat
+    flows must use truthy/non-blank fallback semantics here.
+    """
+    request_prompt = str(request_data.get("prompt") or "")
+    if request_prompt.strip():
+        return request_prompt
+    return str(getattr(task, "prompt", "") or "")
+
+
 async def _restore_image_task_to_state(
     task,
     state: FSMContext,
@@ -1487,6 +1951,11 @@ async def _restore_image_task_to_state(
     if not task or task.type != "image":
         return False, "Не удалось найти данные задачи."
 
+    task = await _classify_repeat_image_task(task)
+    if generation_has_private_recipe(task):
+        include_references = False
+        hide_prompt = True
+
     try:
         request_data = json.loads(task.request_data) if task.request_data else {}
     except Exception:
@@ -1494,11 +1963,19 @@ async def _restore_image_task_to_state(
 
     img_service = request_data.get("img_service", task.model or "banana_pro")
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
-    original_reference_images = _source_reference_images_from_request(request_data)
+    if getattr(task, "source_feed_gen_id", None):
+        hidden_refs, _ = await _image_repeat_private_context(task, task.user_id, fresh_repeat=True)
+        request_data = {**request_data, "private_repeat_reference_images": hidden_refs}
+    else:
+        hidden_refs = (generation_repeat_reference_selection(task)
+                       if not include_references and not generation_has_private_recipe(task) else [])
+    original_reference_images = (_snapshot_reference_images(
+        request_data.get("source_reference_images") or request_data.get("reference_images", [])
+    ) if generation_has_private_recipe(task) else _source_reference_images_from_request(request_data))
     img_quality = request_data.get("img_quality", "2K")
     img_nsfw_checker = bool(request_data.get("img_nsfw_checker", False))
     nsfw_enabled = bool(request_data.get("nsfw_enabled", False))
-    prompt = request_data.get("prompt", task.prompt or "")
+    prompt = _repeat_source_prompt(request_data, task)
 
     await state.clear()
     available_reference_images, missing_reference_images = _available_reference_images(
@@ -1512,6 +1989,7 @@ async def _restore_image_task_to_state(
         "img_count": 1,
         "reference_images": reference_images,
         "img_quality": img_quality,
+        **_seedream55_repeat_launch_options(img_service, request_data),
         "img_nsfw_checker": img_nsfw_checker,
         "nsfw_enabled": nsfw_enabled,
         "preset_id": "new",
@@ -1524,9 +2002,10 @@ async def _restore_image_task_to_state(
             {
                 "repeat_source_task_id": repeat_source_task_id,
                 "repeat_prompt": prompt,
-                "repeat_prompt_hidden": bool(hide_prompt),
+                "repeat_prompt_hidden": bool(hide_prompt or getattr(task, "source_feed_gen_id", None)),
                 "repeat_unit_cost": task.cost or 0,
                 "repeat_original_ref_count": len(original_reference_images),
+                "repeat_private_reference_fingerprint": _private_repeat_fingerprint(hidden_refs),
                 "repeat_inherited_reference_count": len(reference_images),
                 "repeat_user_references_replaced": False,
             }
@@ -1570,6 +2049,21 @@ _GROK_V15_VIDEO_RATIOS = {
     "2:3",
 }
 _GROK_VIDEO_MODELS = {"grok_imagine", "grok_imagine_v15"}
+
+
+async def _normalize_grok_video_state(state: FSMContext) -> dict:
+    """Repair legacy text-mode sessions without clearing their media/settings."""
+    data = await state.get_data()
+    model = data.get("v_model")
+    previous_type = data.get("v_type")
+    if model in _GROK_VIDEO_MODELS and previous_type != "imgtxt":
+        data = await state.update_data(v_type="imgtxt")
+        logger.info(
+            "Grok video input mode normalized: model=%s previous_type=%s type=imgtxt",
+            model,
+            previous_type,
+        )
+    return data
 
 
 def _grok_video_ratio_from_image_task(task, model: str = "grok_imagine") -> str:
@@ -2166,6 +2660,21 @@ async def _show_repeat_image_screen(
 ) -> None:
     data = await state.get_data()
     task_id = str(data.get("repeat_source_task_id") or "")
+    actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
+    if actor_id is not None and task_id:
+        unit_cost = await _resolve_repeat_image_unit_cost(
+            int(actor_id),
+            str(data.get("img_service") or "banana_pro"),
+            str(data.get("img_quality") or "2K"),
+            data.get("repeat_unit_cost"),
+            **_seedream55_repeat_quote_options(
+                str(data.get("img_service") or "banana_pro"),
+                list(data.get("reference_images") or []), data,
+            ),
+        )
+        if unit_cost != data.get("repeat_unit_cost"):
+            await state.update_data(repeat_unit_cost=unit_cost)
+            data = {**data, "repeat_unit_cost": unit_cost}
     reference_count = len(data.get("reference_images") or [])
     inherited_ref_count = int(data.get("repeat_inherited_reference_count") or 0)
     text = _repeat_image_text(data, task_id)
@@ -2210,7 +2719,7 @@ async def _ensure_repeat_image_state(
         state,
         include_references=False,
         repeat_source_task_id=task_id,
-        hide_prompt=bool(task and task.is_public_feed and task.user_id != user.id),
+        hide_prompt=_repeat_source_prompt_hidden(task, user.id),
     )
 
 
@@ -2218,13 +2727,13 @@ async def _resolve_repeat_image_task(raw_task_id: str):
     task_id = str(raw_task_id or "").strip()
     task = await get_task_by_id(task_id)
     if task or not task_id.isdigit():
-        return task_id, task
+        return task_id, await _classify_repeat_image_task(task)
 
     card = await get_feed_generation_card(task_id)
     resolved_task_id = str((card or {}).get("task_id") or "").strip()
     if not resolved_task_id or resolved_task_id == task_id:
         return task_id, None
-    return resolved_task_id, await get_task_by_id(resolved_task_id)
+    return resolved_task_id, await _classify_repeat_image_task(await get_task_by_id(resolved_task_id))
 
 
 @router.callback_query(F.data.startswith("repeat_image_"))
@@ -2234,13 +2743,11 @@ async def repeat_image_generation(callback: types.CallbackQuery, state: FSMConte
     task_id, task = await _resolve_repeat_image_task(task_id)
     user = await get_or_create_user(callback.from_user.id)
 
-    hide_prompt = bool(task and task.is_public_feed and task.user_id != user.id)
-    # Если референсы скрыты — не подтягиваем их при повторе
-    refs_hidden = bool(task and task.is_public_feed and task.user_id != user.id and not task.feed_references_visible)
+    hide_prompt = _repeat_source_prompt_hidden(task, user.id)
     restored, error_message = await _restore_image_task_to_state(
         task,
         state,
-        include_references=not refs_hidden,
+        include_references=_can_inherit_repeat_source_references(task, user.id),
         repeat_source_task_id=task_id,
         hide_prompt=hide_prompt,
     )
@@ -2365,7 +2872,7 @@ async def repeat_image_show_changes_hint(callback: types.CallbackQuery, state: F
 async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMContext):
     """Launches repeat generation after explicit user confirmation."""
     task_id = callback.data.replace("repeat_run_", "", 1)
-    task = await get_task_by_id(task_id)
+    task_id, task = await _resolve_repeat_image_task(task_id)
 
     if not task or task.type != "image":
         await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
@@ -2385,7 +2892,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
     prompt = (
         data.get("repeat_prompt")
         if state_matches_repeat and data.get("repeat_prompt")
-        else request_data.get("prompt", task.prompt or "")
+        else _repeat_source_prompt(request_data, task)
     )
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     if state_matches_repeat:
@@ -2394,16 +2901,49 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             for ref in _snapshot_reference_images(data.get("reference_images", []))
             if not is_reference_contact_sheet_url(ref)
         ]
-    elif task.user_id == user.id:
+    elif _can_inherit_repeat_source_references(task, user.id):
         raw_reference_images = _source_reference_images_from_request(request_data)
     else:
         raw_reference_images = []
-    reference_images, missing_reference_images = _available_reference_images(
-        raw_reference_images
-    )
+    private_refs, source_feed_gen_id = await _image_repeat_private_context(task, user.id, fresh_repeat=True)
+    if generation_has_private_recipe(task):
+        # A stale/legacy FSM must not bypass the non-transitive child boundary.
+        inherited = {reference_source_identity(ref) for ref in _snapshot_reference_images(
+            request_data.get("source_reference_images") or request_data.get("reference_images", [])
+        )}
+        from bot.services.media_input_utils import reference_upload_owner_telegram_id
+
+        raw_reference_images = [
+            ref for ref in raw_reference_images
+            if reference_source_identity(ref) not in inherited
+            or reference_upload_owner_telegram_id(ref) == callback.from_user.id
+        ]
+    if state_matches_repeat and data.get("repeat_private_reference_fingerprint") not in (
+        None, _private_repeat_fingerprint(private_refs)
+    ):
+        await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
+        return
+    if not await validate_private_repeat_reference_access(
+        source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
+    ):
+        await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
+        return
+    try:
+        merged_references = _merge_repeat_private_reference_slots(request_data, raw_reference_images, private_refs)
+    except ValueError:
+        await callback.answer("Добавьте фото для каждого заменяемого референса.", show_alert=True)
+        return
+    reference_images, missing_reference_images = _available_reference_images(merged_references)
     img_quality = request_data.get("img_quality", "2K")
     img_nsfw_checker = bool(request_data.get("img_nsfw_checker", False))
     nsfw_enabled = bool(request_data.get("nsfw_enabled", False))
+    unit_cost = await _resolve_repeat_image_unit_cost(
+        callback.from_user.id,
+        img_service,
+        img_quality,
+        task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
+    )
 
     if missing_reference_images:
         await state.update_data(
@@ -2411,7 +2951,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             img_service=img_service,
             img_ratio=img_ratio,
             img_count=1,
-            reference_images=reference_images,
+            reference_images=[ref for ref in reference_images if ref not in private_refs],
             img_quality=img_quality,
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
@@ -2420,7 +2960,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             repeat_source_task_id=task_id,
             repeat_prompt=prompt,
             repeat_prompt_hidden=bool(data.get("repeat_prompt_hidden")),
-            repeat_unit_cost=task.cost or 0,
+            repeat_unit_cost=unit_cost,
             repeat_original_ref_count=len(raw_reference_images),
             repeat_missing_ref_count=len(missing_reference_images),
         )
@@ -2431,12 +2971,21 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         )
         return
 
-    if img_service in {"grok_imagine_i2i", "seedream_edit"} and not reference_images:
+    if generation_has_private_recipe(task) and (
+        request_data.get("source_reference_images") or request_data.get("reference_images")
+    ) and not reference_images:
+        await callback.answer("Добавьте свои фото для повтора.", show_alert=True)
+        await state.set_state(GenerationStates.uploading_reference_images)
+        return
+
+    if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели сначала отправьте фото.", show_alert=True)
         await state.set_state(GenerationStates.uploading_reference_images)
         return
 
-    unit_cost = task.cost or 0
+    if len(reference_images) > _get_max_image_references(img_service):
+        await callback.answer("Слишком много референсов для выбранной модели.", show_alert=True)
+        return
     is_admin = config.is_admin(callback.from_user.id)
     if unit_cost > 0 and not is_admin:
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
@@ -2449,7 +2998,6 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
 
     callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
     model_label = get_image_model_label(img_service)
-    source_feed_gen_id = task.id if task.is_public_feed and task.user_id != user.id else None
     progress_message = await callback.message.answer(
         "🔁 <b>Повторяю генерацию</b>\n"
         f"• Модель: <code>{model_label}</code>\n"
@@ -2463,7 +3011,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             await progress_message.edit_text(
                 "🔁 <b>Повтор поставлен в запуск</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
-                f"• ID: <code>{local_task_id}</code>\n"
+                f"• ID задачи: <code>{local_task_id}</code>\n"
                 f"• Формат: <code>{img_ratio.replace(':', '∶')}</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
                 "Жду ответ провайдера.",
@@ -2482,12 +3030,15 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             reference_images=reference_images,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            **_seedream55_repeat_launch_options(img_service, request_data),
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=callback_url,
             source_feed_gen_id=source_feed_gen_id,
-            parent_generation_id=source_feed_gen_id,
-            action_type="repeat" if source_feed_gen_id else None,
+            parent_generation_id=task.id if source_feed_gen_id or generation_has_private_recipe(task) else None,
+            private_repeat_reference_images=private_refs,
+            private_recipe=generation_has_private_recipe(task),
+            action_type="repeat" if source_feed_gen_id or generation_has_private_recipe(task) else None,
             on_task_created=notify_local_task_created,
         )
         await progress_message.delete()
@@ -2509,7 +3060,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             await callback.message.answer(
                 "🚀 <b>Повторная генерация запущена</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
-                f"• ID: <code>{public_task_id}</code>\n"
+                f"• ID задачи: <code>{public_task_id}</code>\n"
                 f"{provider_id_line}"
                 f"• Списано: <code>{unit_cost}</code>🍌 {'(админ бесплатно)' if is_admin else ''}\n\n"
                 "Результат придёт в этот чат.",
@@ -2530,7 +3081,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 caption=(
                     "✅ <b>Повтор готов</b>\n"
                     f"• Модель: <code>{model_label}</code>\n"
-                    f"• ID: <code>{launch_result['task_id']}</code>\n"
+                    f"• ID задачи: <code>{launch_result['task_id']}</code>\n"
                     f"• Списано: <code>{unit_cost}</code>🍌 {'(админ бесплатно)' if is_admin else ''}"
                 ),
                 parse_mode="HTML",
@@ -2549,7 +3100,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 prompt,
                 task_id=launch_result["task_id"],
                 model_label=model_label,
-                hidden=bool(data.get("repeat_prompt_hidden")),
+                hidden=bool(source_feed_gen_id or data.get("repeat_prompt_hidden")),
             )
         else:
             if unit_cost > 0 and not is_admin:
@@ -2563,8 +3114,8 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             await callback.answer("Повтор запускаю")
         except TelegramBadRequest:
             pass  # stale callback — ignore
-    except Exception:
-        logger.exception("Repeat image generation failed")
+    except Exception as exc:  # noqa: BLE001 - generation boundary refunds without leaking provider details
+        logger.warning("Repeat image generation failed: exception_type=%s", type(exc).__name__)
         if unit_cost > 0 and not is_admin:
             await add_credits(callback.from_user.id, unit_cost)
         try:
@@ -2579,9 +3130,92 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
 
 @router.callback_query(F.data.startswith("repeat_result_"))
 async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMContext):
-    """Быстрый повтор генерации изображения с теми же параметрами (из кнопки «🔁 Повторить»)."""
+    """Показывает подтверждение перед повтором: без списаний и запуска сразу."""
     task_id = callback.data.replace("repeat_result_", "", 1)
-    task = await get_task_by_id(task_id)
+    task_id, task = await _resolve_repeat_image_task(task_id)
+
+    if not task or task.type != "image":
+        await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
+        return
+
+    try:
+        request_data = json.loads(task.request_data) if task.request_data else {}
+    except Exception:
+        await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
+        return
+
+    user = await get_or_create_user(callback.from_user.id)
+    if generation_has_private_recipe(task):
+        restored, error = await _restore_image_task_to_state(
+            task, state, include_references=False, repeat_source_task_id=task_id, hide_prompt=True,
+        )
+        if restored:
+            await _show_repeat_image_screen(callback, state)
+            await callback.answer("Выберите свои фото для повтора")
+        else:
+            await callback.answer(error or "Не удалось открыть повтор.", show_alert=True)
+        return
+
+    img_service = request_data.get("img_service", task.model or "banana_pro")
+    img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
+    img_quality = request_data.get("img_quality", "2K")
+    is_admin = config.is_admin(callback.from_user.id)
+    if task.user_id == user.id:
+        reference_images = _source_reference_images_from_request(request_data)
+    else:
+        reference_images = []
+    reference_images, missing_reference_images = _available_reference_images(reference_images)
+    if missing_reference_images:
+        reference_images = []
+    unit_cost = await _resolve_repeat_image_unit_cost(
+        callback.from_user.id,
+        img_service,
+        img_quality,
+        task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
+    )
+
+    cost_line = "бесплатно" if unit_cost <= 0 or is_admin else f"{unit_cost}🍌"
+    warning_line = ""
+    if unit_cost > 0 and not is_admin:
+        if not await check_can_afford(callback.from_user.id, unit_cost):
+            await callback.answer("Недостаточно бананов для повтора.", show_alert=True)
+            return
+        warning_line = "\nБананы спишутся только после подтверждения."
+
+    model_label = get_image_model_label(img_service)
+    builder = InlineKeyboardBuilder()
+    builder.button(text=f"✅ Запустить за {cost_line}", callback_data=f"repeat_run_confirm_{task_id}")
+    builder.button(text="❌ Отмена", callback_data=f"repeat_run_cancel_{task_id}")
+    builder.adjust(1, 1)
+
+    await callback.message.answer(
+        "🔁 <b>Повторить эту генерацию?</b>\n"
+        f"• Модель: <code>{model_label}</code>\n"
+        f"• Формат: <code>{img_ratio.replace(':', '∶')}</code>\n"
+        f"• Референсы: <code>{len(reference_images)}</code>\n"
+        f"• Цена: <code>{cost_line}</code>"
+        f"{warning_line}",
+        parse_mode="HTML",
+        reply_markup=builder.as_markup(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("repeat_run_cancel_"))
+async def quick_repeat_image_cancel(callback: types.CallbackQuery, state: FSMContext):
+    try:
+        await callback.message.edit_text("❌ Повтор отменён. Бананы не списывались.")
+    except TelegramBadRequest:
+        pass
+    await callback.answer("Отменено")
+
+
+@router.callback_query(F.data.startswith("repeat_run_confirm_"))
+async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMContext):
+    """Запускает повтор только после явного подтверждения пользователя."""
+    task_id = callback.data.replace("repeat_run_confirm_", "", 1)
+    task_id, task = await _resolve_repeat_image_task(task_id)
 
     if not task or task.type != "image":
         await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
@@ -2595,27 +3229,58 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
 
     user = await get_or_create_user(callback.from_user.id)
 
+    if generation_has_private_recipe(task):
+        restored, error = await _restore_image_task_to_state(
+            task, state, include_references=False, repeat_source_task_id=task_id, hide_prompt=True,
+        )
+        if restored:
+            await _show_repeat_image_screen(callback, state)
+            await callback.answer("Выберите свои фото для повтора")
+        else:
+            await callback.answer(error or "Не удалось открыть повтор.", show_alert=True)
+        return
+
     img_service = request_data.get("img_service", task.model or "banana_pro")
-    prompt = request_data.get("prompt", task.prompt or "")
+    prompt = _repeat_source_prompt(request_data, task)
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     img_quality = request_data.get("img_quality", "2K")
     img_nsfw_checker = bool(request_data.get("img_nsfw_checker", False))
     nsfw_enabled = bool(request_data.get("nsfw_enabled", False))
-
     if task.user_id == user.id:
         reference_images = _source_reference_images_from_request(request_data)
     else:
         reference_images = []
 
+    private_refs, source_feed_gen_id = await _image_repeat_private_context(task, user.id, fresh_repeat=True)
+    if not await validate_private_repeat_reference_access(
+        source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
+    ):
+        await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
+        return
+    try:
+        reference_images = _merge_repeat_private_reference_slots(request_data, reference_images, private_refs)
+    except ValueError:
+        await callback.answer("Добавьте фото для каждого заменяемого референса.", show_alert=True)
+        return
     reference_images, missing_reference_images = _available_reference_images(reference_images)
     if missing_reference_images:
-        reference_images = []
+        await callback.answer("Часть исходных фото уже недоступна. Добавьте фото заново.", show_alert=True)
+        return
 
-    if img_service in {"grok_imagine_i2i", "seedream_edit"} and not reference_images:
+    if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели нужны референсы, а они уже не доступны.", show_alert=True)
         return
 
-    unit_cost = task.cost or 0
+    if len(reference_images) > _get_max_image_references(img_service):
+        await callback.answer("Слишком много референсов для выбранной модели.", show_alert=True)
+        return
+    unit_cost = await _resolve_repeat_image_unit_cost(
+        callback.from_user.id,
+        img_service,
+        img_quality,
+        task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
+    )
     is_admin = config.is_admin(callback.from_user.id)
     if unit_cost > 0 and not is_admin:
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
@@ -2628,7 +3293,6 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
 
     callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
     model_label = get_image_model_label(img_service)
-    source_feed_gen_id = task.id if task.is_public_feed and task.user_id != user.id else None
 
     progress_message = await callback.message.answer(
         "🔁 <b>Повторяю генерацию</b>\n"
@@ -2643,7 +3307,7 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
             await progress_message.edit_text(
                 "🔁 <b>Повтор поставлен в запуск</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
-                f"• ID: <code>{local_task_id}</code>\n"
+                f"• ID задачи: <code>{local_task_id}</code>\n"
                 f"• Формат: <code>{img_ratio.replace(':', '∶')}</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
                 "Жду ответ провайдера.",
@@ -2662,12 +3326,15 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
             reference_images=reference_images,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            **_seedream55_repeat_launch_options(img_service, request_data),
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=callback_url,
             source_feed_gen_id=source_feed_gen_id,
-            parent_generation_id=source_feed_gen_id,
-            action_type="repeat" if source_feed_gen_id else None,
+            parent_generation_id=task.id if source_feed_gen_id or generation_has_private_recipe(task) else None,
+            private_repeat_reference_images=private_refs,
+            private_recipe=generation_has_private_recipe(task),
+            action_type="repeat" if source_feed_gen_id or generation_has_private_recipe(task) else None,
             on_task_created=notify_local_task_created,
         )
         await progress_message.delete()
@@ -2689,7 +3356,7 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
             await callback.message.answer(
                 "🚀 <b>Повторная генерация запущена</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
-                f"• ID: <code>{public_task_id}</code>\n"
+                f"• ID задачи: <code>{public_task_id}</code>\n"
                 f"{provider_id_line}"
                 f"• Списано: <code>{unit_cost}</code>🍌 {'(админ бесплатно)' if is_admin else ''}\n\n"
                 "Результат придёт в этот чат.",
@@ -2710,7 +3377,7 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
                 caption=(
                     "✅ <b>Повтор готов</b>\n"
                     f"• Модель: <code>{model_label}</code>\n"
-                    f"• ID: <code>{launch_result['task_id']}</code>\n"
+                    f"• ID задачи: <code>{launch_result['task_id']}</code>\n"
                     f"• Списано: <code>{unit_cost}</code>🍌 {'(админ бесплатно)' if is_admin else ''}"
                 ),
                 parse_mode="HTML",
@@ -2742,8 +3409,8 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
             await callback.answer("Повтор запускаю")
         except TelegramBadRequest:
             pass
-    except Exception:
-        logger.exception("Quick repeat image generation failed")
+    except Exception as exc:  # noqa: BLE001 - generation boundary refunds without leaking provider details
+        logger.warning("Quick repeat image generation failed: exception_type=%s", type(exc).__name__)
         if unit_cost > 0 and not is_admin:
             await add_credits(callback.from_user.id, unit_cost)
         try:
@@ -2764,6 +3431,16 @@ async def quick_repeat_video_result(callback: types.CallbackQuery, state: FSMCon
 
     if not task or task.type != "video":
         await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
+        return
+
+    from bot.genjutsu.feed import redirect_legacy_repeat
+
+    if await redirect_legacy_repeat(callback, task):
+        return
+
+    from bot.handlers.miniapp_video_continuity_compat import redirect_typed_video_repeat
+
+    if await redirect_typed_video_repeat(callback, task):
         return
 
     try:
@@ -2794,8 +3471,18 @@ async def quick_repeat_video_result(callback: types.CallbackQuery, state: FSMCon
 
     reference_images, _ = _available_reference_images(reference_images)
 
-    unit_cost = task.cost or 0
-    is_admin = config.is_admin(callback.from_user.id)
+    billing_quote = None
+    if preset_manager.normalize_video_model_key(v_model) in {"seedance_2", "seedance_2_5"}:
+        pricing_quality = request_data.get("seedance25_resolution", "720p") if v_model == "seedance_2_5" else None
+        try:
+            billing_quote = await quote_video_for_actor(
+                callback.from_user.id, v_model, v_duration, pricing_quality, reference_videos,
+            )
+        except ValueError:
+            await callback.answer('Видеореференс устарел или недоступен. Загрузите видео заново.', show_alert=True)
+            return
+    unit_cost = billing_quote.cost if billing_quote else (task.cost or 0)
+    is_admin = billing_quote.charge_cost == 0 if billing_quote else config.is_admin(callback.from_user.id)
     if unit_cost > 0 and not is_admin:
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
         if not can_afford:
@@ -2805,16 +3492,17 @@ async def quick_repeat_video_result(callback: types.CallbackQuery, state: FSMCon
             await callback.answer("Не удалось списать бананы.", show_alert=True)
             return
 
+    launch_observation = {}
     model_label = get_video_model_label(v_model)
-    progress_message = await callback.message.answer(
-        "🔁 <b>Повторяю генерацию видео</b>\n"
-        f"• Модель: <code>{model_label}</code>\n"
-        f"• Длительность: <code>{v_duration}с</code>\n"
-        f"• Формат: <code>{v_ratio.replace(':', '∶')}</code>",
-        parse_mode="HTML",
-    )
-
     try:
+        progress_message = await callback.message.answer(
+            "🔁 <b>Повторяю генерацию видео</b>\n"
+            f"• Модель: <code>{model_label}</code>\n"
+            f"• Длительность: <code>{v_duration}с</code>\n"
+            f"• Формат: <code>{v_ratio.replace(':', '∶')}</code>",
+            parse_mode="HTML",
+        )
+
         # Перенаправляем в общую логику запуска видео через state
         await state.update_data(
             generation_type="video",
@@ -2848,10 +3536,14 @@ async def quick_repeat_video_result(callback: types.CallbackQuery, state: FSMCon
         )
 
         await progress_message.delete()
-        await run_no_preset_video_from_callback(callback, state, prompt, unit_cost, is_admin)
+        await run_no_preset_video_from_callback(
+            callback, state, prompt, unit_cost, is_admin, billing_quote=billing_quote,
+            _launch_observation=launch_observation,
+        )
     except Exception:
         logger.exception("Quick repeat video generation failed")
-        if unit_cost > 0 and not is_admin:
+        if unit_cost > 0 and not is_admin and not launch_observation.get("accepted") and not launch_observation.get("refund_attempted"):
+            launch_observation["refund_attempted"] = True
             await add_credits(callback.from_user.id, unit_cost)
         try:
             await progress_message.delete()
@@ -2870,7 +3562,13 @@ async def show_main_img_banana_pro(callback: types.CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data == "main_img_banana_2")
 async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    await _open_image_model_from_main(callback, state, model="banana_2")
+    """Start a fresh public Banana 2.1 photo flow from the main menu."""
+    await state.set_data({
+        **_default_image_flow_data(img_flow_step="upload_refs"),
+        "img_service": "banana_2",
+    })
+    await _show_image_references_screen(callback, state)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "main_img_nano_banana_2_lite")
@@ -3284,7 +3982,7 @@ async def _show_video_creation_screen(
     Показывает единый экран создания видео с параметрами и промптом.
     Используется после загрузки референсов или при пропуске.
     """
-    data = await state.get_data()
+    data = await _normalize_grok_video_state(state)
 
     # Получаем текущие параметры
     current_v_type = data.get("v_type", "text")
@@ -3538,7 +4236,8 @@ async def _show_video_creation_screen(
             "финальную длину ролика.</i>"
         )
 
-    keyboard = _build_video_creation_keyboard(data)
+    actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
+    keyboard = _build_video_creation_keyboard(data, tariff=await get_actor_tariff(actor_id))
 
     # Используем edit для callback, send для message
     try:
@@ -3593,8 +4292,10 @@ async def _show_video_creation_screen(
     )
 
 
-def _build_video_creation_keyboard(data: dict):
+def _build_video_creation_keyboard(data: dict, *, tariff: str = "standard"):
     return get_create_video_keyboard(
+        tariff=tariff,
+        current_video_references=data.get("v_reference_videos", []),
         current_v_type=data.get("v_type", "text"),
         current_model=data.get("v_model", "v3_std"),
         current_duration=data.get("v_duration", 5),
@@ -3780,37 +4481,61 @@ def _build_video_run_summary(
     return " | ".join(parts)
 
 
-def _build_image_creation_text(data: dict) -> str:
+def _build_image_creation_text(
+    data: dict,
+    *,
+    tariff: str = "standard",
+) -> str:
     current_service = data.get("img_service", "banana_pro")
     current_ratio = data.get(
         "img_ratio",
         "auto" if current_service == "flux_pro" else "1:1",
     )
-    current_count = data.get("img_count", 1)
     reference_images = data.get("reference_images", [])
     nsfw_enabled = data.get("nsfw_enabled", False)
     img_quality = data.get("img_quality", "2K")
     img_nsfw_checker = data.get("img_nsfw_checker", False)
     ratio_label = current_ratio.replace(":", "∶")
     # nano_quality_cost_display_v1
-    unit_cost = _resolve_image_unit_cost(current_service, img_quality)
-    total_cost = unit_cost * current_count
+    seedream55_quote_options = (
+        {
+            "reference_count": len(reference_images),
+            "max_images": int(data.get("img_layers_max_images", 30)),
+        }
+        if current_service in {"seedream_55", "seedream_55_layers"} else {}
+    )
+    unit_cost = (
+        _resolve_image_unit_cost(current_service, img_quality, tariff=tariff, **seedream55_quote_options)
+        if tariff == "creator"
+        else _resolve_image_unit_cost(current_service, img_quality, **seedream55_quote_options)
+    )
 
     info_lines = [
         f"• Модель: <code>{get_image_model_label(current_service)}</code>",
         f"• Формат: <code>{ratio_label}</code>",
-        f"• Количество: <code>{current_count}</code>",
-        f"• Стоимость: <code>{unit_cost}🍌 × {current_count} = {total_cost}🍌</code>",
+        ("• Результат: <code>несколько слоёв</code>" if current_service == "seedream_55_layers"
+         else "• Результат: <code>1 изображение</code>"),
+        f"• Стоимость: <code>{unit_cost}🍌</code>",
     ]
     if reference_images:
         info_lines.append(f"• Референсы: <code>{len(reference_images)}</code>")
-    elif current_service in {"flux_pro", "seedream_5_pro"}:
+    elif current_service in {"flux_pro", "seedream_5_pro", "seedream_55"}:
         info_lines.append("• Референсы: <code>0 (text-to-image)</code>")
-    if current_service in {"seedream_edit", "seedream_5_pro"}:
+    if current_service in {"seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         info_lines.append(f"• Quality: <code>{img_quality}</code>")
+    if current_service in {"seedream_55", "seedream_55_layers"}:
+        info_lines.append(f"• Файл: <code>{data.get('img_output_format', 'png')}</code>")
+    if current_service == "seedream_55":
+        info_lines.append(f"• Фон: <code>{data.get('img_background', 'auto')}</code>")
+    if current_service == "seedream_55_layers":
+        info_lines.append(f"• Лимит слоёв: <code>{data.get('img_layers_max_images', 30)}</code>")
+        info_lines.append(f"• Распознавание текста: <code>{'да' if data.get('img_layers_text_recognition') else 'нет'}</code>")
+        info_lines.append("• Стоимость — резерв до подтверждения числа слоёв")
 
     prompt_hint = (
-        "Опишите, что нужно изменить на загруженном изображении."
+        "Опишите, какие части исходной картинки нужно отделить. Или отправьте «Авто»."
+        if current_service == "seedream_55_layers"
+        else "Опишите, что нужно изменить на загруженном изображении."
         if current_service == "seedream_edit"
         else (
             "Опишите, что хотите создать с нуля или как переработать загруженные фото."
@@ -3849,6 +4574,7 @@ async def _show_image_model_selection_screen(
         else None
     )
     user_credits = await get_user_credits(user_id) if user_id else 0
+    tariff = await get_actor_tariff(user_id) if user_id else "standard"
     max_refs = _get_max_image_references(current_service)
     text = (
         "🖼 <b>Создание фото</b>\n"
@@ -3857,7 +4583,11 @@ async def _show_image_model_selection_screen(
         "Сначала выберите модель.\n"
         "После этого бот покажет следующий шаг: референсы или настройки."
     )
-    keyboard = get_image_model_selection_keyboard(current_service)
+    keyboard = (
+        get_image_model_selection_keyboard(current_service, tariff=tariff)
+        if tariff == "creator"
+        else get_image_model_selection_keyboard(current_service)
+    )
 
     try:
         if isinstance(message_or_callback, types.CallbackQuery):
@@ -3906,7 +4636,7 @@ async def _show_image_references_screen(
             else (
                 "Для <b>Seedream 5 Pro</b> фото не обязательны.\n"
                 "Без фото модель работает как text-to-image, а с фото переключается в image-to-image.\n\n"
-                if current_service == "seedream_5_pro"
+                if current_service in {"seedream_5_pro", "seedream_55"}
                 else (
                 "Для <b>Seedream 4.5 Edit</b> нужно хотя бы одно исходное фото.\n"
                 "Можно добавить и дополнительные фото, если это поможет.\n\n"
@@ -3918,6 +4648,16 @@ async def _show_image_references_screen(
         )
         + f"<i>Можно загрузить до {max_refs} фото. Когда всё готово, нажмите «Продолжить».</i>"
     )
+
+    if current_service == "seedream_55_layers":
+        text = (
+            "🖼 <b>Создание фото</b>\n"
+            f"🍌 Баланс: <code>{user_credits}</code> бананов\n\n"
+            "<b>Шаг 2. Референс для режима слоёв</b>\n"
+            "Модель: <code>Seedream 5.5</code>\n\n"
+            "Нужно загрузить <b>ровно одно исходное фото</b>.\n"
+            "Оно будет разложено на независимые слои."
+        )
 
     try:
         if isinstance(message_or_callback, types.CallbackQuery):
@@ -3956,7 +4696,17 @@ async def _show_image_creation_screen(
     intro_text: str = "",
 ):
     data = await state.get_data()
-    text = f"{intro_text}{_build_image_creation_text(data)}"
+    user_id = (
+        message_or_callback.from_user.id
+        if hasattr(message_or_callback, "from_user")
+        else None
+    )
+    tariff = await get_actor_tariff(user_id) if user_id else "standard"
+    text = (
+        f"{intro_text}{_build_image_creation_text(data, tariff=tariff)}"
+        if tariff == "creator"
+        else f"{intro_text}{_build_image_creation_text(data)}"
+    )
     reply_markup = get_create_image_keyboard(
         current_service=data.get("img_service", "banana_pro"),
         current_ratio=data.get("img_ratio", "1:1"),
@@ -4044,7 +4794,8 @@ async def _show_video_model_selection_screen(
         "Сначала выберите модель видео.\n"
         "После этого бот покажет следующий шаг именно для неё."
     )
-    keyboard = get_video_model_selection_keyboard(current_model)
+    actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
+    keyboard = get_video_model_selection_keyboard(current_model, user_id=actor_id, tariff=await get_actor_tariff(actor_id))
 
     try:
         if isinstance(message_or_callback, types.CallbackQuery):
@@ -4328,7 +5079,7 @@ async def handle_img_ref_continue_new(callback: types.CallbackQuery, state: FSMC
 
     if (
         generation_type == "image"
-        and current_service == "seedream_edit"
+        and current_service in {"seedream_edit", "seedream_55_layers"}
         and not reference_images
     ):
         await callback.answer(
@@ -4339,7 +5090,7 @@ async def handle_img_ref_continue_new(callback: types.CallbackQuery, state: FSMC
 
     if generation_type == "video":
         # Сразу показываем единый экран с параметрами и промптом (без подтверждения)
-        await _show_video_creation_screen(callback.message, state)
+        await _show_video_creation_screen(callback, state)
         await callback.answer()
         return
     else:
@@ -4369,6 +5120,17 @@ async def _update_reference_upload_message(bot: Bot, chat_id: int, message_id: i
     )
 
 
+def _saved_reference_preview_bytes(local_path: str) -> bytes:
+    """Build a Telegram-sized preview without modifying the reusable original."""
+    with Image.open(local_path) as image:
+        preview = ImageOps.exif_transpose(image).convert("RGB")
+        preview.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        preview.save(buffer, format="JPEG", quality=85, optimize=True)
+        preview.close()
+    return buffer.getvalue()
+
+
 async def _send_saved_reference_preview(
     target_message: types.Message,
     state: FSMContext,
@@ -4389,7 +5151,7 @@ async def _send_saved_reference_preview(
     caption = (
         f"📚 <b>Сохранённый реф</b>\n"
         f"• {safe_index + 1} из {len(refs)}\n"
-        f"• Файл: <code>{filename[:64]}</code>\n"
+        f"• Файл: <code>{html.escape(filename[:64])}</code>\n"
         f"• Сохранён: <code>{created_at}</code>\n"
         f"• Статус: <code>{'уже добавлен в текущую сессию' if already_selected else 'готов к использованию'}</code>"
     )
@@ -4398,6 +5160,9 @@ async def _send_saved_reference_preview(
         safe_index,
         len(refs),
         already_selected=already_selected,
+        show_categories=True,
+        page_offset=int(data.get('saved_ref_page_offset') or 0),
+        has_next_page=bool(data.get('saved_ref_has_next_page')),
     )
 
     try:
@@ -4418,14 +5183,25 @@ async def _send_saved_reference_preview(
             )
             return None
 
-        with open(local_path, "rb") as f:
-            image_bytes = f.read()
-        return await target_message.answer_photo(
-            photo=types.BufferedInputFile(image_bytes, filename=filename),
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=reply_markup,
-        )
+        try:
+            image_bytes = await asyncio.to_thread(_saved_reference_preview_bytes, local_path)
+            return await target_message.answer_photo(
+                photo=types.BufferedInputFile(image_bytes, filename="reference-preview.jpg"),
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+        except (OSError, ValueError, Image.DecompressionBombError, TelegramBadRequest) as exc:
+            logger.warning(
+                "Saved reference preview unavailable: reference_id=%s reason=%s",
+                ref.id,
+                type(exc).__name__,
+            )
+            return await target_message.answer(
+                caption,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
 
 
 @router.callback_query(F.data == "savedref_noop")
@@ -4444,9 +5220,20 @@ async def close_saved_reference_preview(callback: types.CallbackQuery):
 
 @router.callback_query(F.data == "ref_saved_library")
 async def open_saved_reference_library(callback: types.CallbackQuery, state: FSMContext):
+    from bot.reference_library import list_categories
+
+    folders = await list_categories(callback.from_user.id)
+    await state.update_data(
+        saved_ref_category_id=None, saved_ref_has_categories=bool(folders), saved_ref_page_offset=0, saved_ref_has_next_page=False,
+        saved_ref_return_chat_id=callback.message.chat.id,
+        saved_ref_return_message_id=callback.message.message_id,
+    )
+    if folders:
+        await _show_reference_categories(callback, folders)
+        return
     saved_refs = await list_saved_references(callback.from_user.id, kind="image", limit=50)
     if not saved_refs:
-        await callback.answer("Сохранённых рефов пока нет", show_alert=True)
+        await _show_reference_categories(callback, [])
         return
 
     await state.update_data(
@@ -4454,6 +5241,86 @@ async def open_saved_reference_library(callback: types.CallbackQuery, state: FSM
         saved_ref_return_message_id=callback.message.message_id,
     )
     await _send_saved_reference_preview(callback.message, state, refs=saved_refs, index=0)
+    await callback.answer()
+
+
+async def _show_reference_categories(callback, folders, offset=0):
+    rows = [[types.InlineKeyboardButton(text=f"📁 {folder['name'][:40]}", callback_data=f"savedref_category:{folder['id']}")]
+            for folder in folders[offset:offset + 10]]
+    navigation = []
+    if offset:
+        navigation.append(types.InlineKeyboardButton(text='⬅️', callback_data=f'savedref_cats:{max(0, offset - 10)}'))
+    if offset + 10 < len(folders):
+        navigation.append(types.InlineKeyboardButton(text='➡️', callback_data=f'savedref_cats:{offset + 10}'))
+    if navigation:
+        rows.append(navigation)
+    rows.extend([
+        [types.InlineKeyboardButton(text='Последние загрузки', callback_data='savedref_recent')],
+        [types.InlineKeyboardButton(text='Открыть мини-приложение', web_app=types.WebAppInfo(url=config.mini_app_url))],
+    ])
+    await callback.message.answer('Мои референсы: выберите категорию. Управление папками — в профиле мини-приложения.',
+                                  reply_markup=types.InlineKeyboardMarkup(inline_keyboard=rows))
+    await callback.answer()
+
+
+@router.callback_query((F.data == 'savedref_categories') | F.data.startswith('savedref_cats:'))
+async def show_reference_categories(callback: types.CallbackQuery):
+    from bot.reference_library import list_categories
+
+    raw_offset = callback.data.split(':', 1)[1] if ':' in callback.data else '0'
+    offset = int(raw_offset) if raw_offset.isdigit() else 0
+    await _show_reference_categories(callback, await list_categories(callback.from_user.id), offset=offset)
+
+
+@router.callback_query(F.data.startswith('savedref_category:') | (F.data == 'savedref_recent'))
+async def choose_reference_category(callback: types.CallbackQuery, state: FSMContext):
+    category_id = callback.data.split(':', 1)[1] if ':' in callback.data else None
+    from bot.reference_library import list_category_references
+
+    try:
+        refs = await list_category_references(callback.from_user.id, category_id, limit=21) if category_id else await list_saved_references(callback.from_user.id, kind='image', limit=50)
+    except (PermissionError, ValueError):
+        await callback.answer('Категория недоступна', show_alert=True)
+        return
+    if not refs:
+        await callback.answer('В этой категории пока нет доступных фото', show_alert=True)
+        return
+    await state.update_data(saved_ref_category_id=category_id, saved_ref_page_offset=0,
+                            saved_ref_has_next_page=bool(category_id and len(refs) > 20))
+    await _send_saved_reference_preview(callback.message, state, refs=refs[:20] if category_id else refs, index=0)
+    await callback.answer()
+
+
+async def _saved_refs_for_state(telegram_id, state):
+    from bot.reference_library import list_category_references
+
+    data = await state.get_data()
+    category_id = data.get('saved_ref_category_id')
+    if category_id:
+        try:
+            refs = await list_category_references(telegram_id, category_id, limit=21, offset=int(data.get('saved_ref_page_offset') or 0))
+            await state.update_data(saved_ref_has_next_page=len(refs) > 20)
+            return refs[:20]
+        except (PermissionError, ValueError):
+            return []
+    return await list_saved_references(telegram_id, kind='image', limit=50)
+
+
+@router.callback_query(F.data.startswith('savedref_page:'))
+async def page_saved_reference_category(callback: types.CallbackQuery, state: FSMContext):
+    raw_offset = callback.data.split(':', 1)[1]
+    previous = await state.get_data()
+    if not raw_offset.isdigit() or not previous.get('saved_ref_category_id'):
+        await callback.answer('Откройте категорию заново', show_alert=True)
+        return
+    await state.update_data(saved_ref_page_offset=int(raw_offset))
+    refs = await _saved_refs_for_state(callback.from_user.id, state)
+    if not refs:
+        await state.update_data(saved_ref_page_offset=previous.get('saved_ref_page_offset', 0),
+                                saved_ref_has_next_page=previous.get('saved_ref_has_next_page', False))
+        await callback.answer('Больше фото нет', show_alert=True)
+        return
+    await _send_saved_reference_preview(callback.message, state, refs=refs, index=0)
     await callback.answer()
 
 
@@ -4465,7 +5332,7 @@ async def navigate_saved_reference_library(callback: types.CallbackQuery, state:
         await callback.answer("Не удалось открыть реф", show_alert=True)
         return
 
-    saved_refs = await list_saved_references(callback.from_user.id, kind="image", limit=50)
+    saved_refs = await _saved_refs_for_state(callback.from_user.id, state)
     if not saved_refs:
         await callback.answer("Сохранённых рефов больше нет", show_alert=True)
         try:
@@ -4490,7 +5357,7 @@ async def use_saved_reference_from_library(callback: types.CallbackQuery, state:
         await callback.answer("Не удалось добавить реф", show_alert=True)
         return
 
-    saved_refs = await list_saved_references(callback.from_user.id, kind="image", limit=50)
+    saved_refs = await _saved_refs_for_state(callback.from_user.id, state)
     candidate = next((ref for ref in saved_refs if ref.id == reference_id), None)
     if not candidate:
         await callback.answer("Реф не найден", show_alert=True)
@@ -4542,6 +5409,10 @@ async def delete_saved_reference_from_library(callback: types.CallbackQuery, sta
         await callback.answer("Не удалось удалить реф", show_alert=True)
         return
 
+    from bot.database import get_saved_reference_by_id
+    from bot.services.media_input_utils import reference_source_identity
+
+    removed_reference = await get_saved_reference_by_id(callback.from_user.id, reference_id)
     deleted = await delete_saved_reference(callback.from_user.id, reference_id)
     if not deleted:
         await callback.answer("Реф уже удалён", show_alert=True)
@@ -4549,9 +5420,12 @@ async def delete_saved_reference_from_library(callback: types.CallbackQuery, sta
 
     data = await state.get_data()
     reference_images = list(data.get("reference_images") or [])
-    saved_refs_after = await list_saved_references(callback.from_user.id, kind="image", limit=50)
-    valid_urls = {ref.file_url for ref in saved_refs_after}
-    updated_reference_images = [url for url in reference_images if url in valid_urls]
+    saved_refs_after = await _saved_refs_for_state(callback.from_user.id, state)
+    if not saved_refs_after and data.get('saved_ref_category_id') and data.get('saved_ref_page_offset'):
+        await state.update_data(saved_ref_page_offset=max(0, int(data['saved_ref_page_offset']) - 20))
+        saved_refs_after = await _saved_refs_for_state(callback.from_user.id, state)
+    removed_identity = reference_source_identity(removed_reference.file_url) if removed_reference else None
+    updated_reference_images = [url for url in reference_images if reference_source_identity(url) != removed_identity]
     if len(updated_reference_images) != len(reference_images):
         await state.update_data(reference_images=updated_reference_images)
         return_chat_id = data.get("saved_ref_return_chat_id")
@@ -4646,6 +5520,13 @@ async def handle_video_media_skip(callback: types.CallbackQuery, state: FSMConte
         )
         return
     if current_v_type == "video":
+        existing_video_refs = _clean_unique_urls(data.get("v_reference_videos", []))
+        if current_model == "seedance_2" and existing_video_refs:
+            await callback.answer(
+                "Видео-референс уже загружен. Нажмите «К настройкам», чтобы использовать его.",
+                show_alert=True,
+            )
+            return
         await state.update_data(v_reference_videos=[])
     await state.update_data(video_flow_step="configure")
     await _show_video_creation_screen(callback, state)
@@ -4732,6 +5613,15 @@ async def handle_v_type_text(callback: types.CallbackQuery, state: FSMContext):
         return
 
     updates = {"v_type": "text"}
+    if current_model == "seedance_2":
+        # Explicitly switching Seedance to text-only must not keep stale media.
+        # Otherwise the reference-only normalizer correctly treats text+photos
+        # as a stale photo-mode session and restores imgtxt.
+        updates.update(
+            reference_images=[],
+            v_reference_videos=[],
+            v_image_url=None,
+        )
     if current_model.startswith("veo3"):
         updates["veo_generation_type"] = "TEXT_2_VIDEO"
     await state.update_data(**updates)
@@ -4779,7 +5669,7 @@ async def handle_v_type_video(callback: types.CallbackQuery, state: FSMContext):
 async def handle_vid_ref_continue_new(callback: types.CallbackQuery, state: FSMContext):
     """Продолжает после загрузки видео референсов"""
     await state.update_data(video_flow_step="configure")
-    await _show_video_creation_screen(callback.message, state)
+    await _show_video_creation_screen(callback, state)
     await callback.answer()
 
 
@@ -4962,7 +5852,7 @@ async def _apply_video_model_selection(
         current_v_type = "text"
     if model.startswith("veo3") and current_v_type == "video":
         current_v_type = "text"
-    if model in _GROK_VIDEO_MODELS:
+    if model in _GROK_VIDEO_MODELS or model == "seedance_2":
         current_v_type = "imgtxt"
 
     updates = {
@@ -5193,7 +6083,7 @@ async def handle_model_banana_pro(callback: types.CallbackQuery, state: FSMConte
 
 @router.callback_query(F.data == "model_banana_2")
 async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    """Выбор модели Banana 2."""
+    """Выбор модели Nano Banana 2.1."""
     await state.update_data(img_service="banana_2")
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
@@ -5251,6 +6141,24 @@ async def handle_model_seedream_5_pro(
         img_ratio="1:1",
         img_quality="basic",
         img_nsfw_checker=False,
+    )
+    data = await state.get_data()
+    if data.get("img_flow_step") == "select_model":
+        await state.update_data(img_flow_step="upload_refs")
+        await _show_image_references_screen(callback, state)
+    else:
+        await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"model_seedream_55", "model_seedream_55_layers"}))
+async def handle_model_seedream_55(callback: types.CallbackQuery, state: FSMContext):
+    model = "seedream_55_layers" if callback.data.endswith("_layers") else "seedream_55"
+    await state.update_data(
+        img_service=model, img_ratio="1:1", img_quality="2K",
+        img_nsfw_checker=False, reference_images=[],
+        img_layers_max_images=30, img_layers_text_recognition=False,
+        img_output_format="png", img_background="auto",
     )
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
@@ -5368,20 +6276,84 @@ async def handle_img_ratio_21_9(callback: types.CallbackQuery, state: FSMContext
 
 @router.callback_query(F.data.startswith("img_count_"))
 async def handle_img_count(callback: types.CallbackQuery, state: FSMContext):
-    """Выбор количества изображений для пакетной генерации."""
-    try:
-        img_count = int(callback.data.replace("img_count_", ""))
-    except ValueError:
-        await callback.answer()
-        return
-
-    if img_count not in {1, 2, 4, 6}:
-        await callback.answer()
-        return
-
-    await state.update_data(img_count=img_count)
+    """Legacy quantity buttons now keep standard generation single-image only."""
+    await state.update_data(img_count=1)
     await _show_image_creation_screen(callback, state)
-    await callback.answer(f"Количество: {img_count}")
+    await callback.answer("Обычная генерация создаёт 1 фото")
+
+
+@router.callback_query(F.data == "img_quality_1_5k")
+async def handle_seedream55_quality_1_5k(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if data.get("img_service") not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Этот формат недоступен", show_alert=True)
+        return
+    await state.update_data(img_quality="1.5K")
+    await _show_image_creation_screen(callback, state)
+    await callback.answer("1.5K")
+
+
+@router.callback_query(F.data == "seedream55_toggle_layers_mode")
+async def handle_seedream55_toggle_layers_mode(
+    callback: types.CallbackQuery, state: FSMContext,
+):
+    """Toggle layers inside Seedream 5.5 without a second model-selection button."""
+    data = await state.get_data()
+    current = data.get("img_service")
+    if current not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Режим недоступен для этой модели", show_alert=True)
+        return
+
+    if current == "seedream_55_layers":
+        await state.update_data(img_service="seedream_55", img_ratio="1:1")
+        await _show_image_creation_screen(callback, state)
+    else:
+        reference_images = data.get("reference_images") or []
+        if len(reference_images) > 1:
+            await callback.answer(
+                "Для разделения на слои оставьте ровно одно исходное фото.",
+                show_alert=True,
+            )
+            return
+        await state.update_data(img_service="seedream_55_layers", img_ratio="1:1")
+        if not reference_images:
+            await state.update_data(img_flow_step="upload_refs")
+            await _show_image_references_screen(callback, state)
+        else:
+            await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({
+    "seedream55_toggle_format", "seedream55_cycle_background",
+    "seedream55_cycle_layers", "seedream55_toggle_text",
+}))
+async def handle_seedream55_options(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    model = data.get("img_service")
+    if model not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Настройка недоступна", show_alert=True)
+        return
+    if callback.data == "seedream55_toggle_format":
+        new_format = "jpeg" if data.get("img_output_format", "png") == "png" else "png"
+        await state.update_data(img_output_format=new_format,
+                                img_background="auto" if new_format == "jpeg" else data.get("img_background", "auto"))
+    elif callback.data == "seedream55_cycle_background":
+        if model == "seedream_55":
+            current = str(data.get("img_background", "auto"))
+            backgrounds = ("auto", "transparent", "opaque")
+            next_bg = backgrounds[(backgrounds.index(current) + 1) % len(backgrounds)] if current in backgrounds else "auto"
+            await state.update_data(img_background=next_bg,
+                                    img_output_format="png" if next_bg == "transparent" else data.get("img_output_format", "png"))
+    elif callback.data == "seedream55_cycle_layers":
+        if model == "seedream_55_layers":
+            values = (5, 10, 30, 100)
+            old = data.get("img_layers_max_images", 30)
+            await state.update_data(img_layers_max_images=values[(values.index(old) + 1) % len(values)] if old in values else 30)
+    elif callback.data == "seedream55_toggle_text" and model == "seedream_55_layers":
+        await state.update_data(img_layers_text_recognition=not bool(data.get("img_layers_text_recognition", False)))
+    await _show_image_creation_screen(callback, state)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "img_quality_basic")
@@ -5417,24 +6389,20 @@ def save_uploaded_file(file_bytes: bytes, file_ext: str = "png") -> Optional[str
             )
             return None
 
-        # Создаём поддиректорию по дате
+        safe_ext = str(file_ext or "bin").lower().strip(".")
+        if not safe_ext.isalnum() or len(safe_ext) > 10:
+            safe_ext = "bin"
+
+        # Создаём ключ по дате
         date_str = datetime.now().strftime("%Y%m%d")
-        upload_dir = os.path.join("static", "uploads", date_str)
-        os.makedirs(upload_dir, exist_ok=True)
 
         # Генерируем уникальное имя файла
         file_id = str(uuid.uuid4())[:8]
-        filename = f"{file_id}.{file_ext}"
-        filepath = os.path.join(upload_dir, filename)
+        filename = f"{file_id}.{safe_ext}"
+        relative_path = f"{date_str}/{filename}"
+        from bot.services.media_storage import persist_upload_bytes
 
-        # Сохраняем файл
-        with open(filepath, "wb") as f:
-            f.write(bytes(file_bytes))
-
-        # Формируем публичный URL
-        # nginx настроен на /uploads/ -> static/uploads/
-        base_url = config.static_base_url
-        public_url = f"{base_url}/uploads/{date_str}/{filename}"
+        public_url = persist_upload_bytes(relative_path, bytes(file_bytes))
 
         logger.info(f"Saved uploaded file: {public_url}")
         return public_url
@@ -5492,10 +6460,12 @@ async def _send_original_document(
 
 async def _send_download_link(send_callable, saved_url: str):
     """Send a small message with an inline URL button to download the original file."""
+    from bot.services.original_download import original_download_url
+
     try:
         kb = types.InlineKeyboardMarkup(
             inline_keyboard=[
-                [types.InlineKeyboardButton(text="📥 Скачать оригинал", url=saved_url)]
+                [types.InlineKeyboardButton(text="📥 Скачать оригинал", url=original_download_url(saved_url))]
             ]
         )
         await send_callable(
@@ -5544,7 +6514,7 @@ async def start_image_generation(callback: types.CallbackQuery, state: FSMContex
         model_name = "🚀 Z-Image Turbo LoRA"
         model_cost = str(preset_manager.get_generation_cost("z_image_turbo"))
     else:  # banana_2 / fallback banana family
-        model_name = "🍌 Nano Banana 2"
+        model_name = "🍌 " + get_image_model_label("banana_2")
         model_cost = str(preset_manager.get_generation_cost("banana_2"))
 
     # Шаг 1: Загрузка референсов
@@ -6224,7 +7194,7 @@ async def handle_reference_images(callback: types.CallbackQuery, state: FSMConte
                 return
         skip_data = await state.get_data()
         if skip_data.get("generation_type") == "video":
-            await _show_video_creation_screen(callback.message, state)
+            await _show_video_creation_screen(callback, state)
         else:
             await _show_image_creation_screen(callback, state)
 
@@ -6239,7 +7209,7 @@ async def handle_reference_images(callback: types.CallbackQuery, state: FSMConte
         if preset_id == "new":
             accept_gen_type = data.get("generation_type", "")
             if accept_gen_type == "video":
-                await _show_video_creation_screen(callback.message, state)
+                await _show_video_creation_screen(callback, state)
             else:
                 await _show_image_creation_screen(callback, state)
             await callback.answer()
@@ -6440,7 +7410,7 @@ async def process_photo_for_video_prompt_state(
     Обрабатывает фото для imgtxt видео в состоянии waiting_for_video_prompt.
     Первое фото - v_image_url (старт кадр), остальные - reference_images (до 8 рефов, total 9).
     """
-    data = await state.get_data()
+    data = await _normalize_grok_video_state(state)
     v_type = data.get("v_type")
     current_model = data.get("v_model", "v3_std")
     is_gemini_omni_video = current_model == "gemini_omni_video"
@@ -6753,7 +7723,12 @@ async def handle_video_prompt_text(message: types.Message, state: FSMContext):
     data = await state.get_data()
     generation_type = data.get("generation_type", "")
     v_type = data.get("v_type", "")
-    is_gemini_omni_video = data.get("v_model") == "gemini_omni_video"
+    current_model = data.get("v_model")
+    is_gemini_omni_video = current_model == "gemini_omni_video"
+    has_seedance_photo_reference = (
+        current_model == "seedance_2"
+        and bool(_clean_unique_urls(data.get("reference_images", [])))
+    )
     if (
         generation_type == "video"
         and v_type in ("imgtxt", "avatar", "video", "character")
@@ -6763,8 +7738,12 @@ async def handle_video_prompt_text(message: types.Message, state: FSMContext):
             v_type == "imgtxt"
             and not data.get("v_image_url")
             and not is_gemini_omni_video
+            and not has_seedance_photo_reference
         ):
-            await message.answer("Сначала отправьте стартовое фото.")
+            if current_model == "seedance_2":
+                await message.answer("Сначала отправьте хотя бы одно фото-референс.")
+            else:
+                await message.answer("Сначала отправьте стартовое фото.")
             return
         if v_type == "avatar":
             if not data.get("v_image_url"):
@@ -6905,7 +7884,9 @@ async def process_avatar_audio_upload(message: types.Message, state: FSMContext)
 
 
 async def run_no_preset_video_from_callback(
-    callback: types.CallbackQuery, state: FSMContext, prompt: str, cost: int, is_admin: bool
+    callback: types.CallbackQuery, state: FSMContext, prompt: str, cost: int, is_admin: bool,
+    *, billing_quote: VideoQuote | None = None,
+    _launch_observation: dict | None = None
 ):
     """Запускает видео-повтор из callback-кнопки «🔁 Повторить». 
     Делегирует в общую логику run_no_preset_video_from_message."""
@@ -6921,6 +7902,17 @@ async def run_no_preset_video_from_callback(
     avatar_audio_url = data.get("avatar_audio_url")
 
     user = await get_or_create_user(callback.from_user.id)
+    provider_accepted = False
+    refund_attempted = False
+    observation = _launch_observation if _launch_observation is not None else {}
+
+    async def refund_original_charge():
+        nonlocal refund_attempted
+        if is_admin or provider_accepted or refund_attempted:
+            return
+        refund_attempted = True
+        observation["refund_attempted"] = True
+        await add_credits(callback.from_user.id, cost)
     
     try:
         from bot.services.kling_service import kling_service
@@ -6944,7 +7936,7 @@ async def run_no_preset_video_from_callback(
             if validation_error:
                 await callback.message.answer(f"❌ {validation_error}")
                 if not is_admin:
-                    await add_credits(callback.from_user.id, cost)
+                    await refund_original_charge()
                 return
 
             result = await gemini_omni_service.generate_video(
@@ -6996,7 +7988,7 @@ async def run_no_preset_video_from_callback(
             if not v_image_url:
                 await callback.message.answer("❌ Grok Imagine требует стартовое изображение.")
                 if not is_admin:
-                    await add_credits(callback.from_user.id, cost)
+                    await refund_original_charge()
                 return
             result = await grok_service.generate_image_to_video(
                 image_urls=[v_image_url] + (reference_images or [])[:6],
@@ -7011,7 +8003,7 @@ async def run_no_preset_video_from_callback(
             if not v_image_url:
                 await callback.message.answer("❌ Grok Imagine 1.5 требует стартовое изображение.")
                 if not is_admin:
-                    await add_credits(callback.from_user.id, cost)
+                    await refund_original_charge()
                 return
             result = await grok_service.generate_image_to_video_v15(
                 image_urls=[v_image_url],
@@ -7047,12 +8039,12 @@ async def run_no_preset_video_from_callback(
             if not v_image_url:
                 await callback.message.answer("❌ Для Kling AI Avatar нужно фото аватара.")
                 if not is_admin:
-                    await add_credits(callback.from_user.id, cost)
+                    await refund_original_charge()
                 return
             if not avatar_audio_url:
                 await callback.message.answer("❌ Для Kling AI Avatar нужно аудио.")
                 if not is_admin:
-                    await add_credits(callback.from_user.id, cost)
+                    await refund_original_charge()
                 return
             result = await kling_service.generate_video(
                 prompt=prompt,
@@ -7077,6 +8069,8 @@ async def run_no_preset_video_from_callback(
                 webhook_url=config.kling_notification_url if config.WEBHOOK_HOST else None,
             )
 
+        provider_accepted = bool(isinstance(result, dict) and (result.get("task_id") or result.get("status") == "done"))
+        observation["accepted"] = provider_accepted
         if result and "task_id" in result:
             await add_generation_task(
                 user.id,
@@ -7088,9 +8082,13 @@ async def run_no_preset_video_from_callback(
                 duration=v_duration,
                 aspect_ratio=v_ratio,
                 prompt=prompt,
-                cost=cost,
+                cost=billing_quote.charge_cost if billing_quote else (0 if is_admin else cost),
                 request_data={
                     "source": "telegram",
+                    **({"billing_quote": billing_quote.to_dict()} if billing_quote else {}),
+                    "charged": not is_admin and cost > 0,
+                    "admin_free": is_admin,
+                    "refund_on_failure": not is_admin and cost > 0,
                     "v_type": v_type,
                     "v_model": v_model,
                     "user_prompt": prompt,
@@ -7101,12 +8099,13 @@ async def run_no_preset_video_from_callback(
                     "v_reference_videos": v_reference_videos,
                     "v_mode": data.get("v_mode", "720p"),
                 },
+                provider_accepted=True,
             )
             model_label = get_video_model_label(v_model)
             await callback.message.answer(
                 "🚀 <b>Повторное видео запущено</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
-                f"• ID: <code>{result['task_id']}</code>\n"
+                f"• ID задачи: <code>{result['task_id']}</code>\n"
                 f"• Списано: <code>{cost}</code>🍌 {'(админ бесплатно)' if is_admin else ''}\n\n"
                 "Результат придёт в этот чат.",
                 parse_mode="HTML",
@@ -7146,7 +8145,7 @@ async def run_no_preset_video_from_callback(
                     result.get("message") or result.get("error") or ""
                 ) or ""
             if not is_admin:
-                await add_credits(callback.from_user.id, cost)
+                await refund_original_charge()
             await callback.message.answer(
                 f"❌ Не получилось повторить видео. Бананы за попытку уже возвращены."
                 + (f"\nПричина: <code>{html.escape(error_info[:300])}</code>" if error_info else ""),
@@ -7154,10 +8153,12 @@ async def run_no_preset_video_from_callback(
             )
     except Exception:
         logger.exception("Video repeat from callback failed")
-        if not is_admin:
-            await add_credits(callback.from_user.id, cost)
+        if not is_admin and not provider_accepted and not refund_attempted:
+            await refund_original_charge()
         await callback.message.answer(
-            "❌ Не получилось повторить видео. Бананы за попытку уже возвращены."
+            "Видео принято провайдером. Проверяем сохранение результата; повторно не запускайте."
+            if provider_accepted else
+            "❌ Не получилось повторить видео. Проверьте баланс перед новым запуском."
         )
     
     await state.clear()
@@ -7167,9 +8168,25 @@ async def run_no_preset_video_from_message(
     message: types.Message, state: FSMContext, prompt: str
 ):
     """Запускает видео генерацию без пресета (новый UX с v_type, v_model и т.д.)"""
-    data = await state.get_data()
+    data = await _normalize_grok_video_state(state)
     v_type = data.get("v_type", "text")
     v_model = data.get("v_model", "v3_std")
+    if v_model in _GROK_VIDEO_MODELS and not str(data.get("v_image_url") or "").strip():
+        # Validate before user lookup/debit: a missing frame is not a paid attempt.
+        await state.update_data(user_prompt=prompt)
+        await state.set_state(GenerationStates.waiting_for_video_prompt)
+        logger.info(
+            "Video input rejected: user_id=%s model=%s reason=missing_start_image phase=precharge",
+            message.from_user.id,
+            v_model,
+        )
+        await message.answer(
+            "Сначала отправьте стартовое фото.\n"
+            "Параметры и описание сохранены. После загрузки фото повторите текстовый запрос.",
+            reply_markup=get_main_menu_button_keyboard(),
+        )
+        return
+
     max_video_refs = get_max_video_references(v_model)
     raw_video_urls = _clean_unique_urls(data.get("v_reference_videos", []))
 
@@ -7275,13 +8292,14 @@ async def run_no_preset_video_from_message(
         pricing_quality = omni_resolution
     elif v_type == "motion" or v_model.startswith("motion_control"):
         pricing_quality = motion_mode
-    cost = preset_manager.get_video_cost_with_quality(
-        v_model, v_duration, pricing_quality
+    billing_quote = await quote_video_for_actor(
+        message.from_user.id, v_model, v_duration, pricing_quality, video_urls,
     )
-    cost = apply_video_reference_cost(v_model, cost, video_urls)
-
+    cost = billing_quote.cost
     user = await get_or_create_user(message.from_user.id)
-    is_admin = config.is_admin(message.from_user.id)
+    is_admin = billing_quote.charge_cost == 0
+    charged = False
+    provider_accepted = False
 
     # Admin free access
     if is_admin:
@@ -7299,19 +8317,22 @@ async def run_no_preset_video_from_message(
             )
             await state.clear()
             return
-        await deduct_credits(message.from_user.id, cost)
+        if not await deduct_credits(message.from_user.id, cost):
+            await message.answer("Не удалось списать бананы. Обновите баланс и попробуйте снова.")
+            return
+        charged = True
 
     run_summary = _build_video_run_summary(v_model, v_type, v_ratio, v_duration, data)
 
-    processing_msg = await message.answer(
-        f"🎬 <b>Видео генерируется...</b>"
-        f"{run_summary}\n"
-        f"💰 Стоимость: <code>{cost}</code>🍌"
-        f"<i>Ожидайте 1-5 минут</i>",
-        parse_mode="HTML",
-    )
-
     try:
+        processing_msg = await message.answer(
+            f"🎬 <b>Видео генерируется...</b>"
+            f"{run_summary}\n"
+            f"💰 Стоимость: <code>{cost}</code>🍌"
+            f"<i>Ожидайте 1-5 минут</i>",
+            parse_mode="HTML",
+        )
+
         from bot.services.kling_service import kling_service
         from bot.services.seedance_service import seedance_service
 
@@ -7428,16 +8449,6 @@ async def run_no_preset_video_from_message(
             )
 
         elif v_model == "grok_imagine":
-            if not image_url:
-                await message.answer(
-                    "❌ Grok Imagine требует стартовое изображение (фото+текст режим)."
-                )
-                if not is_admin:
-                    await add_credits(message.from_user.id, cost)
-                await processing_msg.delete()
-                await state.clear()
-                return
-
             result = await grok_service.generate_image_to_video(
                 image_urls=[image_url] + image_refs[:6],
                 prompt=prompt,
@@ -7450,16 +8461,6 @@ async def run_no_preset_video_from_message(
                 ),
             )
         elif v_model == "grok_imagine_v15":
-            if not image_url:
-                await message.answer(
-                    "❌ Grok Imagine 1.5 требует стартовое изображение."
-                )
-                if not is_admin:
-                    await add_credits(message.from_user.id, cost)
-                await processing_msg.delete()
-                await state.clear()
-                return
-
             result = await grok_service.generate_image_to_video_v15(
                 image_urls=[image_url],
                 prompt=prompt,
@@ -7572,8 +8573,11 @@ async def run_no_preset_video_from_message(
                 ),
             )
 
-        await processing_msg.delete()
-
+        provider_accepted = bool(isinstance(result, dict) and (result.get("task_id") or result.get("asset_id")))
+        try:
+            await processing_msg.delete()
+        except Exception:  # noqa: BLE001 - Telegram cleanup cannot discard an accepted job
+            logger.warning("Could not remove video progress message")
         if result and result.get("status") == "done" and result.get("asset_id"):
             asset_kind = result.get("asset_kind") or "asset"
             task_type = "audio" if asset_kind == "audio" else "character"
@@ -7588,9 +8592,13 @@ async def run_no_preset_video_from_message(
                 duration=v_duration,
                 aspect_ratio=v_ratio,
                 prompt=prompt,
-                cost=cost,
+                cost=billing_quote.charge_cost,
                 request_data={
                     "source": "telegram",
+                    "billing_quote": billing_quote.to_dict(),
+                    "charged": charged,
+                    "admin_free": is_admin,
+                    "refund_on_failure": charged,
                     "v_type": v_type,
                     "v_model": v_model,
                     "asset_kind": asset_kind,
@@ -7639,9 +8647,13 @@ async def run_no_preset_video_from_message(
                 duration=v_duration,
                 aspect_ratio=v_ratio,
                 prompt=prompt,
-                cost=cost,
+                cost=billing_quote.charge_cost,
                 request_data={
                     "source": "telegram",
+                    "billing_quote": billing_quote.to_dict(),
+                    "charged": charged,
+                    "admin_free": is_admin,
+                    "refund_on_failure": charged,
                     "v_type": v_type,
                     "v_model": v_model,
                     "v_image_url": image_url,
@@ -7677,6 +8689,7 @@ async def run_no_preset_video_from_message(
                     "omni_character_name": omni_character_name,
                     "omni_character_audio_ids": omni_character_audio_ids,
                 },
+                provider_accepted=True,
             )
             queued_title = (
                 "Audio ID создается"
@@ -7696,7 +8709,8 @@ async def run_no_preset_video_from_message(
                 parse_mode="HTML",
             )
         else:
-            if not is_admin:
+            if charged:
+                charged = False
                 await add_credits(message.from_user.id, cost)
             error_text = ""
             if isinstance(result, dict):
@@ -7715,9 +8729,12 @@ async def run_no_preset_video_from_message(
             )
     except Exception as e:
         logger.exception(f"Video generation error: {e}")
-        if not is_admin:
+        if charged and not provider_accepted:
+            charged = False
             await add_credits(message.from_user.id, cost)
         await message.answer(
+            "Задача принята провайдером. Проверяем сохранение результата; повторно не запускайте."
+            if provider_accepted else
             "❌ Не получилось завершить запуск генерации. Бананы за попытку уже возвращены."
         )
 
@@ -7743,8 +8760,27 @@ async def start_image_creation_from_idle_reference(
 ):
     """Start image creation from a photo sent while no flow is active."""
     user_id = message.from_user.id
+    intro_text = "✅ <b>Фото принято как референс.</b>\n\n"
     async with _get_reference_upload_lock(user_id):
-        await state.clear()
+        current_state = await state.get_state()
+        current_data = await state.get_data()
+        if (
+            current_state == GenerationStates.waiting_for_input
+            and current_data.get("generation_type") == "image"
+        ):
+            reference_images = list(current_data.get("reference_images") or [])
+            img_service = current_data.get("img_service", "banana_pro")
+            max_refs = _get_max_image_references(img_service)
+            if len(reference_images) >= max_refs:
+                await message.answer(
+                    f"❌ Можно загрузить максимум {max_refs} фото. Дальше нажмите «Продолжить» или очистите список.",
+                    parse_mode="HTML",
+                    reply_markup=get_main_menu_button_keyboard(),
+                )
+                return
+        else:
+            await state.clear()
+            reference_images = []
         image_url, error_message = await _save_reference_image_from_message(
             message,
             original_filename_prefix="quick_reference",
@@ -7756,82 +8792,32 @@ async def start_image_creation_from_idle_reference(
             )
             return
 
-        await state.update_data(
-            **_default_image_flow_data(
-                reference_images=[image_url],
+        if reference_images:
+            reference_images.append(image_url)
+            await state.update_data(
+                reference_images=reference_images,
                 img_flow_step="configure",
             )
-        )
+            intro_text = "✅ <b>Фото добавлено в текущие референсы.</b>\n\n"
+        else:
+            await state.update_data(
+                **_default_image_flow_data(
+                    reference_images=[image_url],
+                    img_flow_step="configure",
+                )
+            )
 
     await _show_image_creation_screen(
         message,
         state,
         edit=False,
-        intro_text="✅ <b>Фото принято как референс.</b>\n\n",
+        intro_text=intro_text,
     )
     logger.info(
         "Started image creation from idle reference: user_id=%s reference_url=%s",
         user_id,
         image_url,
     )
-
-
-@router.message(GenerationStates.uploading_reference_images, F.photo)
-async def upload_reference_image_for_any_image_flow(
-    message: types.Message, state: FSMContext
-):
-    """Universal reference upload fallback for image flows, including Wan 2.7."""
-    async with _get_reference_upload_lock(message.from_user.id):
-        data = await state.get_data()
-        img_service = data.get("img_service", "banana_pro")
-        preset_id = data.get("preset_id", "new")
-        max_refs = _get_max_image_references(img_service)
-
-        reference_images = list(data.get("reference_images") or [])
-        if len(reference_images) >= max_refs:
-            await message.answer(
-                "❌ Достигнут лимит фото. Нажмите «Продолжить».",
-                reply_markup=get_main_menu_button_keyboard(),
-            )
-            return
-
-        try:
-            public_url, error_message = await _save_reference_image_from_message(
-                message,
-                original_filename_prefix="telegram_photo",
-            )
-            if not public_url:
-                await message.answer(
-                    error_message
-                    or "Не удалось сохранить фото. Попробуйте другое изображение.",
-                    reply_markup=get_main_menu_button_keyboard(),
-                )
-                return
-
-            if data.get("repeat_source_task_id"):
-                reference_images.append(public_url)
-                await state.update_data(reference_images=reference_images)
-                await _show_repeat_image_screen(message, state)
-                return
-
-            reference_images.append(public_url)
-            await state.update_data(reference_images=reference_images)
-
-            title = (
-                "🧪 Wan 2.7 Pro — тест" if img_service == "wan_27" else "🖼 Референсы"
-            )
-            await message.answer(
-                f"{title}\n\n"
-                f"✅ Фото добавлено: <code>{len(reference_images)}/{max_refs}</code>\n\n"
-                "Можете загрузить ещё фото или нажать <b>▶️ Продолжить</b>.",
-                reply_markup=get_reference_images_upload_keyboard(
-                    len(reference_images), max_refs, preset_id
-                ),
-                parse_mode="HTML",
-            )
-        except Exception:
-            logger.exception("Reference image upload failed")
-            await message.answer("Не удалось загрузить фото. Попробуйте ещё раз.")
 
 
 def _motion_quality_per_second(model_key: str, quality: str) -> float:
@@ -8261,7 +9247,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         return  # Not for images, let other handlers catch
 
     prompt, confirmed_no_reference = _extract_no_reference_confirmation(message.text)
-    if not prompt:
+    if data.get("img_service") == "seedream_55_layers" and prompt.strip().lower() in {"авто", "auto", "-"}:
+        prompt = ""
+    if not prompt and data.get("img_service") != "seedream_55_layers":
         await message.answer(
             "Нужен текстовый промпт — опишите, какое изображение хотите получить.",
             reply_markup=get_main_menu_button_keyboard(),
@@ -8270,7 +9258,15 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
 
     img_service = data.get("img_service", "nanobanana")
     img_ratio = data.get("img_ratio", "1:1")
-    img_count = data.get("img_count", 1)
+    previous_img_count = data.get("img_count", 1)
+    img_count = 1
+    if previous_img_count != 1:
+        logger.warning(
+            "Resetting stale standard image count for user_id=%s: %s -> 1",
+            message.from_user.id,
+            previous_img_count,
+        )
+        await state.update_data(img_count=1)
     img_quality = data.get("img_quality", "2K")
     img_nsfw_checker = data.get("img_nsfw_checker", False)
     reference_images = data.get("reference_images", [])
@@ -8317,16 +9313,31 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
             reply_markup=get_main_menu_button_keyboard(),
         )
         return
-    if img_service == "seedream_edit" and not reference_images:
+    if img_service in {"seedream_edit", "seedream_55_layers"} and not reference_images:
         await message.answer(
-            "Для Seedream 4.5 Edit сначала добавьте хотя бы одно исходное изображение.",
+            "Для этой модели сначала добавьте исходное изображение.",
             reply_markup=get_main_menu_button_keyboard(),
         )
         return
 
     user = await get_or_create_user(message.from_user.id)
-    unit_cost = _resolve_image_unit_cost(img_service, img_quality)
-    total_cost = unit_cost * img_count
+    tariff = await get_actor_tariff(message.from_user.id)
+    try:
+        seedream55_quote_options = (
+            {
+                "reference_count": len(reference_images),
+                "max_images": int(data.get("img_layers_max_images", 30)),
+            }
+            if img_service in {"seedream_55", "seedream_55_layers"} else {}
+        )
+        unit_cost = _resolve_image_unit_cost(
+            img_service, img_quality, **({"tariff": tariff} if tariff == "creator" else {}),
+            **seedream55_quote_options,
+        )
+    except (ValueError, TypeError):
+        await message.answer("Проверьте настройки стоимости и параметры выбранной модели.")
+        return
+    total_cost = unit_cost
 
     if user.credits < total_cost:
         await message.answer(
@@ -8336,7 +9347,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         )
         return
 
-    await deduct_credits(message.from_user.id, total_cost)
+    if not await deduct_credits(message.from_user.id, total_cost):
+        await message.answer("❌ Недостаточно бананов. Пополните баланс и попробуйте снова.")
+        return
 
     model_label = get_image_model_label(img_service)
     ratio_label = img_ratio.replace(":", "∶")
@@ -8344,7 +9357,7 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         "🖼 <b>Запускаю генерацию</b>\n"
         f"• Модель: <code>{model_label}</code>\n"
         f"• Формат: <code>{ratio_label}</code>\n"
-        f"• Количество: <code>{img_count}</code>\n"
+        "• Результат: <code>1 изображение</code>\n"
         f"• Референсы: <code>{len(reference_images)}</code>",
         parse_mode="HTML",
     )
@@ -8367,7 +9380,7 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
                 "🖼 <b>Задача создана и отправляется провайдеру</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
                 f"• Формат: <code>{ratio_label}</code>\n"
-                f"• Количество: <code>{img_count}</code>\n"
+                "• Результат: <code>1 изображение</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
                 f"{ids_preview}\n\n"
                 "Жду ответ провайдера.",
@@ -8402,6 +9415,10 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
                 reference_images=task_reference_images,
                 unit_cost=unit_cost,
                 img_quality=img_quality,
+                img_output_format=str(data.get("img_output_format", "png")),
+                img_background=str(data.get("img_background", "auto")),
+                img_layers_max_images=int(data.get("img_layers_max_images", 30)),
+                img_layers_text_recognition=bool(data.get("img_layers_text_recognition", False)),
                 img_nsfw_checker=img_nsfw_checker,
                 nsfw_enabled=nsfw_enabled,
                 callback_url=callback_url,
@@ -8427,7 +9444,7 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
                         "✅ <b>Изображение готово</b>\n"
                         f"• Вариант: <code>{index + 1}/{img_count}</code>\n"
                         f"• Модель: <code>{model_label}</code>\n"
-                        f"• ID: <code>{launch_result['task_id']}</code>\n"
+                        f"• ID задачи: <code>{launch_result['task_id']}</code>\n"
                         f"• Списано: <code>{unit_cost}</code>🍌\n"
                         "• Отправлено без сжатия"
                     ),
@@ -8454,7 +9471,7 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
             id_lines = []
             for task_id, local_task_id in started_task_infos[:6]:
                 public_task_id, provider_id_line = _format_public_task_id_lines(task_id, local_task_id)
-                line = f"• <code>{public_task_id}</code>"
+                line = f"• ID задачи: <code>{public_task_id}</code>"
                 if provider_id_line:
                     line += f"\n  {provider_id_line.strip()}"
                 id_lines.append(line)
@@ -9073,7 +10090,9 @@ async def handle_veo_extend_prompt(message: types.Message, state: FSMContext):
         )
         return
 
-    await deduct_credits(message.from_user.id, cost)
+    if not await deduct_credits(message.from_user.id, cost):
+        await message.answer("❌ Недостаточно бананов. Пополните баланс и попробуйте снова.")
+        return
     await message.answer("🎬 Продлеваю Veo-видео...")
 
     result = await veo_service.extend_video(
@@ -9101,6 +10120,7 @@ async def handle_veo_extend_prompt(message: types.Message, state: FSMContext):
         model=source_model,
         prompt=prompt,
         cost=cost,
+        provider_accepted=True,
     )
     await message.answer(
         f"✅ Продление Veo запущено!\n🆔 <code>{result['task_id']}</code>\n💰 <code>{cost}</code>🍌",

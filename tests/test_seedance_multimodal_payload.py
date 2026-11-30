@@ -4,18 +4,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from bot.handlers import seedance_multimodal_compat
+from bot.handlers.generation import _seedance_media_inputs
 from bot.handlers.seedance_multimodal_compat import (
     SEEDANCE_MODELS,
     accept_seedance_photo_reference,
-    seedance_needs_multimodal_promotion,
 )
-from bot.handlers import seedance_multimodal_compat
-from bot.handlers.generation import _seedance_media_inputs
-from bot.services.seedance_service import (
-    SEEDANCE_IDENTITY_SOURCE_LOCK,
-    SeedanceService,
-    prepare_seedance_prompt,
-)
+from bot.services.seedance_service import SeedanceService
 from bot.video_reference_policy import apply_video_reference_cost
 
 
@@ -66,33 +61,61 @@ def test_seedance_combines_identity_image_and_motion_video() -> None:
         "https://cdn.test/dance.mp4"
     ]
     assert "first_frame_url" not in payload["input"]
-    prepared_prompt = payload["input"]["prompt"]
-    assert prompt in prepared_prompt
-    assert prepared_prompt.endswith(SEEDANCE_IDENTITY_SOURCE_LOCK)
-    assert "вымышленные совершеннолетние персонажи" not in prepared_prompt
-    assert "@image1" in payload["input"]["prompt"]
-    assert "@image2" in payload["input"]["prompt"]
-    assert "@image3" in payload["input"]["prompt"]
-    assert "@video1" in payload["input"]["prompt"]
-    assert "IDENTITY AND REFERENCE ROLE LOCK" not in payload["input"]["prompt"]
+    assert payload["input"]["prompt"] == (
+        "девушка @Image1 одета в @Image2, движения танца с @Video1. "
+        "Атмосфера и фон из @Image3"
+    )
 
 
-def test_seedance_appends_identity_source_lock_once() -> None:
-    prompt = "Animate the uploaded person waving to the camera."
+def test_seedance_preserves_explicit_typed_video_alias() -> None:
+    service = CaptureSeedanceService()
+    prompt = (
+        "@IMAGE 1 = лицо первого человека. @IMAGE 2 = лицо второго. "
+        "@IMAGE 3 = лицо третьего. @VIDEO 1 = видеореференс движений."
+    )
 
-    prepared = prepare_seedance_prompt(prompt, max_length=20_000)
+    asyncio.run(
+        service.generate_video(
+            prompt=prompt,
+            reference_image_urls=[
+                "https://cdn.test/person1.jpg",
+                "https://cdn.test/person2.jpg",
+                "https://cdn.test/person3.jpg",
+            ],
+            reference_video_urls=["https://cdn.test/motion.mp4"],
+        )
+    )
 
-    assert f"{prompt}\n\n{SEEDANCE_IDENTITY_SOURCE_LOCK}" in prepared
-    assert prepared.endswith(SEEDANCE_IDENTITY_SOURCE_LOCK)
-    assert prepared.count(SEEDANCE_IDENTITY_SOURCE_LOCK) == 1
-    assert prepare_seedance_prompt(prepared, max_length=20_000) == prepared
+    assert service.last_payload["input"]["prompt"] == (
+        "@Image1 = лицо первого человека. @Image2 = лицо второго. "
+        "@Image3 = лицо третьего. @Video1 = видеореференс движений."
+    )
 
 
-def test_seedance_preserves_complete_identity_lock_at_prompt_limit() -> None:
-    prepared = prepare_seedance_prompt("x" * 25_000, max_length=20_000)
+def test_seedance_passes_user_prompt_through_unchanged() -> None:
+    service = CaptureSeedanceService()
+    prompt = "  Animate the uploaded person, then change the outfit.  "
 
-    assert len(prepared) == 20_000
-    assert prepared.endswith(SEEDANCE_IDENTITY_SOURCE_LOCK)
+    asyncio.run(service.generate_video(prompt=prompt))
+
+    assert service.last_payload["input"]["prompt"] == prompt
+
+
+def test_seedance_truncates_prompt_only_at_provider_limit() -> None:
+    service = CaptureSeedanceService()
+    prompt = "@image1 " + ("x" * 25_000)
+
+    asyncio.run(
+        service.generate_video(
+            prompt=prompt,
+            reference_image_urls=["https://cdn.test/person.jpg"],
+        )
+    )
+
+    provider_prompt = service.last_payload["input"]["prompt"]
+    assert service.MAX_PROMPT_LENGTH == 20_000
+    assert provider_prompt.startswith("@Image1 ")
+    assert len(provider_prompt) == service.MAX_PROMPT_LENGTH
 
 
 def test_seedance_normalizes_duplicate_first_frame_from_old_repeat_payload() -> None:
@@ -109,8 +132,8 @@ def test_seedance_normalizes_duplicate_first_frame_from_old_repeat_payload() -> 
 
     assert result["task_id"] == "seedance-test-task"
     payload = service.last_payload["input"]
-    assert payload["first_frame_url"] == image_url
-    assert "reference_image_urls" not in payload
+    assert "first_frame_url" not in payload
+    assert payload["reference_image_urls"] == [image_url]
 
 
 def test_seedance_uses_current_documented_limits() -> None:
@@ -141,35 +164,8 @@ def test_seedance_uses_current_documented_limits() -> None:
     ]
 
 
-def test_legacy_image_led_seedance_state_is_promoted_only_when_video_refs_exist() -> None:
-    assert "seedance_2" in SEEDANCE_MODELS
-    assert seedance_needs_multimodal_promotion(
-        {
-            "v_model": "seedance_2",
-            "v_type": "imgtxt",
-            "v_image_url": "https://cdn.test/person.jpg",
-            "v_reference_videos": ["https://cdn.test/dance.mp4"],
-        }
-    )
-    assert not seedance_needs_multimodal_promotion(
-        {
-            "v_model": "seedance_2",
-            "v_type": "imgtxt",
-            "v_image_url": "https://cdn.test/person.jpg",
-            "v_reference_videos": [],
-        }
-    )
-    assert not seedance_needs_multimodal_promotion(
-        {
-            "v_model": "v3_pro",
-            "v_type": "imgtxt",
-            "v_reference_videos": ["https://cdn.test/dance.mp4"],
-        }
-    )
-
-
 @pytest.mark.asyncio
-async def test_seedance_photo_refreshes_media_step_after_upload(monkeypatch) -> None:
+async def test_seedance_photo_is_stored_only_as_reference(monkeypatch) -> None:
     data = {
         "v_model": "seedance_2",
         "v_type": "imgtxt",
@@ -181,18 +177,15 @@ async def test_seedance_photo_refreshes_media_step_after_upload(monkeypatch) -> 
         get_data=AsyncMock(return_value=data),
         update_data=AsyncMock(),
     )
-    message = SimpleNamespace(answer=AsyncMock())
-    show_media = AsyncMock()
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=12345),
+        answer=AsyncMock(),
+    )
     show_creation = AsyncMock()
     monkeypatch.setattr(
         seedance_multimodal_compat.generation_module,
         "_save_reference_image_from_message",
         AsyncMock(return_value=("https://cdn.test/person.jpg", None)),
-    )
-    monkeypatch.setattr(
-        seedance_multimodal_compat.generation_module,
-        "_show_video_media_screen",
-        show_media,
     )
     monkeypatch.setattr(
         seedance_multimodal_compat.generation_module,
@@ -203,10 +196,11 @@ async def test_seedance_photo_refreshes_media_step_after_upload(monkeypatch) -> 
     await accept_seedance_photo_reference(message, state)
 
     state.update_data.assert_awaited_once_with(
-        v_image_url="https://cdn.test/person.jpg"
+        v_image_url=None,
+        reference_images=["https://cdn.test/person.jpg"],
+        video_flow_step="configure",
     )
-    show_media.assert_awaited_once_with(message, state, edit=False)
-    show_creation.assert_not_awaited()
+    show_creation.assert_awaited_once_with(message, state, edit=False)
 
 
 def test_seedance_transport_keeps_primary_photo_with_video_reference() -> None:
@@ -239,23 +233,166 @@ def test_seedance_transport_preserves_all_photo_reference_order() -> None:
     assert videos == ["https://cdn.test/dance.mp4"]
 
 
-def test_seedance_video_reference_doubles_price_once() -> None:
+def test_seedance_video_reference_adds_verified_input_seconds() -> None:
     assert apply_video_reference_cost(
-        "seedance_2",
-        7,
-        ["https://cdn.test/a.mp4"],
-    ) == 14
+        "seedance_2", 7, ["https://cdn.test/a.mp4"],
+        output_seconds=5, reference_seconds=7,
+    ) == 16.8
     assert apply_video_reference_cost(
-        "bytedance/seedance-2",
-        7,
+        "bytedance/seedance-2", 7,
         ["https://cdn.test/a.mp4", "https://cdn.test/b.mp4"],
-    ) == 14
+        output_seconds=5, reference_seconds=10,
+    ) == 21
 
 
 def test_seedance_without_video_reference_keeps_base_price() -> None:
     assert apply_video_reference_cost("seedance_2", 7, []) == 7
     assert apply_video_reference_cost(
-        "gemini_omni_video",
-        7,
-        ["https://cdn.test/a.mp4"],
-    ) == 7
+        "gemini_omni_video", 7, ["https://cdn.test/a.mp4"],
+        output_seconds=5, reference_seconds=3,
+    ) == 11.2
+
+
+def test_seedance_blocks_prompt_when_video_tag_has_no_video_reference() -> None:
+    service = CaptureSeedanceService()
+
+    result = asyncio.run(
+        service.generate_video(
+            prompt="@Image1 repeats the motion from @Video1.",
+            reference_image_urls=["https://cdn.test/person.jpg"],
+            reference_video_urls=[],
+        )
+    )
+
+    assert result["error"] == "missing_seedance_references"
+    assert "@Video1" in result["message"]
+    assert service.last_payload is None
+
+
+def test_seedance_video_media_screen_does_not_offer_skip_after_upload() -> None:
+    markup = seedance_multimodal_compat._seedance_media_keyboard(
+        {
+            "v_type": "video",
+            "reference_images": [],
+            "v_reference_videos": ["https://cdn.test/motion.mp4"],
+        }
+    )
+    callbacks = [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+        if button.callback_data
+    ]
+
+    assert "video_media_skip" not in callbacks
+    assert "video_media_continue" in callbacks
+
+
+def test_seedance_video_media_screen_offers_skip_before_upload() -> None:
+    markup = seedance_multimodal_compat._seedance_media_keyboard(
+        {
+            "v_type": "video",
+            "reference_images": [],
+            "v_reference_videos": [],
+        }
+    )
+    callbacks = [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+        if button.callback_data
+    ]
+
+    assert "video_media_skip" in callbacks
+
+
+@pytest.mark.asyncio
+async def test_seedance_stale_skip_callback_does_not_clear_uploaded_video() -> None:
+    state = SimpleNamespace(
+        get_data=AsyncMock(
+            return_value={
+                "v_type": "video",
+                "v_model": "seedance_2",
+                "v_reference_videos": ["https://cdn.test/motion.mp4"],
+            }
+        ),
+        update_data=AsyncMock(),
+    )
+    callback = SimpleNamespace(
+        answer=AsyncMock(),
+        message=SimpleNamespace(),
+    )
+
+    await seedance_multimodal_compat.generation_module.handle_video_media_skip(
+        callback,
+        state,
+    )
+
+    state.update_data.assert_not_awaited()
+    callback.answer.assert_awaited_once_with(
+        "Видео-референс уже загружен. Нажмите «К настройкам», чтобы использовать его.",
+        show_alert=True,
+    )
+
+
+def test_seedance_rebases_legacy_local_video_and_audio_refs(monkeypatch) -> None:
+    from bot.config import config
+
+    service = CaptureSeedanceService()
+    monkeypatch.setattr(
+        config,
+        "STATIC_BASE_URL",
+        "https://tanyapp.xn--e1aikcel5c5a.online",
+    )
+
+    asyncio.run(
+        service.generate_video(
+            prompt="Use @Video1 and @Audio1",
+            reference_video_urls=[
+                "https://tanyapi.chillcreative.ru/uploads/refs/video/123/motion.mp4"
+            ],
+            reference_audio_urls=[
+                "https://tanyapi.chillcreative.ru/uploads/refs/audio/123/music.mp3"
+            ],
+        )
+    )
+
+    payload = service.last_payload["input"]
+    assert payload["reference_video_urls"] == [
+        "https://tanyapp.xn--e1aikcel5c5a.online/uploads/refs/video/123/motion.mp4"
+    ]
+    assert payload["reference_audio_urls"] == [
+        "https://tanyapp.xn--e1aikcel5c5a.online/uploads/refs/audio/123/music.mp3"
+    ]
+
+
+def test_seedance_transport_rebases_legacy_local_video_reference(monkeypatch) -> None:
+    from bot.config import config
+
+    monkeypatch.setattr(
+        config,
+        "STATIC_BASE_URL",
+        "https://tanyapp.xn--e1aikcel5c5a.online",
+    )
+    _first_frame, _images, videos = _seedance_media_inputs(
+        "video",
+        None,
+        [],
+        ["https://tanyapi.chillcreative.ru/uploads/refs/video/123/motion.mp4"],
+    )
+
+    assert videos == [
+        "https://tanyapp.xn--e1aikcel5c5a.online/uploads/refs/video/123/motion.mp4"
+    ]
+
+
+def test_seedance_missing_image_never_rebinds_video_at_provider_boundary() -> None:
+    service = CaptureSeedanceService()
+    result = asyncio.run(service.generate_video(
+        prompt="Identity @Image1 with the cake in @Image2, motion @Video1.",
+        reference_image_urls=["https://cdn.test/person.jpg"],
+        reference_video_urls=["https://cdn.test/motion.mp4"],
+    ))
+    assert result["error"] == "missing_seedance_references"
+    assert "@Image2" in result["message"]
+    assert service.last_payload is None

@@ -4,12 +4,45 @@ import logging
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Any, Iterable, List, Optional
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from bot import db as db_backend
+from bot.partner_commission_settings import (
+    effective_first_level_percent,
+    snapshot_first_line_overrides,
+)
+from bot.partner_policy import (
+    LEGACY_LEVEL1_PERCENT,
+    LEGACY_LEVEL2_PERCENT,
+    LEGACY_REPEAT_REWARD_RUB,
+    generation_partner_snapshot,
+    get_partner_policy,
+    init_partner_policy_tables,
+    mark_generation_accepted,
+    record_pending_invite_bonus,
+)
+from bot.services.delivery_state import (
+    MAX_DELIVERY_ATTEMPTS,
+    TASK_DELIVERY_STATUSES,
+    TERMINAL_TASK_DELIVERY_STATUSES,
+    exhausted_delivery_status,
+    telegram_media_too_large,
+    terminal_telegram_delivery_reason,
+)
+from bot.video_repeat_reference_contract import (
+    VideoRepeatContractError,
+    active_video_recipe,
+    build_video_repeat_plan,
+    effective_video_repeat_grant,
+    parse_video_repeat_grant,
+    video_repeat_descriptors,
+)
 
 logger = logging.getLogger(__name__)
 _LOGGED_REFERRAL_CYCLES: set[tuple[int, int, int]] = set()
@@ -19,6 +52,12 @@ MASTER_PARTNER_TELEGRAM_ID = int(os.getenv("MASTER_PARTNER_TELEGRAM_ID", "339795
 SAVED_REFERENCES_MAX_PER_KIND = int(os.getenv("SAVED_REFERENCES_MAX_PER_KIND", "3"))
 REFERRAL_ANTIFRAUD_MAX_PER_HOUR = int(os.getenv("REFERRAL_ANTIFRAUD_MAX_PER_HOUR", "30"))
 REFERRAL_ANTIFRAUD_MAX_PER_DAY = int(os.getenv("REFERRAL_ANTIFRAUD_MAX_PER_DAY", "120"))
+REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS = int(
+    os.getenv("REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS", "10")
+)
+REFERRAL_ANTIFRAUD_BURST_MAX = int(
+    os.getenv("REFERRAL_ANTIFRAUD_BURST_MAX", "6")
+)
 REFERRAL_ANTIFRAUD_BLOCK_CODES = {
     code.strip().upper()
     for code in os.getenv("REFERRAL_ANTIFRAUD_BLOCK_CODES", "").split(",")
@@ -38,7 +77,13 @@ FEED_PUBLIC_CLEANUP_INTERVAL_SECONDS = 999999999
 FEED_EPHEMERAL_RESULT_TTL_HOURS = int(os.getenv("FEED_EPHEMERAL_RESULT_TTL_HOURS", "72"))
 FEED_EPHEMERAL_RESULT_HOSTS = {
     host.strip().lower().lstrip(".")
-    for host in os.getenv("FEED_EPHEMERAL_RESULT_HOSTS", "tempfile.aiquickdraw.com").split(",")
+    for host in os.getenv("FEED_EPHEMERAL_RESULT_HOSTS", "tempfile.aiquickdraw.com,cdn.rendergrid.io").split(",")
+    if host.strip()
+}
+RENDERGRID_RESULT_TTL_HOURS = int(os.getenv("RENDERGRID_RESULT_TTL_HOURS", "24"))
+RENDERGRID_RESULT_HOSTS = {
+    host.strip().lower().lstrip(".")
+    for host in os.getenv("RENDERGRID_RESULT_HOSTS", "cdn.rendergrid.io").split(",")
     if host.strip()
 }
 FEED_PUBLIC_TYPES = {"image", "video"}
@@ -65,15 +110,16 @@ def _mark_public_feed_cleanup_done() -> None:
     _last_public_feed_cleanup_at = time.monotonic()
     _last_public_feed_cleanup_db_path = DATABASE_PATH
 
-PROMPT_CATEGORIES = {"art", "business", "marketing", "photo", "other"}
+PROMPT_CATEGORIES = {"art", "business", "marketing", "photo", "video", "other"}
 PROMPT_STATUSES = {"pending", "approved", "rejected", "deactivated"}
 
 # Партнёрская программа — единственный источник констант
 PARTNER_LEVEL1_PERCENT: int = 30   # % с покупок рефералов 1-го уровня
 PARTNER_LEVEL2_PERCENT: int = 7    # % с покупок рефералов 2-го уровня
-PARTNER_NEW_USER_BONUS: int = 15   # бананы новому пользователю при регистрации
-PARTNER_INVITER_BONUS: int = 3     # бананы пригласившему за каждую регистрацию
-PROMPT_REPEAT_REWARD_RUB: float = float(os.getenv("PROMPT_REPEAT_REWARD_RUB", "10"))
+PARTNER_NEW_USER_BONUS: int = 5    # бананы новому пользователю при регистрации
+PARTNER_INVITER_BONUS: int = 3     # бананы пригласившему после первого принятого запуска
+PROMPT_REPEAT_REWARD_RUB: float = get_partner_policy().repeat_reward_rub
+_USE_REPEAT_POLICY = object()
 PROMO_BONUS_BY_CREDITS: dict[int, int] = {
     25: 5,
     50: 10,
@@ -180,6 +226,7 @@ class UserPrompt:
     preview_url: Optional[str] = None
     model: Optional[str] = None
     tags: Optional[list[str]] = None
+    generation_settings: dict[str, Any] | None = None
     likes: int = 0
     uses_count: int = 0
     is_public: bool = True
@@ -216,6 +263,17 @@ def _parse_json_dict(value: Any) -> dict[str, Any]:
     except (TypeError, json.JSONDecodeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _row_optional_value(
+    row: db_backend.Row,
+    key: str,
+    default: Any = None,
+) -> Any:
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
 
 
 def _parse_datetime(value: Any) -> Optional[datetime]:
@@ -295,6 +353,9 @@ def _row_to_user_prompt(row: db_backend.Row | None) -> Optional[UserPrompt]:
         preview_url=row["preview_url"],
         model=row["model"],
         tags=[str(tag) for tag in _parse_json_list(row["tags"])],
+        generation_settings=_parse_json_dict(
+            _row_optional_value(row, "generation_settings")
+        ),
         likes=int(row["likes"] or 0),
         uses_count=int(row["uses_count"] or 0),
         is_public=bool(row["is_public"]),
@@ -323,6 +384,7 @@ def _prompt_to_dict(prompt: UserPrompt | None) -> Optional[dict[str, Any]]:
         "preview_url": prompt.preview_url,
         "model": prompt.model,
         "tags": prompt.tags or [],
+        "generation_settings": prompt.generation_settings or {},
         "likes": prompt.likes,
         "uses_count": prompt.uses_count,
         "is_public": prompt.is_public,
@@ -406,6 +468,8 @@ def infer_tags(prompt_text: str) -> list[str]:
 def infer_category(prompt_text: str, tags: list[str] | None = None) -> str:
     text = str(prompt_text or "").lower()
     tag_set = set(tags or [])
+    if "trend-video" in tag_set or "video" in tag_set:
+        return "video"
     if {"product", "marketing"} & tag_set or any(
         word in text for word in ("advert", "banner", "реклама", "бренд", "campaign")
     ):
@@ -438,6 +502,64 @@ def derive_description(prompt_text: str) -> str:
     return (text[:197] + "...") if len(text) > 200 else text
 
 
+async def _ensure_freekassa_reconcile_schema(db: db_backend.Connection) -> None:
+    """Install scheduler metadata on existing PostgreSQL and SQLite databases."""
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor (
+            scope TEXT PRIMARY KEY,
+            last_transaction_id BIGINT NOT NULL
+        )
+    """)
+
+
+async def _ensure_vk_feed_likes_schema(db: db_backend.Connection) -> None:
+    """Ensure VK-owned feed reactions exist on both SQLite and PostgreSQL.
+
+    PostgreSQL's compatibility execute() intentionally skips SQLite CREATE
+    statements, so new deployments and existing DB upgrades need native DDL.
+    This owns no Telegram user IDs or wallet columns.
+    """
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS vk_feed_generation_likes (
+            vk_user_id BIGINT NOT NULL,
+            generation_task_id BIGINT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (vk_user_id, generation_task_id),
+            FOREIGN KEY (generation_task_id) REFERENCES generation_tasks (id) ON DELETE CASCADE
+        )
+    """)
+
+
+async def _ensure_vk_feed_comments_schema(db: db_backend.Connection) -> None:
+    """Actor-neutral VK comments; PostgreSQL requires native DDL.
+
+    This migration is additive: legacy feed_comments.user_id stays Telegram
+    owned, and existing rows remain unchanged.
+    """
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    native_pk = "BIGSERIAL PRIMARY KEY" if db_backend.is_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    await ddl(f"""
+        CREATE TABLE IF NOT EXISTS vk_feed_comments (
+            id {native_pk},
+            generation_id BIGINT NOT NULL
+              REFERENCES generation_tasks(id) ON DELETE CASCADE,
+            vk_user_id BIGINT NOT NULL,
+            text TEXT NOT NULL,
+            client_request_id TEXT NOT NULL,
+            cooldown_bucket BIGINT NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (vk_user_id, client_request_id),
+            UNIQUE (vk_user_id, cooldown_bucket)
+        )
+    """)
+    await ddl("""
+        CREATE INDEX IF NOT EXISTS idx_vk_feed_comments_generation_created
+        ON vk_feed_comments(generation_id, created_at DESC, id DESC)
+    """)
+
+
 async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
     await db.execute("""
         CREATE TABLE IF NOT EXISTS user_prompts (
@@ -450,6 +572,7 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
             preview_url TEXT,
             model TEXT,
             tags TEXT DEFAULT '[]',
+            generation_settings TEXT DEFAULT '{}',
             likes INTEGER DEFAULT 0,
             uses_count INTEGER DEFAULT 0,
             is_public BOOLEAN DEFAULT 1,
@@ -471,6 +594,92 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
         await db.execute("ALTER TABLE user_prompts ADD COLUMN source_generation_id INTEGER")
     except db_backend.OperationalError:
         pass
+    try:
+        await db.execute(
+            "ALTER TABLE user_prompts ADD COLUMN generation_settings TEXT DEFAULT '{}'"
+        )
+    except db_backend.OperationalError:
+        pass
+    # Editorial folders are independent from user_prompts.category (photo/video).
+    # PostgreSQL's SQLite adapter intentionally skips regular CREATE statements,
+    # so use its native DDL hook for this owned, idempotent migration.
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    category_pk = "BIGSERIAL PRIMARY KEY" if db_backend.is_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    await ddl(f"""
+        CREATE TABLE IF NOT EXISTS trend_categories (
+            id {category_pk},
+            title TEXT NOT NULL,
+            emoji TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_visible INTEGER NOT NULL DEFAULT 1,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP
+        )
+    """)
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS trend_category_items (
+            category_id BIGINT NOT NULL REFERENCES trend_categories(id) ON DELETE CASCADE,
+            prompt_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            badge TEXT NOT NULL DEFAULT '',
+            badge_until TEXT,
+            PRIMARY KEY (category_id, prompt_id)
+        )
+    """)
+    await ddl("CREATE INDEX IF NOT EXISTS idx_trend_categories_order ON trend_categories(sort_order, id)")
+    await ddl("CREATE INDEX IF NOT EXISTS idx_trend_category_items_order ON trend_category_items(category_id, sort_order, prompt_id)")
+    await ddl("CREATE INDEX IF NOT EXISTS idx_trend_category_items_prompt ON trend_category_items(prompt_id)")
+    from bot.trend_catalog_audit import (
+        ensure_schema as ensure_trend_catalog_audit_schema,
+    )
+    await ensure_trend_catalog_audit_schema(db)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS trend_reference_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prompt_id INTEGER NOT NULL,
+            media_type TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            source_position INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'fixed_hidden',
+            file_url TEXT NOT NULL,
+            file_hash TEXT NOT NULL,
+            mime_type TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            label TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP,
+            FOREIGN KEY (prompt_id) REFERENCES user_prompts (id) ON DELETE CASCADE,
+            UNIQUE(prompt_id, media_type, position),
+            UNIQUE(prompt_id, media_type, file_hash)
+        )
+    """)
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trend_reference_assets_prompt_type_position "
+        "ON trend_reference_assets(prompt_id, media_type, position)"
+    )
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS trend_run_claims (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            trend_id INTEGER NOT NULL,
+            client_request_id TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'processing',
+            task_id TEXT,
+            http_status INTEGER,
+            response_json TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+            FOREIGN KEY (trend_id) REFERENCES user_prompts (id) ON DELETE CASCADE,
+            UNIQUE(user_id, trend_id, client_request_id)
+        )
+    """)
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trend_run_claims_status_updated "
+        "ON trend_run_claims(status, updated_at)"
+    )
     await db.execute("""
         CREATE TABLE IF NOT EXISTS prompt_likes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -493,6 +702,9 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
             UNIQUE(user_id, generation_task_id)
         )
     """)
+    # Cross-platform reactions never reference Telegram users.id.
+    await _ensure_vk_feed_likes_schema(db)
+
     await db.execute("""
         CREATE TABLE IF NOT EXISTS feed_remix_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -535,6 +747,8 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
         ("shares_count", "ALTER TABLE generation_tasks ADD COLUMN shares_count INTEGER DEFAULT 0"),
         ("feed_prompt_visible", "ALTER TABLE generation_tasks ADD COLUMN feed_prompt_visible BOOLEAN DEFAULT 0"),
         ("feed_references_visible", "ALTER TABLE generation_tasks ADD COLUMN feed_references_visible BOOLEAN DEFAULT 0"),
+        ("feed_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_reference_selection TEXT"),
+        ("feed_repeat_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_repeat_reference_selection TEXT"),
         ("feed_blurred", "ALTER TABLE generation_tasks ADD COLUMN feed_blurred BOOLEAN DEFAULT 0"),
         ("feed_published_at", "ALTER TABLE generation_tasks ADD COLUMN feed_published_at TIMESTAMP"),
     ]:
@@ -545,6 +759,9 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
 
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_generation_tasks_user_created ON generation_tasks(user_id, created_at DESC)"
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_generation_tasks_telegram_created ON generation_tasks(telegram_id, created_at DESC)"
     )
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_generation_tasks_feed ON generation_tasks(is_public_feed, status, created_at DESC)"
@@ -574,7 +791,24 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_user_prompts_source_generation ON user_prompts(source_generation_id)"
     )
     await db.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_user_prompts_seedance_trend_source_unique
+        ON user_prompts(source_generation_id)
+        WHERE source_generation_id IS NOT NULL
+          AND status != 'deactivated'
+          AND tags LIKE '%"seedance-private-references"%'
+        """
+    )
+    await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_prompt_repeat_events_author ON prompt_repeat_events(author_id, created_at DESC)"
+    )
+    await db.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_prompt_repeat_events_repeat_task_id
+        ON prompt_repeat_events(repeat_task_id)
+        WHERE repeat_task_id IS NOT NULL
+          AND TRIM(repeat_task_id) <> ''
+        """
     )
 
 
@@ -632,6 +866,10 @@ async def _ensure_saved_references_schema(db: db_backend.Connection) -> None:
     await db.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_references_user_kind_hash ON saved_references(user_id, kind, file_hash)"
     )
+    from bot.reference_library_schema import REFERENCE_LIBRARY_SCHEMA
+
+    for statement in REFERENCE_LIBRARY_SCHEMA:
+        await db.execute(statement)
 
 
 @dataclass
@@ -652,6 +890,7 @@ class GenerationTask:
     result_urls: Optional[List[str]] = None
     request_data: Optional[str] = None
     is_public_feed: bool = False
+    is_profile_visible: bool = False
     is_prompt_library: bool = False
     source_feed_gen_id: Optional[int] = None
     parent_generation_id: Optional[int] = None
@@ -660,6 +899,8 @@ class GenerationTask:
     shares_count: int = 0
     feed_prompt_visible: bool = False
     feed_references_visible: bool = False
+    feed_reference_selection: str | None = None
+    feed_repeat_reference_selection: str | None = None
     feed_blurred: bool = False
     created_at: Optional[datetime] = None
 
@@ -672,7 +913,7 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 telegram_id INTEGER UNIQUE NOT NULL,
-                credits INTEGER DEFAULT 0,
+                credits REAL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -688,6 +929,7 @@ async def init_db():
             "ALTER TABLE users ADD COLUMN first_name TEXT",
             "ALTER TABLE users ADD COLUMN last_name TEXT",
             "ALTER TABLE users ADD COLUMN channel_url TEXT",
+            "ALTER TABLE users ADD COLUMN telegram_chat_state TEXT",
         ):
             try:
                 await db.execute(statement)
@@ -763,7 +1005,24 @@ async def init_db():
             except db_backend.OperationalError:
                 pass
 
-        # Таблица транзакций (платежи)
+        if db_backend.is_postgres():
+            cursor = await db.execute(
+                """
+                SELECT data_type
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'users'
+                  AND column_name = 'credits'
+                """
+            )
+            row = await cursor.fetchone()
+            if row and str(row[0]).lower() in {"smallint", "integer", "bigint"}:
+                await db.execute(
+                    "ALTER TABLE users ALTER COLUMN credits "
+                    "TYPE NUMERIC(12, 4) USING credits::numeric"
+                )
+
+        # Таблица транзакций
         await db.execute("""
             CREATE TABLE IF NOT EXISTS transactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -781,6 +1040,8 @@ async def init_db():
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
         """)
+
+        await _ensure_freekassa_reconcile_schema(db)
 
         for statement in (
             "ALTER TABLE transactions ADD COLUMN promo_code_id INTEGER",
@@ -872,6 +1133,22 @@ async def init_db():
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS generation_repeat_personalization (
+                generation_id BIGINT PRIMARY KEY,
+                fields_json TEXT NOT NULL,
+                write_token TEXT NOT NULL,
+                updated_by_telegram_id BIGINT NOT NULL,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        try:
+            await db.execute(
+                "ALTER TABLE generation_repeat_personalization "
+                "ADD COLUMN write_token TEXT NOT NULL DEFAULT ''"
+            )
+        except db_backend.OperationalError:
+            pass
 
         # Migration: add columns if not exists
         try:
@@ -1037,6 +1314,8 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS idx_feed_comments_generation_created ON feed_comments(generation_id, created_at DESC)"
         )
 
+        await _ensure_vk_feed_comments_schema(db)
+
         # Backfill missing referral codes for existing users later in get_or_create_user
 
         # Миграция: добавляем колонку image_service если её нет
@@ -1084,6 +1363,8 @@ async def init_db():
 
         await _ensure_saved_references_schema(db)
         await _ensure_prompt_feed_schema(db)
+        from bot.creator_tariff_membership import ensure_creator_tariff_schema
+        await ensure_creator_tariff_schema(db)
 
         await db.commit()
         logger.info("Database initialized successfully")
@@ -1100,14 +1381,19 @@ async def init_db():
             """)
         await db.commit()
 
+        await init_partner_policy_tables(db)
+        await db.commit()
+
         # Referral service tables (referral_events, partner_commissions)
         from bot.services.referral_service import init_referral_tables_if_needed
-        await init_referral_tables_if_needed()
+        await init_referral_tables_if_needed(DATABASE_PATH)
 
 
 async def get_or_create_user(
     telegram_id: int,
     referral_code: str | None = None,
+    *,
+    initial_telegram_chat_state: str | None = None,
 ) -> User:
     """Получает или создаёт пользователя (thread-safe).
     
@@ -1117,6 +1403,12 @@ async def get_or_create_user(
     также пытается привязать (через process_referral).
     """
     code = (referral_code or "").strip().upper()
+    normalized_chat_state = str(initial_telegram_chat_state or "").strip().lower()
+    if normalized_chat_state not in {"", "available", "unavailable", "never_started"}:
+        raise ValueError(
+            f"Unsupported initial Telegram chat state: {initial_telegram_chat_state}"
+        )
+    initial_chat_state = normalized_chat_state or None
     referrer_id: int | None = None
 
     # Ищем реферрера заранее, чтобы не делать лишних запросов в транзакции
@@ -1263,8 +1555,15 @@ async def get_or_create_user(
             # (из bot/services/referral_service.py) после получения user_id.
             # Это закрывает антифрод-дыру: раньше проверки обходились при INSERT.
             await db.execute(
-                "INSERT INTO users (telegram_id, credits, referral_code, referred_by) VALUES (?, 15, ?, NULL)",
-                (telegram_id, new_referral_code),
+                """INSERT INTO users
+                   (telegram_id, credits, referral_code, referred_by, telegram_chat_state)
+                   VALUES (?, ?, ?, NULL, ?)""",
+                (
+                    telegram_id,
+                    PARTNER_NEW_USER_BONUS,
+                    new_referral_code,
+                    initial_chat_state,
+                ),
             )
             await db.commit()
             logger.info(
@@ -1345,6 +1644,109 @@ async def get_or_create_user(
                 else None
             ),
         )
+
+
+async def needs_telegram_bot_start(telegram_id: int) -> bool:
+    """Offer Start only to users positively identified as Mini-App-only.
+
+    Legacy/unknown rows and previously reachable chats are not proof that a
+    user never opened the bot. No delivery failure may create this marker.
+    """
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            "SELECT telegram_chat_state FROM users WHERE telegram_id = ?",
+            (telegram_id,),
+        )
+        row = await cursor.fetchone()
+    if not row:
+        return False
+    state = row["telegram_chat_state"] if hasattr(row, "keys") else row[0]
+    return state == "never_started"
+
+
+async def retire_telegram_bot_start_offer(telegram_id: int) -> bool:
+    """Record historical signed permission without asserting current reachability."""
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            """UPDATE users
+               SET telegram_chat_state = 'unavailable', updated_at = CURRENT_TIMESTAMP
+               WHERE telegram_id = ? AND telegram_chat_state = 'never_started'""",
+            (telegram_id,),
+        )
+        await db.commit()
+    return int(getattr(cursor, "rowcount", 0) or 0) > 0
+
+
+async def can_attempt_telegram_delivery(
+    telegram_id: int,
+    *,
+    probe: Callable[[int], Awaitable[Any]] | None = None,
+) -> bool:
+    """Return whether Telegram delivery should be attempted.
+
+    ``unavailable`` is useful for suppressing nonessential Mini App notices,
+    but it must not permanently suppress an owed generation result. Result
+    paths may pass a live Telegram probe to revalidate a stale chat state.
+    """
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            "SELECT telegram_chat_state FROM users WHERE telegram_id = ?",
+            (telegram_id,),
+        )
+        row = await cursor.fetchone()
+    if not row:
+        return True
+    state = row["telegram_chat_state"] if hasattr(row, "keys") else row[0]
+    if str(state or "").strip().lower() not in {"unavailable", "never_started"}:
+        return True
+    if probe is None:
+        return False
+
+    try:
+        await probe(telegram_id)
+    except Exception as exc:  # noqa: BLE001 - probe failures must not suppress owed results
+        if terminal_telegram_delivery_reason(exc):
+            return False
+        logger.warning(
+            "Telegram chat revalidation inconclusive; attempting result delivery: telegram_id=%s error=%s",
+            telegram_id,
+            type(exc).__name__,
+        )
+        return True
+
+    await mark_telegram_chat_available(telegram_id)
+    logger.info("Telegram chat revalidated for result delivery: telegram_id=%s", telegram_id)
+    return True
+
+
+async def _mark_telegram_chat_state(telegram_id: int, state: str) -> bool:
+    normalized = str(state or "").strip().lower()
+    if normalized not in {"available", "unavailable"}:
+        raise ValueError(f"Unsupported Telegram chat state: {state}")
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            """UPDATE users
+               SET telegram_chat_state = CASE
+                       WHEN telegram_chat_state = 'never_started' AND ? = 'unavailable'
+                       THEN 'never_started'
+                       ELSE ?
+                   END,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE telegram_id = ?""",
+            (normalized, normalized, telegram_id),
+        )
+        await db.commit()
+    return int(getattr(cursor, "rowcount", 0) or 0) > 0
+
+
+async def mark_telegram_chat_available(telegram_id: int) -> bool:
+    """Record proof that Telegram delivered an update from this private chat."""
+    return await _mark_telegram_chat_state(telegram_id, "available")
+
+
+async def mark_telegram_chat_unavailable(telegram_id: int) -> bool:
+    """Record terminal proof that the bot cannot reach this private chat."""
+    return await _mark_telegram_chat_state(telegram_id, "unavailable")
 
 
 async def get_master_partner_user() -> User:
@@ -1669,7 +2071,7 @@ async def process_referral(
     signup_bonus: int = 0,
     inviter_bonus: int = PARTNER_INVITER_BONUS,
 ) -> bool:
-    """Закрепляет пользователя за партнёром: пригласившему +3🍌 (новичок уже получил 15 при регистрации)."""
+    """Закрепляет пользователя за партнёром: пригласившему +3🍌 (новичок уже получил 5 при регистрации)."""
     referral_code = (referral_code or "").strip().upper()
     if not referral_code:
         logger.info(
@@ -1697,7 +2099,7 @@ async def process_referral(
         db.row_factory = db_backend.Row
 
         referrer_cursor = await db.execute(
-            "SELECT id FROM users WHERE referral_code = ?",
+            "SELECT id, COALESCE(is_banned, 0) AS is_banned FROM users WHERE referral_code = ?",
             (referral_code,),
         )
         referrer = await referrer_cursor.fetchone()
@@ -1706,6 +2108,14 @@ async def process_referral(
                 "Referral skipped: code not found referred_telegram_id=%s code=%s",
                 referred_telegram_id,
                 referral_code,
+            )
+            return False
+        if referrer["is_banned"]:
+            logger.warning(
+                "Referral blocked: referrer already banned referred_telegram_id=%s code=%s referrer_id=%s",
+                referred_telegram_id,
+                referral_code,
+                referrer["id"],
             )
             return False
 
@@ -1804,6 +2214,42 @@ async def process_referral(
                 REFERRAL_ANTIFRAUD_MAX_PER_DAY,
             )
             return False
+        if (
+            REFERRAL_ANTIFRAUD_BURST_MAX > 0
+            and REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS > 0
+        ):
+            burst_cursor = await db.execute(
+                "SELECT COUNT(*) AS cnt FROM referrals WHERE referrer_id = ? AND created_at >= datetime('now', ?)",
+                (
+                    referrer["id"],
+                    f"-{REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS} seconds",
+                ),
+            )
+            burst_count = int((await burst_cursor.fetchone())["cnt"])
+            if burst_count >= REFERRAL_ANTIFRAUD_BURST_MAX - 1:
+                await db.execute(
+                    """
+                    UPDATE users
+                    SET is_banned = 1,
+                        banned_at = CURRENT_TIMESTAMP,
+                        banned_by_telegram_id = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (referrer["id"],),
+                )
+                await db.commit()
+                logger.warning(
+                    "Referral autoban triggered by burst: referred_telegram_id=%s code=%s referrer_id=%s referred_id=%s burst_count=%s window_seconds=%s threshold=%s",
+                    referred_telegram_id,
+                    referral_code,
+                    referrer["id"],
+                    referred["id"],
+                    burst_count + 1,
+                    REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS,
+                    REFERRAL_ANTIFRAUD_BURST_MAX,
+                )
+                return False
         if await _referral_chain_contains(
             db,
             start_user_id=referrer["id"],
@@ -1862,10 +2308,7 @@ async def process_referral(
                 referred["id"],
             )
             return False
-        await db.execute(
-            "UPDATE users SET credits = credits + ?, referral_earned = referral_earned + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (inviter_bonus, inviter_bonus, referrer["id"]),
-        )
+        await record_pending_invite_bonus(db, referrer["id"], referred["id"], inviter_bonus)
         await db.commit()
         logger.info(
             "Referral processed: referred_telegram_id=%s code=%s referrer_id=%s referred_id=%s signup_bonus=%s inviter_bonus=%s",
@@ -1998,7 +2441,16 @@ async def complete_payment_atomic(
                 ref1_row = await ref1_cursor.fetchone()
                 ref1_revenue = float(ref1_row["partner_total_revenue_rub"] or 0) if ref1_row else 0.0
                 ref1_tier = get_partner_tier_by_total(ref1_revenue)
-                ref1_percent = get_partner_percent_by_tier(ref1_tier)
+                terms_cursor = await db.execute(
+                    "SELECT level1_percent, level2_percent, level1_overrides_json FROM partner_payment_terms WHERE order_id = ?",
+                    (order_id,),
+                )
+                terms = await terms_cursor.fetchone()
+                ref1_percent = float(terms["level1_percent"]) if terms else LEGACY_LEVEL1_PERCENT
+                if terms and ref1_row:
+                    overrides = json.loads(terms["level1_overrides_json"] or "{}")
+                    ref1_percent = float(overrides.get(str(ref1_row["telegram_id"]), ref1_percent))
+                payment_level2_percent = float(terms["level2_percent"]) if terms else LEGACY_LEVEL2_PERCENT
                 level1_bonus = round(base_value * ref1_percent / 100.0, 2)
 
                 # Начисление ref1
@@ -2041,7 +2493,7 @@ async def complete_payment_atomic(
                         )
                 if ref1_row and ref1_row["referred_by"] and not ref1_is_admin:
                     ref2_id = int(ref1_row["referred_by"])
-                    level2_bonus = round(base_value * PARTNER_LEVEL2_PERCENT / 100.0, 2)
+                    level2_bonus = round(base_value * payment_level2_percent / 100.0, 2)
                     ref2_cursor = await db.execute(
                         "SELECT telegram_id, partner_total_revenue_rub, partner_tier FROM users WHERE id = ?",
                         (ref2_id,),
@@ -2066,7 +2518,7 @@ async def complete_payment_atomic(
                             VALUES (?, ?, ?, ?, 2, ?, ?, ?)
                             ON CONFLICT(transaction_id, referrer_id, level) DO NOTHING
                             """,
-                            (txn_row["id"], order_id, ref2_id, txn_row["user_id"], base_value, float(PARTNER_LEVEL2_PERCENT), level2_bonus),
+                            (txn_row["id"], order_id, ref2_id, txn_row["user_id"], base_value, float(payment_level2_percent), level2_bonus),
                         )
                     except db_backend.OperationalError:
                         pass
@@ -2081,7 +2533,7 @@ async def complete_payment_atomic(
                     "referrer_user_id": ref1_id,
                     "referrer_telegram_id": int(ref1_row["telegram_id"]) if ref1_row and ref1_row["telegram_id"] else None,
                     "level2_value": ref2_bonus,
-                    "level2_percent": PARTNER_LEVEL2_PERCENT,
+                    "level2_percent": payment_level2_percent,
                     "level2_referrer_user_id": ref2_id if ref2_bonus > 0 else None,
                     "level2_referrer_telegram_id": ref2_telegram_id,
                 }
@@ -2148,7 +2600,7 @@ async def credit_referral_commission(
 ) -> dict:
     """Начисляет партнёру 1 уровня и 2 уровня с каждой оплаты.
 
-    По актуальным условиям 1 уровень всегда получает фиксированные 30%,
+    По актуальным условиям 1 уровень получает персональную ставку получателя,
     а 2 уровень — фиксированные 7% без tier-based надбавок.
     """
     async with db_backend.connect(DATABASE_PATH) as db:
@@ -2182,7 +2634,9 @@ async def credit_referral_commission(
         )
         ref1_row = await ref1_cursor.fetchone()
         ref1_tier = get_partner_tier_by_total(0.0)
-        ref1_percent = bonus_percent
+        ref1_percent = await effective_first_level_percent(
+            db, int(ref1_row["telegram_id"]) if ref1_row else None
+        )
         level1_bonus = round(base_value * ref1_percent / 100.0, 2)
 
         await db.execute(
@@ -2271,7 +2725,7 @@ def get_partner_tier_by_total(total_revenue_rub: float) -> str:
 
 def get_partner_percent_by_tier(tier: str) -> int:
     _ = tier
-    return PARTNER_LEVEL1_PERCENT
+    return get_partner_policy().level1_percent
 
 
 async def accept_partner_agreement(telegram_id: int) -> bool:
@@ -2318,12 +2772,52 @@ async def accept_partner_agreement(telegram_id: int) -> bool:
         return True
 
 
+def _calculate_prompt_repeat_balances(
+    user: User, pending_rub: float
+) -> tuple[float, float]:
+    """Keep repeat funds bounded by the withdrawable partner balance."""
+    raw_balance = float(user.partner_balance_rub or 0)
+    available_balance = round(max(0.0, raw_balance - pending_rub), 2)
+    prompt_repeat_balance = round(
+        min(
+            max(0.0, float(user.prompt_repeat_balance_rub or 0)),
+            available_balance,
+        ),
+        2,
+    )
+    return available_balance, prompt_repeat_balance
+
+
+async def get_miniapp_prompt_repeat_snapshot(user: User) -> dict[str, float]:
+    """Read only the repeat balances bootstrap needs, without partner analytics.
+
+    The actor is already authenticated and loaded by bootstrap. A single
+    aggregate read preserves the same pending-withdrawal cap as the full
+    partner overview, without creating another user lookup or a nested checkout.
+    """
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            "SELECT COALESCE(SUM(amount_rub), 0) AS pending "
+            "FROM partner_withdrawals WHERE user_id = ? AND status = 'requested'",
+            (user.id,),
+        )
+        row = await cursor.fetchone()
+    pending = float(row["pending"] or 0)
+    _, repeat_balance = _calculate_prompt_repeat_balances(user, pending)
+    return {
+        "prompt_repeat_balance_rub": repeat_balance,
+        "prompt_repeat_total_rub": round(float(user.prompt_repeat_total_rub or 0), 2),
+    }
+
+
 async def get_partner_overview(telegram_id: int) -> dict:
     """Возвращает данные партнёрского кабинета."""
+    # Fetch the actor before reserving a second connection for analytics.
+    target_user = await get_or_create_user(telegram_id)
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
 
-        target_user = await get_or_create_user(telegram_id)
         target_user_id = target_user.id
 
         ref_cursor = await db.execute(
@@ -2371,20 +2865,15 @@ async def get_partner_overview(telegram_id: int) -> dict:
         pending_row = await pending_cur.fetchone()
         pending_rub = float(pending_row["pending"] or 0)
         raw_balance = float(target_user.partner_balance_rub or 0)
-        available_balance = round(max(0.0, raw_balance - pending_rub), 2)
-        prompt_repeat_balance = round(
-            min(
-                max(0.0, float(target_user.prompt_repeat_balance_rub or 0)),
-                available_balance,
-            ),
-            2,
+        available_balance, prompt_repeat_balance = _calculate_prompt_repeat_balances(
+            target_user, pending_rub
         )
 
         tier = get_partner_tier_by_total(target_user.partner_total_revenue_rub or 0)
-        percent = get_partner_percent_by_tier(tier)
+        percent = await effective_first_level_percent(db, telegram_id)
 
         return {
-            "is_partner": bool(target_user.partner_agreed_at),
+            "is_partner": True,
             "partner_agreed_at": (
                 target_user.partner_agreed_at.isoformat()
                 if target_user.partner_agreed_at
@@ -2404,6 +2893,10 @@ async def get_partner_overview(telegram_id: int) -> dict:
             "withdrawn_rub": round(target_user.partner_withdrawn_rub or 0, 2),
             "tier": tier,
             "percent": percent,
+            "level2_percent": get_partner_policy().level2_percent,
+            "repeat_reward_rub": get_partner_policy().repeat_reward_rub,
+            "inviter_bonus": PARTNER_INVITER_BONUS,
+            "new_user_bonus": PARTNER_NEW_USER_BONUS,
             "active_7d": pay_row["active_7d"] or 0,
             "total_payments": pay_row["count"] or 0,
             "monthly_revenue": round(pay_row["monthly_revenue"] or 0, 2),
@@ -2425,14 +2918,6 @@ async def get_admin_partner_stats(limit: int = 10) -> dict:
                 COALESCE(SUM(partner_balance_rub), 0) AS total_balance_rub,
                 COALESCE(SUM(partner_total_revenue_rub), 0) AS total_partner_revenue_rub
             FROM users
-            WHERE partner_agreed_at IS NOT NULL
-               OR partner_balance_rub > 0
-               OR partner_total_revenue_rub > 0
-               OR EXISTS (
-                   SELECT 1
-                   FROM users referrals
-                   WHERE referrals.referred_by = users.id
-               )
             """
         )
         summary_row = await cursor.fetchone()
@@ -2441,8 +2926,7 @@ async def get_admin_partner_stats(limit: int = 10) -> dict:
             """
             SELECT COUNT(*) AS count
             FROM users
-            WHERE partner_agreed_at IS NOT NULL
-              AND EXISTS (
+            WHERE EXISTS (
                   SELECT 1
                   FROM users referrals
                   WHERE referrals.referred_by = users.id
@@ -2459,6 +2943,22 @@ async def get_admin_partner_stats(limit: int = 10) -> dict:
             """
         )
         withdrawn_row = await cursor.fetchone()
+
+        cursor = await db.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(
+                    CASE
+                        WHEN datetime(created_at) >= datetime('now', '-1 day') THEN 1
+                        ELSE 0
+                    END
+                ), 0) AS last_24h
+            FROM referral_events
+            WHERE reason = 'burst_autoban'
+            """
+        )
+        burst_row = await cursor.fetchone()
 
         cursor = await db.execute(
             """
@@ -2513,6 +3013,8 @@ async def get_admin_partner_stats(limit: int = 10) -> dict:
                 summary_row["total_partner_revenue_rub"] or 0, 2
             ),
             "total_withdrawn_rub": round(withdrawn_row["total"] or 0, 2),
+            "burst_autobans_total": burst_row["total"] or 0,
+            "burst_autobans_24h": burst_row["last_24h"] or 0,
             "top_partners": [
                 {
                     "telegram_id": row["telegram_id"],
@@ -2526,6 +3028,72 @@ async def get_admin_partner_stats(limit: int = 10) -> dict:
                     "level2_count": row["level2_count"] or 0,
                 }
                 for row in partner_rows
+            ],
+        }
+
+
+async def get_admin_referral_burst_autobans(limit: int = 20) -> dict:
+    """Возвращает список последних autoban-событий по burst-антифроду."""
+    safe_limit = max(1, min(int(limit or 20), 100))
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+
+        summary_cursor = await db.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(
+                    CASE
+                        WHEN datetime(created_at) >= datetime('now', '-1 day') THEN 1
+                        ELSE 0
+                    END
+                ), 0) AS last_24h,
+                MAX(created_at) AS latest_created_at
+            FROM referral_events
+            WHERE reason = 'burst_autoban'
+            """
+        )
+        summary_row = await summary_cursor.fetchone()
+
+        events_cursor = await db.execute(
+            """
+            SELECT
+                re.id,
+                re.created_at,
+                re.clicked_referrer_id,
+                re.clicked_code,
+                re.visitor_telegram_id,
+                re.source,
+                re.start_param,
+                u.telegram_id AS referrer_telegram_id,
+                COALESCE(u.is_banned, 0) AS referrer_is_banned
+            FROM referral_events re
+            LEFT JOIN users u ON u.id = re.clicked_referrer_id
+            WHERE re.reason = 'burst_autoban'
+            ORDER BY re.created_at DESC, re.id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        )
+        event_rows = await events_cursor.fetchall()
+
+        return {
+            "total": summary_row["total"] or 0,
+            "last_24h": summary_row["last_24h"] or 0,
+            "latest_created_at": summary_row["latest_created_at"],
+            "items": [
+                {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "referrer_user_id": row["clicked_referrer_id"],
+                    "referrer_telegram_id": row["referrer_telegram_id"],
+                    "referral_code": row["clicked_code"] or "",
+                    "visitor_telegram_id": row["visitor_telegram_id"],
+                    "source": row["source"] or "",
+                    "start_param": row["start_param"] or "",
+                    "referrer_is_banned": bool(row["referrer_is_banned"]),
+                }
+                for row in event_rows
             ],
         }
 
@@ -2634,9 +3202,10 @@ async def get_admin_partner_details(
 
         return {
             "telegram_id": user.telegram_id,
+            "created_at": user.created_at.strftime("%d.%m.%Y %H:%M"),
             "credits": Credits(user.credits),
             "referral_code": user.referral_code or "",
-            "is_partner": bool(user.partner_agreed_at),
+            "is_partner": True,
             "partner_agreed_at": (
                 user.partner_agreed_at.strftime("%d.%m.%Y %H:%M")
                 if user.partner_agreed_at
@@ -2774,6 +3343,8 @@ def _safe_report_limit(limit: int) -> int:
 
 async def get_admin_finance_report(limit: int = 100) -> dict:
     """Детальный финансово-реферальный отчёт для админки."""
+    from bot.config import config
+
     safe_limit = _safe_report_limit(limit)
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -3090,11 +3661,23 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                 l2.id AS level2_partner_user_id,
                 l2.telegram_id AS level2_partner_telegram_id,
                 l2.referral_code AS level2_partner_code,
-                l2.partner_tier AS level2_partner_tier
+                l2.partner_tier AS level2_partner_tier,
+                pc1.percent AS recorded_level1_percent,
+                pc1.amount_rub AS recorded_level1_amount,
+                pc2.percent AS recorded_level2_percent,
+                pc2.amount_rub AS recorded_level2_amount,
+                terms.level1_percent AS frozen_level1_percent,
+                terms.level2_percent AS frozen_level2_percent,
+                terms.level1_overrides_json AS frozen_level1_overrides
             FROM transactions t
             JOIN users payer ON payer.id = t.user_id
             JOIN users l1 ON l1.id = payer.referred_by
             LEFT JOIN users l2 ON l2.id = l1.referred_by
+            LEFT JOIN partner_commissions pc1
+                ON pc1.transaction_id = t.id AND pc1.referrer_id = l1.id AND pc1.level = 1
+            LEFT JOIN partner_commissions pc2
+                ON pc2.transaction_id = t.id AND pc2.referrer_id = l2.id AND pc2.level = 2
+            LEFT JOIN partner_payment_terms terms ON terms.order_id = t.order_id
             WHERE t.status = 'completed'
             ORDER BY datetime(t.created_at) DESC, t.id DESC
             LIMIT ?
@@ -3107,18 +3690,60 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
         total_level2_commission_rub = 0.0
         for row in commission_rows:
             amount_rub = float(row.get("amount_rub") or 0)
-            level1_commission = round(amount_rub * PARTNER_LEVEL1_PERCENT / 100, 2)
-            level2_commission = (
-                round(amount_rub * PARTNER_LEVEL2_PERCENT / 100, 2)
-                if row.get("level2_partner_telegram_id")
-                else 0.0
-            )
-            row["level1_percent"] = PARTNER_LEVEL1_PERCENT
+            recorded_level1_percent = row.pop("recorded_level1_percent")
+            recorded_level1_amount = row.pop("recorded_level1_amount")
+            recorded_level2_percent = row.pop("recorded_level2_percent")
+            recorded_level2_amount = row.pop("recorded_level2_amount")
+            frozen_level1_percent = row.pop("frozen_level1_percent")
+            frozen_level2_percent = row.pop("frozen_level2_percent")
+            frozen_overrides = row.pop("frozen_level1_overrides")
+
+            # The ledger is authoritative, including a recorded zero amount.
+            # Missing ledger rows use the invoice snapshot or historical terms,
+            # never the currently configured percentages.
+            if recorded_level1_amount is not None:
+                level1_percent = float(recorded_level1_percent)
+                level1_commission = float(recorded_level1_amount)
+                level1_source = "ledger"
+            else:
+                level1_percent = (
+                    float(frozen_level1_percent)
+                    if frozen_level1_percent is not None
+                    else LEGACY_LEVEL1_PERCENT
+                )
+                if frozen_level1_percent is not None:
+                    overrides = json.loads(frozen_overrides or "{}")
+                    level1_percent = float(
+                        overrides.get(str(row["level1_partner_telegram_id"]), level1_percent)
+                    )
+                level1_commission = round(amount_rub * level1_percent / 100, 2)
+                level1_source = "frozen_terms" if frozen_level1_percent is not None else "legacy_terms"
+
+            if recorded_level2_amount is not None:
+                level2_percent = float(recorded_level2_percent)
+                level2_commission = float(recorded_level2_amount)
+                level2_source = "ledger"
+            elif row.get("level2_partner_telegram_id") and not config.is_admin(
+                int(row["level1_partner_telegram_id"])
+            ):
+                level2_percent = (
+                    float(frozen_level2_percent)
+                    if frozen_level2_percent is not None
+                    else LEGACY_LEVEL2_PERCENT
+                )
+                level2_commission = round(amount_rub * level2_percent / 100, 2)
+                level2_source = "frozen_terms" if frozen_level2_percent is not None else "legacy_terms"
+            else:
+                level2_percent = 0.0
+                level2_commission = 0.0
+                level2_source = "not_eligible"
+
+            row["level1_percent"] = level1_percent
             row["level1_commission_rub"] = level1_commission
-            row["level2_percent"] = (
-                PARTNER_LEVEL2_PERCENT if row.get("level2_partner_telegram_id") else 0
-            )
+            row["level1_commission_source"] = level1_source
+            row["level2_percent"] = level2_percent
             row["level2_commission_rub"] = level2_commission
+            row["level2_commission_source"] = level2_source
             partner_commissions.append(row)
             total_level1_commission_rub += level1_commission
             total_level2_commission_rub += level2_commission
@@ -3236,7 +3861,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             "partner_commissions": partner_commissions,
             "withdrawals": withdrawals,
             "notes": [
-                "Партнёрские начисления восстановлены расчётно по завершённым платежам и текущим процентам программы.",
+                "Партнёрские начисления взяты из журнала; при отсутствии записи использованы условия платежа или прежние 30%/7%.",
                 "Списания собраны из generation_tasks, generation_history и batch_jobs.",
             ],
         }
@@ -3309,10 +3934,6 @@ async def exchange_partner_balance_to_credits(
         available_rub = round(max(0.0, current_partner_balance - pending_sum), 2)
         credits_to_add = int(requested_amount_rub / rub_per_credit)
         debit_amount_rub = round(credits_to_add * rub_per_credit, 2)
-
-        if not user_row["partner_agreed_at"]:
-            await db.rollback()
-            return {"ok": False, "reason": "not_partner"}
 
         if credits_to_add < 1:
             await db.rollback()
@@ -3387,7 +4008,7 @@ async def create_partner_withdrawal(
                 (telegram_id,),
             )
             user_row = await user_cur.fetchone()
-            if not user_row or not user_row["partner_agreed_at"]:
+            if not user_row:
                 await db.rollback()
                 return None
 
@@ -3697,8 +4318,16 @@ def _saved_reference_is_available(reference: SavedReference) -> bool:
             is_local_upload_source,
             resolve_local_upload_path,
         )
+        from bot.services.media_storage import is_s3_enabled
 
         if is_local_upload_source(reference.file_url):
+            # Saved-reference listing is a read-only UI operation. Resolving
+            # local paths in S3 mode downloads every missing cached object
+            # synchronously, blocking bootstrap and the aiohttp event loop.
+            # Trust the persisted URL here; materialize only when the user
+            # actually submits the reference for generation.
+            if is_s3_enabled():
+                return True
             return bool(resolve_local_upload_path(reference.file_url))
     except Exception:
         logger.exception("Failed to validate saved reference file: %s", reference.file_url)
@@ -3729,29 +4358,14 @@ async def _invalidate_saved_reference_cache(telegram_id: int) -> None:
 
 
 async def _remove_saved_reference_file(file_url: str) -> None:
-    try:
-        from bot.services.media_input_utils import resolve_local_upload_path
+    """Removing a recent-upload shortcut must not destroy historical inputs.
 
-        local_path = resolve_local_upload_path(file_url)
-        if not local_path or not os.path.exists(local_path):
-            return
-
-        os.remove(local_path)
-
-        uploads_root = os.path.abspath(os.path.join("static", "uploads"))
-        current_dir = os.path.dirname(os.path.abspath(local_path))
-        while current_dir.startswith(uploads_root) and current_dir != uploads_root:
-            try:
-                if os.listdir(current_dir):
-                    break
-                os.rmdir(current_dir)
-                current_dir = os.path.dirname(current_dir)
-            except OSError:
-                break
-    except FileNotFoundError:
-        return
-    except Exception:
-        logger.exception("Failed to remove saved reference file: %s", file_url)
+    Physical reclamation belongs to the ownership-aware orphan collector.
+    Both explicit removal and per-user pruning can share a file with a Studio
+    work, a published recipe or an in-flight generation.
+    """
+    if file_url:
+        logger.info("Saved reference file deletion deferred to ownership-aware cleanup")
 
 
 async def _remove_saved_reference_files(file_urls: list[str]) -> None:
@@ -3765,18 +4379,25 @@ async def _prune_saved_references_for_user_id(
     user_id: int,
     kind: str,
     keep_latest: int = SAVED_REFERENCES_MAX_PER_KIND,
+    keep_reference_id: int | None = None,
 ) -> tuple[int, list[str]]:
     safe_keep_latest = max(1, int(keep_latest or SAVED_REFERENCES_MAX_PER_KIND))
+    if db_backend.is_postgres():
+        # Category assignments and uploads use this same parent lock. A stale
+        # DELETE snapshot must never cascade a concurrently saved membership.
+        await db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user_id,))
     db.row_factory = db_backend.Row
     cursor = await db.execute(
         """
         SELECT id, file_url
         FROM saved_references
         WHERE user_id = ? AND kind = ?
-        ORDER BY COALESCE(last_used_at, created_at) DESC, id DESC
+          AND NOT EXISTS (SELECT 1 FROM reference_category_items ci WHERE ci.reference_id = saved_references.id)
+        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END,
+                 COALESCE(last_used_at, created_at) DESC, id DESC
         LIMIT -1 OFFSET ?
         """,
-        (user_id, kind, safe_keep_latest),
+        (user_id, kind, keep_reference_id, safe_keep_latest),
     )
     stale_rows = await cursor.fetchall()
     if not stale_rows:
@@ -3795,10 +4416,24 @@ async def _prune_saved_references_for_user_id(
             [*deleted_urls, *delete_ids],
         )
         still_used_urls = {str(row[0]) for row in await cursor.fetchall() if row[0]}
-        removable_urls = [url for url in deleted_urls if url not in still_used_urls]
+        cursor = await db.execute(
+            f"""
+            SELECT DISTINCT preview_url
+            FROM user_prompts
+            WHERE preview_url IN ({url_placeholders})
+              AND status IN ('pending', 'approved')
+            """,
+            deleted_urls,
+        )
+        prompt_preview_urls = {str(row[0]) for row in await cursor.fetchall() if row[0]}
+        removable_urls = [
+            url
+            for url in deleted_urls
+            if url not in still_used_urls and url not in prompt_preview_urls
+        ]
 
     await db.execute(
-        f"DELETE FROM saved_references WHERE id IN ({id_placeholders})",
+        f"DELETE FROM saved_references WHERE id IN ({id_placeholders}) AND NOT EXISTS (SELECT 1 FROM reference_category_items ci WHERE ci.reference_id = saved_references.id)",
         delete_ids,
     )
     return len(delete_ids), removable_urls
@@ -3848,13 +4483,21 @@ async def cleanup_saved_references(
 
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
+        if db_backend.is_postgres():
+            await db.execute("""SELECT u.id FROM users u WHERE EXISTS (
+                SELECT 1 FROM saved_references sr WHERE sr.user_id = u.id
+            ) ORDER BY u.id FOR UPDATE""")
+        else:
+            await db.execute("BEGIN IMMEDIATE")
         cursor = await db.execute(
             """
             SELECT sr.user_id, u.telegram_id, sr.kind, COUNT(*) AS refs_count
             FROM saved_references sr
             JOIN users u ON u.id = sr.user_id
+            WHERE NOT EXISTS (SELECT 1 FROM reference_category_items ci WHERE ci.reference_id = sr.id)
             GROUP BY sr.user_id, u.telegram_id, sr.kind
             HAVING COUNT(*) > ?
+            ORDER BY sr.user_id, sr.kind
             """,
             (safe_keep_latest,),
         )
@@ -3885,6 +4528,7 @@ async def cleanup_saved_references(
                     FROM saved_references sr
                     JOIN users u ON u.id = sr.user_id
                     WHERE datetime(COALESCE(sr.last_used_at, sr.created_at)) < datetime('now', ?)
+                      AND NOT EXISTS (SELECT 1 FROM reference_category_items ci WHERE ci.reference_id = sr.id)
                 )
                 SELECT id, file_url, telegram_id
                 FROM ranked
@@ -3895,7 +4539,7 @@ async def cleanup_saved_references(
             old_rows = await old_rows_cursor.fetchall()
             if old_rows:
                 await db.executemany(
-                    "DELETE FROM saved_references WHERE id = ?",
+                    "DELETE FROM saved_references WHERE id = ? AND NOT EXISTS (SELECT 1 FROM reference_category_items ci WHERE ci.reference_id = saved_references.id)",
                     [(int(row["id"]),) for row in old_rows],
                 )
                 removed_count += len(old_rows)
@@ -3927,27 +4571,73 @@ async def cleanup_saved_references(
 async def cleanup_orphaned_reference_files(max_age_seconds: int = 24 * 3600) -> dict[str, int]:
     base_dir = os.path.join("static", "uploads", "refs")
     if not os.path.exists(base_dir):
-        return {"removed_count": 0, "removed_bytes": 0}
+        return {
+            "removed_count": 0,
+            "removed_bytes": 0,
+            "protected_generation_paths": 0,
+        }
 
     from bot.services.media_input_utils import resolve_local_upload_path
 
     referenced_paths: set[str] = set()
+    generation_snapshot_urls: set[str] = set()
     async with db_backend.connect(DATABASE_PATH) as db:
         cursor = await db.execute(
             "SELECT file_url FROM saved_references WHERE file_url IS NOT NULL AND TRIM(file_url) != ''"
         )
         rows = await cursor.fetchall()
+        prompt_cursor = await db.execute(
+            """
+            SELECT preview_url
+            FROM user_prompts
+            WHERE preview_url IS NOT NULL
+              AND TRIM(preview_url) != ''
+            """
+        )
+        rows.extend(await prompt_cursor.fetchall())
+        asset_cursor = await db.execute("SELECT file_url FROM trend_reference_assets")
+        rows.extend(await asset_cursor.fetchall())
+        result_cursor = await db.execute(
+            "SELECT result_url FROM generation_tasks WHERE result_url LIKE '%uploads/refs/%'"
+        )
+        rows.extend(await result_cursor.fetchall())
+
+
+        from bot.services.reference_retention import reference_snapshot_query
+
+        snapshot_query = reference_snapshot_query(postgres=db_backend.is_postgres())
+        snapshot_cursor = await db.execute(snapshot_query)
+        snapshot_rows = await snapshot_cursor.fetchall()
+
+    def protect_url(source: str) -> bool:
+        local_path = resolve_local_upload_path(str(source or ""))
+        if not local_path:
+            return False
+        abs_path = os.path.abspath(local_path)
+        referenced_paths.add(abs_path)
+        base_path, _ext = os.path.splitext(abs_path)
+        for sibling_ext in (".png", ".jpg", ".jpeg", ".webp"):
+            sibling_path = base_path + sibling_ext
+            if os.path.exists(sibling_path):
+                referenced_paths.add(os.path.abspath(sibling_path))
+        return True
 
     for row in rows:
-        local_path = resolve_local_upload_path(str(row[0] or ""))
-        if local_path:
-            abs_path = os.path.abspath(local_path)
-            referenced_paths.add(abs_path)
-            base_path, _ext = os.path.splitext(abs_path)
-            for sibling_ext in (".png", ".jpg", ".jpeg", ".webp"):
-                sibling_path = base_path + sibling_ext
-                if os.path.exists(sibling_path):
-                    referenced_paths.add(os.path.abspath(sibling_path))
+        protect_url(str(row[0] or ""))
+
+    for row in snapshot_rows:
+        source = str(row[0] or "").strip()
+        if source:
+            generation_snapshot_urls.add(source)
+
+    protected_generation_paths = sum(
+        1 for source in generation_snapshot_urls if protect_url(source)
+    )
+    if protected_generation_paths:
+        logger.info(
+            "Orphan reference cleanup protected %s generation snapshot refs",
+            protected_generation_paths,
+        )
 
     now = time.time()
     removed_count = 0
@@ -3977,11 +4667,15 @@ async def cleanup_orphaned_reference_files(max_age_seconds: int = 24 * 3600) -> 
             except OSError:
                 pass
 
-    return {"removed_count": removed_count, "removed_bytes": removed_bytes}
+    return {
+        "removed_count": removed_count,
+        "removed_bytes": removed_bytes,
+        "protected_generation_paths": protected_generation_paths,
+    }
 
 
 async def cleanup_stale_local_generation_tasks(
-    max_age_seconds: int = 60 * 60,
+    max_age_seconds: int = 15 * 60,
 ) -> dict[str, float | int]:
     """Fail old local image tasks that never received a provider task id."""
     from bot.config import config
@@ -4115,10 +4809,15 @@ async def save_user_reference(
     original_filename: Optional[str] = None,
     content_type: Optional[str] = None,
     source: str = "telegram",
+    category_id: str | None = None,
 ) -> SavedReference:
     user = await get_or_create_user(telegram_id)
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
+        if db_backend.is_postgres():
+            # Serialize this user's uploads through commit so separate READ
+            # COMMITTED snapshots cannot each retain more than the limit.
+            await db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user.id,))
         await db.execute(
             """
             INSERT INTO saved_references (user_id, kind, file_url, file_hash, original_filename, content_type, source)
@@ -4133,14 +4832,8 @@ async def save_user_reference(
             """,
             (user.id, kind, file_url, file_hash, original_filename, content_type, source),
         )
-        await db.commit()
-        await _prune_saved_references_for_user_id(
-            db,
-            user_id=user.id,
-            kind=kind,
-            keep_latest=SAVED_REFERENCES_MAX_PER_KIND,
-        )
-        await db.commit()
+        # Read our upsert before releasing the transaction. Another upload can
+        # otherwise prune this row between commit and the read below.
         cursor = await db.execute(
             """
             SELECT *
@@ -4151,8 +4844,21 @@ async def save_user_reference(
             (user.id, kind, file_hash),
         )
         row = await cursor.fetchone()
+        reference = _saved_reference_from_row(row)
+        if category_id:
+            from bot.reference_library import save_item_in_transaction
+
+            await save_item_in_transaction(db, user.id, category_id, reference.id)
+        await _prune_saved_references_for_user_id(
+            db,
+            user_id=user.id,
+            kind=kind,
+            keep_latest=SAVED_REFERENCES_MAX_PER_KIND,
+            keep_reference_id=reference.id,
+        )
+        await db.commit()
     await _invalidate_saved_reference_cache(telegram_id)
-    return _saved_reference_from_row(row)
+    return reference
 
 
 async def touch_saved_references(telegram_id: int, file_urls: list[str], kind: Optional[str] = None) -> None:
@@ -4499,10 +5205,10 @@ async def record_promo_redemption(transaction: Transaction) -> dict[str, Any]:
     }
 
 
-async def get_user_credits(telegram_id: int) -> int:
-    """Получает баланс кредитов пользователя"""
+async def get_user_credits(telegram_id: int) -> Credits:
+    """Получает баланс без потери дробной части кредита."""
     user = await get_or_create_user(telegram_id)
-    return int(user.credits)
+    return Credits(user.credits)
 
 
 async def add_credits(telegram_id: int, amount: int) -> bool:
@@ -4612,6 +5318,12 @@ async def create_transaction(
                     int(promo_bonus_credits or 0),
                 ),
             )
+            policy = get_partner_policy()
+            overrides = await snapshot_first_line_overrides(db, user_id, policy.level1_overrides)
+            await db.execute(
+                "INSERT INTO partner_payment_terms (order_id, level1_percent, level2_percent, level1_overrides_json) VALUES (?, ?, ?, ?)",
+                (order_id, policy.level1_percent, policy.level2_percent, json.dumps(overrides, sort_keys=True)),
+            )
             await db.commit()
             return True
         except db_backend.IntegrityError:
@@ -4652,9 +5364,19 @@ async def get_and_clear_miniapp_notifications(telegram_id: int) -> list:
         )
         notes = await cursor.fetchall()
         messages = [n["message"] for n in notes]
-        # Удаляем выбранные
-        await db.execute("DELETE FROM miniapp_notifications WHERE user_id = ?", (uid,))
-        await db.commit()
+        # Only acknowledge what we actually returned. A new notification
+        # inserted after SELECT must remain available for the next bootstrap.
+        if notes:
+            ids = tuple(n["id"] for n in notes)
+            # Bound SQLite placeholder counts for accounts with many notices.
+            for offset in range(0, len(ids), 900):
+                chunk = ids[offset : offset + 900]
+                placeholders = ",".join("?" for _ in chunk)
+                await db.execute(
+                    f"DELETE FROM miniapp_notifications WHERE id IN ({placeholders}) AND user_id = ?",
+                    (*chunk, uid),
+                )
+            await db.commit()
         return messages
 
 
@@ -4758,6 +5480,168 @@ def _merge_task_id_aliases(request_data: Optional[dict | str], *task_ids: Any) -
     return payload
 
 
+async def reserve_private_video_repeat(
+    *, user_id: int, telegram_id: int, source_id: int, model: str,
+    duration: int, aspect_ratio: str,
+) -> dict[str, Any]:
+    """Reserve one typed repeat before charge, serialized on its existing user.
+
+    The user-row write locks the empty-set check on PostgreSQL and acquires the
+    SQLite writer lock. A process crash leaves a visible processing receipt;
+    Only an expired, never-attempted reservation can be replaced. Unknown debit
+    or provider outcomes are never reclaimed by elapsed time.
+    """
+    lease_seconds = max(30, int(os.getenv("VIDEO_REPEAT_RESERVED_LEASE_SECONDS", "300")))
+    age_expr = (
+        "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - COALESCE(updated_at, created_at)))"
+        if db_backend.is_postgres() else
+        "(julianday(CURRENT_TIMESTAMP) - julianday(COALESCE(updated_at, created_at))) * 86400.0"
+    )
+    async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
+        db.row_factory = db_backend.Row
+        locked = await db.execute(
+            "UPDATE users SET updated_at = updated_at WHERE id = ? AND telegram_id = ?",
+            (user_id, telegram_id),
+        )
+        if locked.rowcount != 1:
+            raise ValueError("Не удалось подтвердить владельца задачи.")
+        cursor = await db.execute(
+            f"SELECT task_id, request_data, status, cost, {age_expr} AS receipt_age_seconds FROM generation_tasks "
+            "WHERE user_id = ? AND source_feed_gen_id = ? "
+            "AND status IN ('pending', 'processing') ORDER BY id DESC",
+            (user_id, source_id),
+        )
+        for row in await cursor.fetchall():
+            metadata = _parse_json_dict(row["request_data"])
+            if metadata.get("video_repeat_receipt") is True:
+                if (row["status"] == "processing"
+                        and str(row["task_id"]).startswith("video_repeat_receipt_")
+                        and metadata.get("repeat_receipt_phase") == "reserved"
+                        and metadata.get("repeat_attempted_cost") == 0
+                        and not row["cost"]
+                        and float(row["receipt_age_seconds"] or 0) >= lease_seconds):
+                    expired = dict(metadata, repeat_receipt_phase="expired_reserved")
+                    released = await db.execute(
+                        "UPDATE generation_tasks SET status = 'failed', request_data = ?, "
+                        "updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND user_id = ? "
+                        "AND status = 'processing' AND request_data = ? AND COALESCE(cost, 0) = 0",
+                        (json.dumps(expired), row["task_id"], user_id, row["request_data"]),
+                    )
+                    if released.rowcount == 1:
+                        continue
+                    # A suspended original won its debit_pending CAS first.
+                    # Never create a replacement after losing this CAS.
+                await db.commit()
+                return {"created": False, "task_id": str(row["task_id"]),
+                        "accepted_provider_task_id": metadata.get("provider_task_id")
+                        if metadata.get("repeat_receipt_phase") == "accepted_unbound" else None}
+        task_id = "video_repeat_receipt_" + uuid4().hex
+        metadata = generation_partner_snapshot({"video_repeat_contract_version": 1, "video_repeat_receipt": True,
+                    "repeat_receipt_phase": "reserved", "repeat_attempted_cost": 0.0, "task_id_aliases": [task_id]})
+        await db.execute(
+            "INSERT INTO generation_tasks "
+            "(user_id, telegram_id, task_id, type, preset_id, model, duration, aspect_ratio, "
+            "cost, request_data, status, source_feed_gen_id, parent_generation_id, action_type) "
+            "VALUES (?, ?, ?, 'video', 'miniapp_video', ?, ?, ?, 0, ?, 'processing', ?, ?, 'repeat')",
+            (user_id, telegram_id, task_id, model, duration, aspect_ratio,
+             json.dumps(metadata), source_id, source_id),
+        )
+        await db.commit()
+        return {"created": True, "task_id": task_id}
+
+
+async def finish_private_video_repeat(
+    task_id: str, user_id: int, *, phase: str, cost: float | None = None,
+    terminal: bool = False, attempted_cost: float | None = None,
+) -> bool:
+    """Record a local receipt outcome; only confirmed no-job/refund is terminal."""
+    async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            "SELECT request_data FROM generation_tasks WHERE task_id = ? AND user_id = ? "
+            "AND status = 'processing'", (task_id, user_id),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return False
+        metadata = _parse_json_dict(row["request_data"])
+        if metadata.get("video_repeat_receipt") is not True:
+            return False
+        metadata["repeat_receipt_phase"] = phase
+        if attempted_cost is not None:
+            metadata["repeat_attempted_cost"] = float(attempted_cost)
+        cursor = await db.execute(
+            "UPDATE generation_tasks SET request_data = ?, status = ?, "
+            "cost = COALESCE(?, cost), updated_at = CURRENT_TIMESTAMP "
+            "WHERE task_id = ? AND user_id = ? AND status = 'processing' AND request_data = ?",
+            (json.dumps(metadata), "failed" if terminal else "processing", cost,
+             task_id, user_id, row["request_data"]),
+        )
+        await db.commit()
+        return cursor.rowcount == 1
+
+
+async def recover_private_video_repeat_acceptance(
+    task_id: str, user_id: int, provider_task_id: str,
+) -> bool:
+    """Persist known acceptance, then enable existing provider polling.
+
+    The first commit keeps provider identity even if minimal canonical binding
+    fails. No provider submission is made here. An unbound receipt remains held.
+    """
+    if not provider_task_id:
+        return False
+    async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            "SELECT request_data, cost FROM generation_tasks WHERE task_id = ? "
+            "AND user_id = ? AND status = 'processing'", (task_id, user_id),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            cursor = await db.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id = ? AND user_id = ?",
+                (provider_task_id, user_id),
+            )
+            existing = await cursor.fetchone()
+            metadata = _parse_json_dict(existing["request_data"]) if existing else {}
+            return bool(metadata.get("video_repeat_receipt") is True
+                        and task_id in metadata.get("task_id_aliases", []))
+        metadata = _parse_json_dict(row["request_data"])
+        if (metadata.get("video_repeat_receipt") is not True
+                or metadata.get("repeat_receipt_phase") not in {"launching", "accepted_unbound"}
+                or metadata.get("provider_task_id") not in (None, provider_task_id)):
+            return False
+        charged_cost = float(row["cost"] or 0)
+        metadata.update(provider_task_id=provider_task_id, repeat_receipt_phase="accepted_unbound",
+                        source="miniapp", charged_cost=charged_cost, charged=charged_cost > 0,
+                        admin_free=charged_cost <= 0, refund_on_failure=charged_cost > 0,
+                        refund_claimed=False)
+        metadata = generation_partner_snapshot(metadata, accepted=True, previous=row["request_data"])
+        accepted_json = json.dumps(metadata)
+        updated = await db.execute(
+            "UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE task_id = ? AND user_id = ? AND status = 'processing' AND request_data = ?",
+            (accepted_json, task_id, user_id, row["request_data"]),
+        )
+        if updated.rowcount != 1:
+            await db.rollback()
+            return False
+        await db.commit()
+        metadata["repeat_receipt_phase"] = "accepted_recovered"
+        metadata = _merge_task_id_aliases(metadata, task_id, provider_task_id)
+        updated = await db.execute(
+            "UPDATE generation_tasks SET task_id = ?, status = 'pending', request_data = ?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND user_id = ? "
+            "AND status = 'processing' AND request_data = ?",
+            (provider_task_id, json.dumps(metadata), task_id, user_id, accepted_json),
+        )
+        await db.commit()
+        if updated.rowcount == 1:
+            await mark_generation_accepted(provider_task_id)
+        return updated.rowcount == 1
+
+
 async def add_generation_task(
     user_id: int,
     telegram_id: int,
@@ -4773,10 +5657,47 @@ async def add_generation_task(
     source_feed_gen_id: Optional[int] = None,
     parent_generation_id: Optional[int] = None,
     action_type: Optional[str] = None,
+    reserved_task_id: str | None = None,
+    provider_accepted: bool = False,
 ) -> bool:
     """Создаёт задачу генерации"""
+    from bot.config import config
+
+    invite_eligible = (type in {"image", "video", "motion_control", "audio", "character"}
+                       and float(cost or 0) > 0 and not config.is_admin(telegram_id)
+                       and action_type != "admin_replay")
     async with db_backend.connect(DATABASE_PATH) as db:
-        normalized_request = _merge_task_id_aliases(request_data, task_id)
+        if reserved_task_id:
+            db.row_factory = db_backend.Row
+            cursor = await db.execute(
+                "SELECT id, request_data FROM generation_tasks WHERE task_id = ? "
+                "AND user_id = ? AND telegram_id = ? AND status = 'processing'",
+                (reserved_task_id, user_id, telegram_id),
+            )
+            receipt = await cursor.fetchone()
+            if not receipt or _parse_json_dict(receipt["request_data"]).get("video_repeat_receipt") is not True:
+                raise ValueError("Не удалось подтвердить запись запуска видео.")
+            metadata = generation_partner_snapshot(request_data, accepted=provider_accepted, previous=receipt["request_data"], invite_eligible=invite_eligible)
+            metadata.update(video_repeat_contract_version=1, video_repeat_receipt=True,
+                            repeat_receipt_phase="accepted")
+            metadata = _merge_task_id_aliases(metadata, reserved_task_id, task_id)
+            result = await db.execute(
+                "UPDATE generation_tasks SET task_id = ?, type = ?, preset_id = ?, model = ?, "
+                "duration = ?, aspect_ratio = ?, prompt = ?, request_data = ?, status = 'pending', "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ? "
+                "AND task_id = ? AND status = 'processing'",
+                (task_id, type, preset_id, model, duration, aspect_ratio, prompt,
+                 json.dumps(metadata, ensure_ascii=False), receipt["id"], user_id, reserved_task_id),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("video_repeat_receipt_binding_failed")
+            await db.commit()
+            if provider_accepted:
+                await mark_generation_accepted(task_id)
+            return True
+        normalized_request = _merge_task_id_aliases(
+            generation_partner_snapshot(request_data, accepted=provider_accepted, invite_eligible=invite_eligible), task_id
+        )
         serialized_request = (
             json.dumps(normalized_request, ensure_ascii=False)
             if isinstance(normalized_request, dict)
@@ -4805,6 +5726,8 @@ async def add_generation_task(
             ),
         )
         await db.commit()
+        if provider_accepted:
+            await mark_generation_accepted(task_id)
         if result.rowcount > 0:
             logger.info(
                 f"Added new generation task: {task_id} for telegram_id {telegram_id}"
@@ -4883,6 +5806,7 @@ async def get_task_by_id(task_id: str) -> Optional[GenerationTask]:
             is_public_feed=(
                 bool(row["is_public_feed"]) if "is_public_feed" in row.keys() else False
             ),
+            is_profile_visible=bool(_generation_attr(row, "is_profile_visible", False)),
             is_prompt_library=(
                 bool(row["is_prompt_library"])
                 if "is_prompt_library" in row.keys()
@@ -4913,6 +5837,8 @@ async def get_task_by_id(task_id: str) -> Optional[GenerationTask]:
                 if "feed_references_visible" in row.keys()
                 else False
             ),
+            feed_reference_selection=_generation_attr(row, "feed_reference_selection"),
+            feed_repeat_reference_selection=_generation_attr(row, "feed_repeat_reference_selection"),
             feed_blurred=(
                 bool(row["feed_blurred"])
                 if "feed_blurred" in row.keys()
@@ -4922,29 +5848,469 @@ async def get_task_by_id(task_id: str) -> Optional[GenerationTask]:
         )
 
 
+async def _credit_feed_repeat_on_webhook_completion(task_lookup_id: str) -> None:
+    """Начисляет автору исходного feed-поста награду за повтор из ленты,
+    если задача завершилась через webhook (минуя синхронное начисление при запуске).
+
+    Все условия (публичный завершённый источник, повторитель != автор,
+    credits_spent > 0) проверяются внутри credit_feed_prompt_repeat,
+    повторное начисление блокируется dedup-защитой в _credit_prompt_repeat_reward_in_db.
+    """
+    try:
+        async with db_backend.connect(DATABASE_PATH) as db:
+            db.row_factory = db_backend.Row
+            cursor = await db.execute(
+                "SELECT task_id, user_id, cost, source_feed_gen_id FROM generation_tasks WHERE task_id = ?",
+                (task_lookup_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                cursor = await db.execute(
+                    """SELECT task_id, user_id, cost, source_feed_gen_id
+                       FROM generation_tasks
+                       WHERE task_id = ?
+                          OR EXISTS (
+                              SELECT 1
+                              FROM json_each(
+                                  CASE
+                                      WHEN json_valid(generation_tasks.request_data)
+                                      THEN generation_tasks.request_data
+                                      ELSE '{}'
+                                  END,
+                                  '$.task_id_aliases'
+                              )
+                              WHERE CAST(value AS TEXT) = ?
+                          )
+                       LIMIT 1""",
+                    (task_lookup_id, task_lookup_id),
+                )
+                row = await cursor.fetchone()
+        if not row or row["source_feed_gen_id"] is None:
+            return
+        credited = await credit_feed_prompt_repeat(
+            int(row["source_feed_gen_id"]),
+            int(row["user_id"]),
+            repeat_task_id=str(row["task_id"] or ""),
+            credits_spent=float(row["cost"] or 0),
+        )
+        if credited:
+            logger.info(
+                "feed repeat reward credited on webhook completion: task_id=%s source_feed_gen_id=%s",
+                row["task_id"],
+                row["source_feed_gen_id"],
+            )
+    except Exception:
+        logger.exception(
+            "Failed to credit feed repeat reward on completion: task_id=%s",
+            task_lookup_id,
+        )
+
+
+async def mark_task_delivery_status(
+    task_id: str,
+    status: str,
+    *,
+    error: str | None = None,
+    retry_after_seconds: int | None = None,
+) -> bool:
+    """Persist Telegram outcome without losing concurrent delivery state.
+
+    Explicit size rejections and a bounded retry budget are terminal. A
+    delivered result link is partial success, never a reason to regenerate or
+    refund a completed upstream task.
+    """
+    normalized_status = str(status or "").strip().lower()
+    if normalized_status not in TASK_DELIVERY_STATUSES:
+        raise ValueError(f"Unsupported delivery status: {status}")
+
+    for _ in range(4):
+        task = await get_task_by_id(task_id)
+        if not task:
+            return False
+
+        old_json = task.request_data or "{}"
+        request_data = _parse_json_dict(old_json)
+        current_status = str(request_data.get("delivery_status") or "").strip().lower()
+        # Explicit confirmation of a real file send can upgrade link-only.
+        if (
+            current_status in TERMINAL_TASK_DELIVERY_STATUSES
+            and (current_status != "link_only" or normalized_status != "delivered")
+        ):
+            return current_status == normalized_status
+
+        effective_status = normalized_status
+        # Historical count increments on claims as well as status transitions.
+        attempts = int(request_data.get("delivery_attempts") or 0)
+        if normalized_status not in {"result_ready", "available_in_app"}:
+            attempts += 1
+        has_link = bool(request_data.get("delivery_link_sent"))
+        if normalized_status == "pending" and (
+            telegram_media_too_large(error) or attempts >= MAX_DELIVERY_ATTEMPTS
+        ):
+            effective_status = exhausted_delivery_status(has_link=has_link)
+        if effective_status == "link_only" and not has_link:
+            effective_status = "uncertain"
+
+        # link_sent is a delivery receipt, not release of the media lease.
+        if effective_status != "link_sent" or current_status != "delivering":
+            request_data["delivery_status"] = effective_status
+        if normalized_status == "link_sent":
+            request_data["delivery_link_sent"] = True
+        if normalized_status == "result_ready":
+            request_data.setdefault("result_ready_at", datetime.now(UTC).isoformat())
+        else:
+            request_data["delivery_attempts"] = attempts
+        request_data["delivery_updated_at"] = datetime.now(UTC).isoformat()
+        if retry_after_seconds is not None and effective_status not in TERMINAL_TASK_DELIVERY_STATUSES:
+            request_data["delivery_retry_at"] = (
+                datetime.now(UTC) + timedelta(seconds=max(1, int(retry_after_seconds)))
+            ).isoformat()
+        else:
+            request_data.pop("delivery_retry_at", None)
+        if effective_status != normalized_status and not telegram_media_too_large(error):
+            request_data["delivery_error"] = "delivery_retry_budget_exhausted"
+        elif error:
+            request_data["delivery_error"] = str(error)[:500]
+        else:
+            request_data.pop("delivery_error", None)
+
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """
+                UPDATE generation_tasks
+                SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND COALESCE(request_data, '{}') = ?
+                """,
+                (json.dumps(request_data, ensure_ascii=False), int(task.id), old_json),
+            )
+            recorded = int(getattr(cursor, "rowcount", 0) or 0) > 0
+            if not recorded:
+                await db.rollback()
+                continue
+            if effective_status == "unavailable" and task.telegram_id:
+                await db.execute(
+                    """UPDATE users
+                       SET telegram_chat_state = CASE
+                               WHEN telegram_chat_state = 'never_started' THEN 'never_started'
+                               ELSE 'unavailable'
+                           END,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE telegram_id = ?""",
+                    (int(task.telegram_id),),
+                )
+            await db.commit()
+
+        if effective_status in {"link_only", "uncertain"} and effective_status != normalized_status:
+            logger.warning(
+                "Telegram media delivery retries exhausted: task=%s "
+                "delivery_status=%s attempts=%s has_link=%s",
+                task_id,
+                effective_status,
+                attempts,
+                has_link,
+            )
+        if effective_status in {"delivered", "link_sent", "link_only"} and task.telegram_id:
+            # A committed receipt cannot be rolled back by chat-proof bookkeeping.
+            try:
+                await mark_telegram_chat_available(int(task.telegram_id))
+            except Exception as proof_error:  # noqa: BLE001
+                logger.warning(
+                    "Telegram delivery proof update failed: task_id=%s error=%s",
+                    task_id,
+                    type(proof_error).__name__,
+                )
+        return True
+    logger.warning("Telegram delivery status CAS contention exhausted: task_id=%s", task_id)
+    return False
+
+def _vk_result_lease_active(lease: dict, now: datetime) -> bool:
+    try:
+        expiry = datetime.fromisoformat(str(lease.get("expires_at") or ""))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        return expiry > now
+    except (TypeError, ValueError):
+        return False
+
+
+async def claim_vk_result_persistence(task_id: str, *, lease_seconds: int = 600) -> str | None:
+    """Fence costly VK result preparation across processes; expired owners may be replaced."""
+    from uuid import uuid4
+
+    token = uuid4().hex
+    for _ in range(4):
+        task = await get_task_by_id(task_id)
+        if not task or task.status == "failed" or (task.status == "completed" and task.result_url):
+            return None
+        old_json = task.request_data or "{}"
+        metadata = _parse_json_dict(old_json)
+        if metadata.get("origin_platform") != "vk":
+            return None
+        now = datetime.now(UTC)
+        lease = metadata.get("vk_result_persistence") or {}
+        if _vk_result_lease_active(lease, now):
+            return None
+        metadata["vk_result_persistence"] = {
+            "token": token,
+            "expires_at": (now + timedelta(seconds=max(30, int(lease_seconds)))).isoformat(),
+        }
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND COALESCE(request_data, '{}') = ?
+                     AND status IN ('pending', 'processing', 'completed')
+                     AND (result_url IS NULL OR result_url = '')""",
+                (json.dumps(metadata, ensure_ascii=False), int(task.id), old_json),
+            )
+            await db.commit()
+            if cursor.rowcount == 1:
+                return token
+    return None
+
+
+async def release_vk_result_persistence(task_id: str, token: str) -> bool:
+    """Release only this owner, never a replacement claim."""
+    for _ in range(4):
+        task = await get_task_by_id(task_id)
+        if not task:
+            return False
+        old_json = task.request_data or "{}"
+        metadata = _parse_json_dict(old_json)
+        if (metadata.get("vk_result_persistence") or {}).get("token") != token:
+            return False
+        metadata.pop("vk_result_persistence", None)
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND COALESCE(request_data, '{}') = ?""",
+                (json.dumps(metadata, ensure_ascii=False), int(task.id), old_json),
+            )
+            await db.commit()
+            if cursor.rowcount == 1:
+                return True
+    return False
+
+
+async def store_task_result_ready(
+    task_id: str, result_url: str, *, persistence_token: str | None = None,
+) -> bool:
+    """Commit provider completion independently of Telegram delivery.
+
+    The result, completed status and recovery marker commit atomically. A live
+    lease is preserved, and CAS retries never overwrite newer delivery metadata.
+    False means the caller must request a retry rather than acknowledge success.
+    """
+    canonical_url = str(result_url or "").strip()
+    if not canonical_url:
+        return False
+
+    for _attempt in range(3):
+        task = await get_task_by_id(task_id)
+        if not task:
+            return False
+
+        old_json = task.request_data or "{}"
+        request_data = _parse_json_dict(old_json)
+        current_status = str(request_data.get("delivery_status") or "").strip().lower()
+        if persistence_token is not None:
+            lease = request_data.get("vk_result_persistence") or {}
+            if (request_data.get("origin_platform") != "vk"
+                    or lease.get("token") != persistence_token
+                    or not _vk_result_lease_active(lease, datetime.now(UTC))):
+                return False
+        if task.status == "failed":
+            # Never resurrect an already failed/refunded generation.
+            return False
+        if (request_data.get("origin_platform") == "vk"
+                and task.status == "completed" and task.result_url):
+            return True
+        if task.status == "completed" and current_status in {"delivered", "failed", "link_only", "uncertain", "available_in_app"}:
+            return bool(task.result_url)
+        if task.status == "completed" and current_status == "unavailable":
+            return bool(task.result_url)
+
+        now = datetime.now(UTC)
+        if current_status not in {"delivering", "pending", "link_sent", "result_ready", "delivered", "failed"}:
+            # Older start-notification code could set unavailable before success.
+            request_data["delivery_status"] = "result_ready"
+        request_data.setdefault("result_ready_at", now.isoformat())
+        request_data["delivery_updated_at"] = now.isoformat()
+        if persistence_token is not None:
+            request_data.pop("vk_result_persistence", None)
+        new_json = json.dumps(request_data, ensure_ascii=False)
+
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """
+                UPDATE generation_tasks
+                SET result_url = ?, request_data = ?, status = 'completed',
+                    completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND COALESCE(request_data, '{}') = ?
+                  AND status IN ('pending', 'processing', 'completed')
+                  AND COALESCE(result_url, '') = ?
+                """,
+                (canonical_url, new_json, int(task.id), old_json, task.result_url or ""),
+            )
+            await db.commit()
+            if int(getattr(cursor, "rowcount", 0) or 0) == 1:
+                return True
+
+    # Another callback may have completed while the final CAS was waiting.
+    if persistence_token is not None:
+        return False
+    task = await get_task_by_id(task_id)
+    return bool(task and task.status == "completed" and task.result_url)
+
+
+async def _record_generation_completion(task_id: str) -> None:
+    """Run idempotent acceptance/repeat hooks without rewriting the result."""
+    await mark_generation_accepted(task_id)
+    await _credit_feed_repeat_on_webhook_completion(task_id)
+
+
+async def complete_task_in_app(task_id: str, result_url: str) -> bool:
+    """Finalize a VK-origin result without inventing a messenger receipt."""
+    task = await get_task_by_id(task_id)
+    if not task or _parse_json_dict(task.request_data).get("origin_platform") != "vk":
+        return False
+    if not await store_task_result_ready(task_id, result_url):
+        return False
+    # Retain the same acceptance/repeat-reward bookkeeping as messenger delivery.
+    await _record_generation_completion(task_id)
+    marked = await mark_task_delivery_status(task_id, "available_in_app")
+    if marked:
+        logger.info("Generation result available in Mini App: task_id=%s origin_platform=vk", task_id)
+        try:
+            from bot.services.vk_result_delivery import enqueue_vk_result
+
+            await enqueue_vk_result(task_id)
+        except Exception as exc:  # noqa: BLE001 - reconciliation repairs a missed enqueue.
+            logger.error("vk_result_enqueue_failed task_id=%s error_type=%s", task_id, type(exc).__name__)
+    return marked
+
+
+async def claim_task_delivery(task_id: str, *, lease_seconds: int = 300) -> bool:
+    """Atomically claim one Telegram delivery attempt.
+
+    A short lease prevents webhook/reconcile races from sending the same result
+    twice. After a crash the lease expires and reconciliation may claim again.
+    """
+    task = await get_task_by_id(task_id)
+    if not task:
+        return False
+
+    old_json = task.request_data or "{}"
+    request_data = _parse_json_dict(old_json)
+    if request_data.get("origin_platform") == "vk":
+        if task.status == "completed" and task.result_url:
+            await mark_task_delivery_status(task_id, "available_in_app")
+        return False
+    current_status = str(request_data.get("delivery_status") or "").strip().lower()
+    if current_status in TERMINAL_TASK_DELIVERY_STATUSES:
+        return False
+
+    now = datetime.now(UTC)
+    if int(request_data.get("delivery_attempts") or 0) >= MAX_DELIVERY_ATTEMPTS:
+        terminal = exhausted_delivery_status(
+            has_link=bool(request_data.get("delivery_link_sent"))
+        )
+        request_data["delivery_status"] = terminal
+        request_data["delivery_updated_at"] = now.isoformat()
+        request_data["delivery_error"] = "delivery_retry_budget_exhausted"
+        request_data.pop("delivery_retry_at", None)
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND COALESCE(request_data, '{}') = ?""",
+                (json.dumps(request_data, ensure_ascii=False), int(task.id), old_json),
+            )
+            await db.commit()
+            if int(getattr(cursor, "rowcount", 0) or 0) == 1:
+                logger.warning(
+                    "Telegram delivery retry budget reached: task_id=%s "
+                    "status=%s attempts=%s", task_id, terminal,
+                    request_data["delivery_attempts"],
+                )
+        return False
+
+    retry_at = request_data.get("delivery_retry_at")
+    if retry_at:
+        try:
+            retry_time = datetime.fromisoformat(str(retry_at))
+            if retry_time.tzinfo is None:
+                retry_time = retry_time.replace(tzinfo=UTC)
+            if now < retry_time:
+                return False
+        except (TypeError, ValueError):
+            return False  # Invalid retry deadline requires reconciliation.
+    if current_status == "delivering":
+        claimed_at_raw = str(
+            request_data.get("delivery_claimed_at")
+            or request_data.get("delivery_updated_at")
+            or ""
+        ).strip()
+        if claimed_at_raw:
+            try:
+                claimed_at = datetime.fromisoformat(claimed_at_raw.replace("Z", "+00:00"))
+                if claimed_at.tzinfo is None:
+                    claimed_at = claimed_at.replace(tzinfo=UTC)
+                if now - claimed_at < timedelta(seconds=max(30, int(lease_seconds))):
+                    return False
+            except (TypeError, ValueError):
+                pass
+
+    request_data["delivery_status"] = "delivering"
+    request_data["delivery_attempts"] = int(request_data.get("delivery_attempts") or 0) + 1
+    request_data["delivery_claimed_at"] = now.isoformat()
+    request_data["delivery_updated_at"] = now.isoformat()
+    request_data.pop("delivery_error", None)
+    new_json = json.dumps(request_data, ensure_ascii=False)
+
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE generation_tasks
+            SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND COALESCE(request_data, '{}') = ?
+            """,
+            (new_json, int(task.id), old_json),
+        )
+        await db.commit()
+        return int(getattr(cursor, "rowcount", 0) or 0) == 1
+
+
 async def complete_video_task(task_id: str, result_url: str) -> bool:
     """Отмечает задачу как выполненную"""
     lookup_value = str(task_id or "").strip()
     async with db_backend.connect(DATABASE_PATH) as db:
         final_status = "completed" if result_url else "failed"
+        # Canonical provider IDs are indexed. Only legacy aliases need JSON lookup.
         cursor = await db.execute(
-            """UPDATE generation_tasks 
+            """UPDATE generation_tasks
                SET status = ?, result_url = ?, completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-               WHERE task_id = ?
-                  OR EXISTS (
-                      SELECT 1
-                      FROM json_each(
-                          CASE
-                              WHEN json_valid(generation_tasks.request_data)
-                              THEN generation_tasks.request_data
-                              ELSE '{}'
-                          END,
-                          '$.task_id_aliases'
-                      )
-                      WHERE CAST(value AS TEXT) = ?
-                  )""",
-            (final_status, result_url, lookup_value, lookup_value),
+               WHERE task_id = ?""",
+            (final_status, result_url, lookup_value),
         )
+        if int(getattr(cursor, "rowcount", 0) or 0) <= 0:
+            cursor = await db.execute(
+                """UPDATE generation_tasks
+                   SET status = ?, result_url = ?, completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                   WHERE task_id = ?
+                      OR EXISTS (
+                          SELECT 1
+                          FROM json_each(
+                              CASE
+                                  WHEN json_valid(generation_tasks.request_data)
+                                  THEN generation_tasks.request_data
+                                  ELSE '{}'
+                              END,
+                              '$.task_id_aliases'
+                          )
+                          WHERE CAST(value AS TEXT) = ?
+                      )""",
+                (final_status, result_url, lookup_value, lookup_value),
+            )
         await db.commit()
         updated = int(getattr(cursor, "rowcount", 0) or 0)
         if updated <= 0:
@@ -4960,7 +6326,181 @@ async def complete_video_task(task_id: str, result_url: str) -> bool:
             lookup_value,
             final_status,
         )
+        if final_status == "completed":
+            await _record_generation_completion(lookup_value)
         return True
+
+
+def _normalize_trend_reference_assets(
+    assets: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen_positions: set[tuple[str, int]] = set()
+    seen_hashes: set[tuple[str, str]] = set()
+    for raw_asset in list(assets or []):
+        if not isinstance(raw_asset, dict):
+            raise TypeError("Trend reference asset must be an object")
+        media_type = str(raw_asset.get("media_type") or "").strip().lower()
+        if media_type not in {"image", "video", "audio"}:
+            raise ValueError(f"Unsupported trend reference media type: {media_type}")
+        try:
+            position = int(raw_asset.get("position"))
+            source_position = int(raw_asset.get("source_position") or position)
+            size_bytes = int(raw_asset.get("size_bytes") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Trend reference asset has invalid numeric metadata") from exc
+        if position < 1 or source_position < 1 or size_bytes < 1:
+            raise ValueError("Trend reference asset metadata is incomplete")
+        file_url = str(raw_asset.get("file_url") or "").strip()
+        file_hash = str(raw_asset.get("file_hash") or "").strip().lower()
+        if not file_url or len(file_hash) != 64:
+            raise ValueError("Trend reference asset file metadata is incomplete")
+        position_key = (media_type, position)
+        hash_key = (media_type, file_hash)
+        if position_key in seen_positions:
+            raise ValueError(f"Duplicate trend reference position: {media_type} {position}")
+        if hash_key in seen_hashes:
+            raise ValueError(f"Duplicate trend reference file: {media_type}")
+        seen_positions.add(position_key)
+        seen_hashes.add(hash_key)
+        normalized.append(
+            {
+                "media_type": media_type,
+                "position": position,
+                "source_position": source_position,
+                "role": "fixed_hidden",
+                "file_url": file_url,
+                "file_hash": file_hash,
+                "mime_type": str(raw_asset.get("mime_type") or "").strip()[:120] or None,
+                "size_bytes": size_bytes,
+                "label": str(raw_asset.get("label") or "").strip()[:80],
+            }
+        )
+    normalized.sort(key=lambda item: ({"image": 0, "video": 1, "audio": 2}[item["media_type"]], item["position"]))
+    return normalized
+
+
+async def list_trend_reference_assets(prompt_id: int) -> list[dict[str, Any]]:
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            SELECT id, prompt_id, media_type, position, source_position, role,
+                   file_url, file_hash, mime_type, size_bytes, label, created_at, updated_at
+            FROM trend_reference_assets
+            WHERE prompt_id = ?
+            ORDER BY CASE media_type
+                         WHEN 'image' THEN 0
+                         WHEN 'video' THEN 1
+                         ELSE 2
+                     END, position ASC, id ASC
+            """,
+            (int(prompt_id),),
+        )
+        rows = await cursor.fetchall()
+    return [dict(row) for row in rows]
+
+
+async def reserve_trend_run_claim(
+    *,
+    user_id: int,
+    trend_id: int,
+    client_request_id: str,
+    request_hash: str,
+) -> dict[str, Any]:
+    """Atomically reserve one trend launch or return its previous response."""
+
+    normalized_key = str(client_request_id or "").strip()
+    normalized_hash = str(request_hash or "").strip().lower()
+    if not normalized_key or not normalized_hash:
+        raise ValueError("Trend run claim requires request id and hash")
+
+    async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            INSERT OR IGNORE INTO trend_run_claims (
+                user_id, trend_id, client_request_id, request_hash, status, updated_at
+            )
+            VALUES (?, ?, ?, ?, 'processing', CURRENT_TIMESTAMP)
+            """,
+            (int(user_id), int(trend_id), normalized_key, normalized_hash),
+        )
+        inserted = int(getattr(cursor, "rowcount", 0) or 0) == 1
+        if inserted:
+            await db.commit()
+            return {"claimed": True, "status": "processing"}
+
+        cursor = await db.execute(
+            """
+            SELECT id, request_hash, status, task_id, http_status, response_json,
+                   created_at, updated_at
+            FROM trend_run_claims
+            WHERE user_id = ? AND trend_id = ? AND client_request_id = ?
+            LIMIT 1
+            """,
+            (int(user_id), int(trend_id), normalized_key),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            raise RuntimeError("Trend idempotency claim disappeared")
+        if str(row["request_hash"] or "").strip().lower() != normalized_hash:
+            return {"claimed": False, "conflict": True, "status": str(row["status"] or "")}
+
+        status = str(row["status"] or "processing").strip().lower()
+        response_payload = _parse_json_dict(row["response_json"])
+        if status in {"completed", "failed"} and response_payload:
+            return {
+                "claimed": False,
+                "status": status,
+                "task_id": row["task_id"],
+                "http_status": int(row["http_status"] or (200 if status == "completed" else 500)),
+                "response": response_payload,
+            }
+
+        # Unknown in-flight state is never reclaimed automatically. A process may
+        # have reached the provider before losing its response, so retrying the
+        # same claim could create a second paid task. Reconciliation must resolve
+        # the original claim explicitly.
+        return {"claimed": False, "status": status or "processing"}
+
+
+async def complete_trend_run_claim(
+    *,
+    user_id: int,
+    trend_id: int,
+    client_request_id: str,
+    status: str,
+    http_status: int,
+    response_payload: dict[str, Any],
+    task_id: str | None = None,
+) -> bool:
+    normalized_status = str(status or "").strip().lower()
+    if normalized_status not in {"completed", "failed"}:
+        raise ValueError("Trend run claim status must be completed or failed")
+    async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
+        cursor = await db.execute(
+            """
+            UPDATE trend_run_claims
+            SET status = ?, task_id = ?, http_status = ?, response_json = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ? AND trend_id = ? AND client_request_id = ?
+              AND status = 'processing'
+            """,
+            (
+                normalized_status,
+                str(task_id or "").strip() or None,
+                int(http_status),
+                json.dumps(response_payload, ensure_ascii=False),
+                int(user_id),
+                int(trend_id),
+                str(client_request_id or "").strip(),
+            ),
+        )
+        updated = int(getattr(cursor, "rowcount", 0) or 0) == 1
+        if updated:
+            await db.commit()
+        return updated
 
 
 async def create_prompt(
@@ -4973,7 +6513,10 @@ async def create_prompt(
     preview_url: Optional[str] = None,
     model: Optional[str] = None,
     tags: Optional[list[str]] = None,
+    generation_settings: dict[str, Any] | None = None,
     is_public: bool = True,
+    source_generation_id: int | None = None,
+    trend_reference_assets: list[dict[str, Any]] | None = None,
 ) -> Optional[dict[str, Any]]:
     prompt_text = str(prompt_text or "").strip()
     if not prompt_text:
@@ -4984,15 +6527,16 @@ async def create_prompt(
     if final_category not in PROMPT_CATEGORIES:
         final_category = "other"
 
+    normalized_assets = _normalize_trend_reference_assets(trend_reference_assets)
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
         cursor = await db.execute(
             """
             INSERT INTO user_prompts (
                 author_id, title, description, category, prompt_text, preview_url,
-                model, tags, is_public, status
+                model, tags, generation_settings, is_public, status, source_generation_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
             """,
             (
                 author_id,
@@ -5003,11 +6547,39 @@ async def create_prompt(
                 preview_url,
                 model,
                 json.dumps(inferred_tags, ensure_ascii=False),
+                json.dumps(generation_settings or {}, ensure_ascii=False),
                 1 if is_public else 0,
+                int(source_generation_id) if source_generation_id else None,
             ),
         )
+        prompt_id = int(cursor.lastrowid)
+        if normalized_assets:
+            await db.executemany(
+                """
+                INSERT INTO trend_reference_assets (
+                    prompt_id, media_type, position, source_position, role, file_url,
+                    file_hash, mime_type, size_bytes, label
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        prompt_id,
+                        asset["media_type"],
+                        asset["position"],
+                        asset["source_position"],
+                        asset["role"],
+                        asset["file_url"],
+                        asset["file_hash"],
+                        asset["mime_type"],
+                        asset["size_bytes"],
+                        asset["label"],
+                    )
+                    for asset in normalized_assets
+                ],
+            )
         await db.commit()
-        return await get_prompt_by_id(cursor.lastrowid)
+        return await get_prompt_by_id(prompt_id)
 
 
 async def get_prompt_by_id(prompt_id: int, *, approved_public_only: bool = False) -> Optional[dict[str, Any]]:
@@ -5020,6 +6592,82 @@ async def get_prompt_by_id(prompt_id: int, *, approved_public_only: bool = False
         cursor = await db.execute(sql, params)
         row = await cursor.fetchone()
     return _prompt_to_dict(_row_to_user_prompt(row))
+
+
+
+async def get_active_seedance_trend_by_upload_fingerprint(
+    fingerprint: str, *, author_id: int
+) -> dict[str, Any] | None:
+    """Find an identical active admin upload without adding a schema contract."""
+    if not re.fullmatch(r"[a-f0-9]{64}", str(fingerprint or "")):
+        raise ValueError("Invalid upload fingerprint")
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            SELECT * FROM user_prompts
+            WHERE author_id = ? AND status IN ('pending', 'approved')
+              AND source_generation_id IS NULL
+              AND model IN ('seedance_2', 'seedance_2_5')
+              AND generation_settings LIKE ?
+            ORDER BY id DESC
+            """,
+            (int(author_id), '%"seedance_upload_fingerprint": "' + fingerprint + '"%'),
+        )
+        rows = await cursor.fetchall()
+    for row in rows:
+        prompt = _prompt_to_dict(_row_to_user_prompt(row))
+        if (
+            prompt and "seedance-private-references" in prompt.get("tags", [])
+            and prompt.get("generation_settings", {}).get("seedance_upload_fingerprint") == fingerprint
+        ):
+            return prompt
+    return None
+
+
+async def get_active_seedance_trend_by_source_generation(
+    source_generation_id: int,
+    *,
+    author_id: int,
+) -> dict[str, Any] | None:
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            SELECT *
+            FROM user_prompts
+            WHERE source_generation_id = ?
+              AND author_id = ?
+              AND status != 'deactivated'
+              AND tags LIKE '%"seedance-private-references"%'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (int(source_generation_id), int(author_id)),
+        )
+        row = await cursor.fetchone()
+    return _prompt_to_dict(_row_to_user_prompt(row))
+
+
+async def update_prompt_preview_url(prompt_id: int, preview_url: str) -> Optional[dict[str, Any]]:
+    preview_url = str(preview_url or "").strip()
+    if not prompt_id or not preview_url:
+        return None
+
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE user_prompts
+            SET preview_url = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND status IN ('pending', 'approved')
+            """,
+            (preview_url, int(prompt_id)),
+        )
+        await db.commit()
+        if cursor.rowcount <= 0:
+            return None
+    return await get_prompt_by_id(prompt_id)
 
 
 async def count_active_prompts_by_author(author_id: int) -> int:
@@ -5250,17 +6898,100 @@ async def _credit_prompt_repeat_reward_in_db(
     source_id: int,
     repeat_task_id: Optional[str] = None,
     credits_spent: Optional[float] = None,
-    amount_rub: float = PROMPT_REPEAT_REWARD_RUB,
+    amount_rub: Any = _USE_REPEAT_POLICY,
 ) -> bool:
     if not author_id or not repeater_id or author_id == repeater_id:
         return False
-    reward = round(float(amount_rub or 0), 2)
-    if reward <= 0:
+    try:
+        spent = float(credits_spent or 0)
+    except (TypeError, ValueError):
+        return False
+    if not isfinite(spent) or spent <= 0:
+        return False
+    if amount_rub is not _USE_REPEAT_POLICY:
+        try:
+            explicit_reward = round(float(amount_rub or 0), 2)
+        except (TypeError, ValueError):
+            return False
+        if not isfinite(explicit_reward) or explicit_reward <= 0:
+            return False
+    normalized_repeat_task_id = str(repeat_task_id or "").strip() or None
+    repeat_task = None
+    metadata = {}
+    if normalized_repeat_task_id:
+        cursor = await db.execute(
+            "SELECT id, task_id, user_id, request_data FROM generation_tasks WHERE task_id = ?",
+            (normalized_repeat_task_id,),
+        )
+        repeat_task = await cursor.fetchone()
+        if not repeat_task:
+            cursor = await db.execute(
+                """SELECT id, task_id, user_id, request_data FROM generation_tasks
+                   WHERE EXISTS (
+                       SELECT 1 FROM json_each(
+                           CASE WHEN json_valid(request_data) THEN request_data ELSE '{}' END,
+                           '$.task_id_aliases'
+                       ) WHERE CAST(value AS TEXT) = ?
+                   ) LIMIT 1""", (normalized_repeat_task_id,),
+            )
+            repeat_task = await cursor.fetchone()
+        if repeat_task:
+            if int(repeat_task["user_id"]) != int(repeater_id):
+                return False
+            metadata = _parse_json_dict(repeat_task["request_data"])
+            aliases = {normalized_repeat_task_id, str(repeat_task["task_id"])}
+            aliases.update(str(value) for value in metadata.get("task_id_aliases", []) if value)
+            normalized_repeat_task_id = f"generation:{int(repeat_task['id'])}"
+            aliases.add(normalized_repeat_task_id)
+            placeholders = ",".join("?" for _ in aliases)
+            cursor = await db.execute(
+                f"SELECT 1 FROM prompt_repeat_events WHERE repeat_task_id IN ({placeholders}) LIMIT 1",
+                tuple(sorted(aliases)),
+            )
+            if await cursor.fetchone():
+                return False
+    if amount_rub is _USE_REPEAT_POLICY:
+        amount_rub = get_partner_policy().repeat_reward_rub
+        if repeat_task:
+            amount_rub = metadata.get("partner_repeat_reward_rub", LEGACY_REPEAT_REWARD_RUB) if metadata.get("partner_policy_version") == 2 else LEGACY_REPEAT_REWARD_RUB
+    try:
+        reward = round(float(amount_rub or 0), 2)
+    except (TypeError, ValueError):
+        return False
+    if not isfinite(reward) or reward <= 0:
         return False
 
-    await db.execute(
+    cursor = await db.execute(
+        "SELECT telegram_id FROM users WHERE id = ? LIMIT 1",
+        (repeater_id,),
+    )
+    repeater = await cursor.fetchone()
+    if not repeater:
+        return False
+    raw_telegram_id = (
+        repeater["telegram_id"] if hasattr(repeater, "keys") else repeater[0]
+    )
+    try:
+        repeater_telegram_id = int(raw_telegram_id)
+    except (TypeError, ValueError):
+        return False
+    from bot.config import config
+
+    if config.is_admin(repeater_telegram_id):
+        logger.info(
+            "Prompt repeat reward skipped for admin repeater: "
+            "repeater_id=%s repeat_task_id=%s",
+            repeater_id,
+            repeat_task_id,
+        )
+        return False
+
+    # Schema-backed idempotency: launch and webhook completion may race in
+    # different processes. The unique partial index is the source of truth;
+    # INSERT OR IGNORE maps to ON CONFLICT DO NOTHING on PostgreSQL.
+    insert_cursor = await db.execute(
         """
-        INSERT INTO prompt_repeat_events (
+        INSERT OR IGNORE INTO prompt_repeat_events (
             author_id, repeater_id, source_type, source_id,
             repeat_task_id, credits_spent, amount_rub
         )
@@ -5271,12 +7002,19 @@ async def _credit_prompt_repeat_reward_in_db(
             repeater_id,
             source_type[:32],
             int(source_id),
-            (repeat_task_id or None),
-            float(credits_spent or 0),
+            normalized_repeat_task_id,
+            spent,
             reward,
         ),
     )
-    await db.execute(
+    if int(getattr(insert_cursor, "rowcount", 0) or 0) != 1:
+        logger.info(
+            "Prompt repeat reward already claimed: repeat_task_id=%s",
+            normalized_repeat_task_id,
+        )
+        return False
+
+    update_cursor = await db.execute(
         """
         UPDATE users
         SET partner_balance_rub = COALESCE(partner_balance_rub, 0) + ?,
@@ -5287,6 +7025,10 @@ async def _credit_prompt_repeat_reward_in_db(
         """,
         (reward, reward, reward, author_id),
     )
+    if int(getattr(update_cursor, "rowcount", 0) or 0) != 1:
+        raise RuntimeError(
+            f"Prompt repeat author balance update failed: author_id={author_id}"
+        )
     return True
 
 
@@ -5306,7 +7048,7 @@ async def credit_feed_prompt_repeat(
             WHERE id = ?
               AND type IN ('image', 'video')
               AND status = 'completed'
-              AND is_public_feed = 1
+              AND (COALESCE(is_profile_visible, 0) = 1 OR is_public_feed = 1)
             LIMIT 1
             """,
             (int(source_generation_id),),
@@ -5332,6 +7074,8 @@ async def use_prompt(
     prompt_id: int,
     user_id: int,
     credits_spent: Optional[float] = None,
+    *,
+    repeat_task_id: str | None = None,
 ) -> Optional[dict[str, Any]]:
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -5346,13 +7090,14 @@ async def use_prompt(
             "UPDATE user_prompts SET uses_count = uses_count + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (prompt_id,),
         )
-        if credits_spent is not None and float(credits_spent or 0) > 0:
+        if repeat_task_id and credits_spent is not None and float(credits_spent or 0) > 0:
             await _credit_prompt_repeat_reward_in_db(
                 db,
                 author_id=int(row["author_id"]),
                 repeater_id=int(user_id),
                 source_type="prompt",
                 source_id=int(prompt_id),
+                repeat_task_id=repeat_task_id,
                 credits_spent=credits_spent,
             )
         await db.commit()
@@ -5387,7 +7132,24 @@ async def approve_prompt(prompt_id: int) -> Optional[dict[str, Any]]:
                 (row["source_generation_id"], row["author_id"]),
             )
         await db.commit()
-    return await get_prompt_by_id(prompt_id)
+    approved = await get_prompt_by_id(prompt_id)
+    if approved:
+        # Publish success should include a stable public JPG when possible.
+        # Thumbnail creation is bounded and cannot roll back the approval.
+        from bot.services.trend_catalog_publish_thumbnail import (
+            ensure_published_trend_poster,
+        )
+
+        await ensure_published_trend_poster(approved)
+        # A full source is preserved; conversion of a muted grid loop must not
+        # hold up approval. The startup worker reconciles pending videos after
+        # restarts or temporary S3 errors.
+        from bot.services.trend_catalog_live_video import (
+            schedule_published_live_preview,
+        )
+
+        schedule_published_live_preview(approved)
+    return approved
 
 
 async def reject_prompt(prompt_id: int, reject_reason: str = "") -> Optional[dict[str, Any]]:
@@ -5540,6 +7302,145 @@ def generation_references_visible(
     return bool(_generation_attr(generation, "feed_references_visible", False))
 
 
+def generation_reference_selection(
+    generation: GenerationTask | dict[str, Any] | db_backend.Row | None,
+) -> dict[str, list[str]] | None:
+    raw = _generation_attr(generation, "feed_reference_selection")
+    if raw is None:
+        return None
+    empty_selection = {"images": [], "videos": []}
+    try:
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return empty_selection
+    if not isinstance(payload, dict):
+        return empty_selection
+    selection: dict[str, list[str]] = {}
+    for media_type in ("images", "videos"):
+        values = payload.get(media_type)
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value.strip()
+            for value in values
+        ):
+            return empty_selection
+        selection[media_type] = [value.strip() for value in values]
+    return selection
+
+
+def generation_repeat_reference_selection_by_kind(generation: Any) -> dict[str, list[str]]:
+    """Return explicit owner grants for server-side repeats, split by media kind."""
+    raw = _generation_attr(generation, "feed_repeat_reference_selection")
+    if _generation_attr(generation, "type") == "video":
+        try:
+            task = vars(generation) if isinstance(generation, GenerationTask) else dict(generation)
+            grant = effective_video_repeat_grant(task)
+        except VideoRepeatContractError:
+            grant = None
+        return {kind: grant[kind] if grant is not None else [] for kind in ("images", "videos")}
+    try:
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return {"images": [], "videos": []}
+    if not isinstance(payload, dict):
+        return {"images": [], "videos": []}
+
+    result: dict[str, list[str]] = {}
+    for kind in ("images", "videos"):
+        values = payload.get(kind, [])
+        if not isinstance(values, list) or any(
+            not isinstance(url, str) or not url.strip() for url in values
+        ):
+            return {"images": [], "videos": []}
+        result[kind] = list(dict.fromkeys(url.strip() for url in values))
+    return result
+
+
+def generation_repeat_reference_selection(generation: Any) -> list[str]:
+    """Backward-compatible image-only view of the explicit repeat grant."""
+    return generation_repeat_reference_selection_by_kind(generation)["images"]
+
+
+def _repeat_reference_selection_for_publication(
+    row: Any,
+    image_indices: list[int] | None,
+    video_indices: list[int] | None = None,
+) -> str:
+    task_type = str(row["type"] or "")
+    if task_type not in {"image", "video"}:
+        raise ValueError("Этот тип работы не поддерживает разрешения на повтор.")
+    if task_type == "image" and video_indices:
+        raise ValueError("Для фото можно разрешить только фото-референсы.")
+    request_data = _parse_json_dict(row["request_data"])
+    image_candidates = _feed_reference_image_candidates(request_data)
+    video_candidates = _feed_reference_video_candidates(request_data)
+    selected_images = sorted(_validated_reference_indices(image_indices or [], len(image_candidates)))
+    selected_videos = sorted(_validated_reference_indices(video_indices or [], len(video_candidates)))
+    images = [image_candidates[index] for index in selected_images]
+    videos = [video_candidates[index] for index in selected_videos]
+    if any(not _is_feed_result_url_available(row, value) for value in [*images, *videos]):
+        raise ValueError("Выбранные референсы больше недоступны. Обновите исходные файлы.")
+    if (images or videos) and generation_has_private_recipe(row):
+        raise ValueError("Нельзя передать разрешение на чужие исходные референсы.")
+    if task_type == "image":
+        return json.dumps({"images": images}, ensure_ascii=False, separators=(",", ":"))
+    existing = _generation_attr(row, "feed_repeat_reference_selection")
+    try:
+        old_grant = parse_video_repeat_grant(existing)
+    except VideoRepeatContractError:
+        old_grant = {}
+    if image_indices is None and video_indices is None and old_grant is None:
+        # Historical clients never selected typed private video consent.
+        return json.dumps({"images": []}, separators=(",", ":"))
+    grant = {"version": 1, "images": images, "videos": videos}
+    if images or videos:
+        # Verify active slot membership and reject unsupported private audio
+        # before mutating publication, instead of silently dropping selection.
+        build_video_repeat_plan({**dict(row), "feed_repeat_reference_selection": grant})
+    return json.dumps(grant, ensure_ascii=False, separators=(",", ":"))
+
+
+def generation_repeat_reference_indices(generation: Any, references: dict[str, Any]) -> dict[str, list[int]]:
+    """Owner-facing indices; canonical aliases never select multiple occurrences."""
+    from bot.services.media_input_utils import resolve_reference_source
+
+    grant = generation_repeat_reference_selection_by_kind(generation)
+    result: dict[str, list[int]] = {}
+    kinds = ("images", "videos") if _generation_attr(generation, "type") == "video" else ("images",)
+    for kind in kinds:
+        values = references[kind]
+        selected: set[str] = set()
+        for value in grant[kind]:
+            try:
+                resolved = resolve_reference_source(value, values)
+            except ValueError:
+                continue
+            if resolved is not None:
+                selected.add(resolved)
+        index_key = "image_indices" if kind == "images" else "video_indices"
+        result[kind] = [index for index, value in zip(references[index_key], values) if value in selected]
+    return result
+
+
+def _validated_reference_indices(
+    values: list[int] | None,
+    available_count: int,
+) -> list[int]:
+    if values is None:
+        return list(range(available_count))
+    normalized: list[int] = []
+    for value in values:
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+            or value >= available_count
+        ):
+            raise ValueError("Некорректный выбор референсов для публикации")
+        if value not in normalized:
+            normalized.append(value)
+    return normalized
+
+
 def generation_feed_blurred(
     generation: GenerationTask | dict[str, Any] | db_backend.Row | None,
 ) -> bool:
@@ -5571,10 +7472,51 @@ def generation_publication_scope(
     return "private"
 
 
+def _recipe_privacy_flag(value: Any) -> bool | None:
+    """Read legacy JSON booleans without treating the string 'false' as true."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "off", ""}:
+            return False
+    return None
+
+
+def generation_has_private_recipe(
+    generation: GenerationTask | dict[str, Any] | db_backend.Row | None,
+) -> bool:
+    """Intrinsic recipe privacy, independent of ownership/publication settings.
+
+    Publishing a result or owning a derived task never makes its source recipe
+    public. Conversely, an ordinary owner's unpublished prompt stays usable.
+    Explicit malformed privacy markers fail closed.
+    """
+    request_data = _parse_json_dict(_generation_attr(generation, "request_data"))
+    missing = object()
+    for source in (generation, request_data):
+        if _generation_attr(source, "source_feed_gen_id"):
+            return True
+        if str(_generation_attr(source, "action_type", "") or "").strip().lower() == "trend":
+            return True
+        for key in ("prompt_hidden", "private_recipe"):
+            value = _generation_attr(source, key, missing)
+            if value is not missing and _recipe_privacy_flag(value) is not False:
+                return True
+        allowed = _generation_attr(source, "prompt_actions_allowed", missing)
+        if allowed is not missing and _recipe_privacy_flag(allowed) is not True:
+            return True
+    return False
+
+
 def generation_prompt_hidden(
     generation: GenerationTask | dict[str, Any] | db_backend.Row | None,
 ) -> bool:
-    return bool(_generation_attr(generation, "source_feed_gen_id")) or not generation_feed_prompt_visible(generation)
+    return generation_has_private_recipe(generation) or not generation_feed_prompt_visible(generation)
 
 
 def _generation_identifier_clause(identifier: int | str) -> tuple[str, Any]:
@@ -5649,17 +7591,32 @@ def _is_ephemeral_feed_result_url(url: str) -> bool:
     return any(host == ephemeral or host.endswith(f".{ephemeral}") for ephemeral in FEED_EPHEMERAL_RESULT_HOSTS)
 
 
+def _feed_result_ttl_hours(url: str) -> int | None:
+    host = _feed_result_host(url)
+    if not host:
+        return None
+    if any(host == item or host.endswith(f".{item}") for item in RENDERGRID_RESULT_HOSTS):
+        return RENDERGRID_RESULT_TTL_HOURS
+    if any(host == item or host.endswith(f".{item}") for item in FEED_EPHEMERAL_RESULT_HOSTS):
+        return FEED_EPHEMERAL_RESULT_TTL_HOURS
+    return None
+
+
 def _is_feed_result_expired(row: db_backend.Row, url: str) -> bool:
-    if FEED_EPHEMERAL_RESULT_TTL_HOURS <= 0 or not _is_ephemeral_feed_result_url(url):
+    ttl_hours = _feed_result_ttl_hours(url)
+    if ttl_hours is None or ttl_hours <= 0:
         return False
     timestamp = _feed_row_timestamp(row)
     if not timestamp:
         return False
     now = datetime.now(timestamp.tzinfo) if timestamp.tzinfo else datetime.utcnow()
-    return now - timestamp > timedelta(hours=FEED_EPHEMERAL_RESULT_TTL_HOURS)
+    return now - timestamp > timedelta(hours=ttl_hours)
 
 
-def _is_feed_result_url_available(row: db_backend.Row, url: str) -> bool:
+def _is_feed_result_url_available(
+    row: db_backend.Row, url: str, *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> bool:
     candidate = str(url or "").strip()
     if not candidate.startswith(("http://", "https://")):
         return False
@@ -5667,49 +7624,222 @@ def _is_feed_result_url_available(row: db_backend.Row, url: str) -> bool:
     try:
         from bot.services.media_input_utils import (
             is_local_upload_source,
+            local_upload_presence_without_download,
             resolve_local_upload_path,
         )
 
         if is_local_upload_source(candidate):
+            if skip_remote_upload_probe:
+                # Owner-scoped history should not block on an S3 HEAD. The
+                # media route will validate existence when it is fetched.
+                return True
+            if not hydrate_local_uploads:
+                # HEAD errors are inconclusive, not evidence of deletion.
+                presence = local_upload_presence_without_download(candidate)
+                return presence is not False
             return bool(resolve_local_upload_path(candidate))
     except Exception:
-        logger.exception("Failed to validate local feed result url: %s", candidate)
+        logger.exception("Failed to validate local feed result availability")
         return False
 
     return not _is_feed_result_expired(row, candidate)
 
 
-def _feed_result_urls(row: db_backend.Row) -> list[str]:
+def _feed_result_urls(
+    row: db_backend.Row, *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> list[str]:
     available: list[str] = []
     for url in _generation_result_urls(row):
         normalized = str(url or "").strip()
-        if normalized and normalized not in available and _is_feed_result_url_available(row, normalized):
+        if not normalized or normalized in available:
+            continue
+        # Keep the historical two-argument call contract for feed/publication
+        # integrations that wrap this validator.
+        if skip_remote_upload_probe:
+            is_available = _is_feed_result_url_available(
+                row, normalized, hydrate_local_uploads=False,
+                skip_remote_upload_probe=True,
+            )
+        else:
+            is_available = (
+                _is_feed_result_url_available(row, normalized)
+                if hydrate_local_uploads
+                else _is_feed_result_url_available(
+                    row, normalized, hydrate_local_uploads=False,
+                )
+            )
+        if is_available:
             available.append(normalized)
     return available
+
+
+def resolve_public_generation_result_urls(
+    row: db_backend.Row | dict[str, Any], *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> list[str]:
+    """Resolve media under the shared TTL and availability policy.
+
+    History preview callers may disable local cache hydration; other public
+    surfaces keep the existing behavior.
+    """
+    return _feed_result_urls(
+        row, hydrate_local_uploads=hydrate_local_uploads,
+        skip_remote_upload_probe=skip_remote_upload_probe,
+    )
+
+
+def _reference_url_candidates(urls: Any) -> list[str]:
+    candidates: list[str] = []
+    for url in _parse_json_list(urls) if isinstance(urls, str) else list(urls or []):
+        normalized = str(url or "").strip()
+        if normalized and normalized not in candidates:
+            candidates.append(normalized)
+    return candidates
 
 
 def _public_reference_urls(row: db_backend.Row, urls: Any) -> list[str]:
-    available: list[str] = []
-    for url in _parse_json_list(urls) if isinstance(urls, str) else list(urls or []):
-        normalized = str(url or "").strip()
-        if (
-            normalized
-            and normalized not in available
-            and _is_feed_result_url_available(row, normalized)
-        ):
-            available.append(normalized)
-    return available
+    return [
+        url
+        for url in _reference_url_candidates(urls)
+        if _is_feed_result_url_available(row, url)
+    ]
 
 
-def _feed_reference_images(row: db_backend.Row, request_data: dict[str, Any]) -> list[str]:
+def _feed_reference_image_candidates(request_data: dict[str, Any]) -> list[str]:
+    """Return owner-visible source images without losing legacy video frames.
+
+    Older Telegram video tasks stored the start image only as ``v_image_url``;
+    Seedance 2.5 stores first/last frames separately.  Keep the historical
+    reference_images indices stable by appending scalar frame aliases after the
+    list candidates instead of prepending them.
+    """
     source_refs = request_data.get("source_reference_images")
-    if isinstance(source_refs, list):
-        return _public_reference_urls(row, source_refs)
-    return _public_reference_urls(row, request_data.get("reference_images", []))
+    base = source_refs if isinstance(source_refs, list) else request_data.get("reference_images", request_data.get("reference_image_urls", []))
+    candidates = _reference_url_candidates(base)
+    for key in (
+        "v_image_url",
+        "first_frame_url",
+        "seedance25_first_frame_url",
+        "last_frame_url",
+        "seedance25_last_frame_url",
+    ):
+        value = str(request_data.get(key) or "").strip()
+        if value and value not in candidates:
+            candidates.append(value)
+    return candidates
 
 
-def _feed_reference_videos(row: db_backend.Row, request_data: dict[str, Any]) -> list[str]:
-    return _public_reference_urls(row, request_data.get("v_reference_videos", []))
+def _feed_reference_video_candidates(request_data: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    for key in (
+        "v_reference_videos",
+        "reference_videos",
+        "reference_video_urls",
+        "video_references",
+    ):
+        for url in _reference_url_candidates(request_data.get(key, [])):
+            if url not in candidates:
+                candidates.append(url)
+    return candidates
+
+
+def _feed_reference_images(
+    row: db_backend.Row, request_data: dict[str, Any], *, hydrate_local_uploads: bool = True,
+) -> list[str]:
+    return [
+        url
+        for url in _feed_reference_image_candidates(request_data)
+        if (
+            _is_feed_result_url_available(row, url)
+            if hydrate_local_uploads
+            else _is_feed_result_url_available(row, url, hydrate_local_uploads=False)
+        )
+    ]
+
+
+def _feed_reference_videos(
+    row: db_backend.Row, request_data: dict[str, Any], *, hydrate_local_uploads: bool = True,
+) -> list[str]:
+    return [
+        url
+        for url in _feed_reference_video_candidates(request_data)
+        if (
+            _is_feed_result_url_available(row, url)
+            if hydrate_local_uploads
+            else _is_feed_result_url_available(row, url, hydrate_local_uploads=False)
+        )
+    ]
+
+
+def generation_publication_references(
+    generation: db_backend.Row | dict[str, Any],
+) -> dict[str, list[Any]]:
+    if generation_has_private_recipe(generation):
+        return {"images": [], "videos": [], "image_indices": [], "video_indices": []}
+    raw_request_data = _generation_attr(generation, "request_data")
+    request_data = (
+        _parse_json_dict(raw_request_data)
+        if not isinstance(raw_request_data, dict)
+        else raw_request_data
+    )
+    image_candidates = _feed_reference_image_candidates(request_data)
+    video_candidates = _feed_reference_video_candidates(request_data)
+    image_indices = [
+        index
+        for index, url in enumerate(image_candidates)
+        if _is_feed_result_url_available(generation, url)
+    ]
+    video_indices = [
+        index
+        for index, url in enumerate(video_candidates)
+        if _is_feed_result_url_available(generation, url)
+    ]
+    return {
+        "images": [image_candidates[index] for index in image_indices],
+        "videos": [video_candidates[index] for index in video_indices],
+        "image_indices": image_indices,
+        "video_indices": video_indices,
+    }
+
+
+def _feed_repeat_scenario(
+    model: str,
+    request_data: dict[str, Any],
+    *,
+    has_image_references: bool,
+    has_video_references: bool,
+) -> str | None:
+    """Return the public repeat form mode without exposing private references.
+
+    Seedance 2.5 stores every multimodal generation as generic ``v_type=video``.
+    That is correct for provider routing, but wrong for the repeat UI when the
+    source recipe only contains image references: a hidden image-only recipe
+    would otherwise open the "Видео + текст" picker.  The public card may
+    expose the media *kind* needed by the form while still keeping the actual
+    reference URLs private.
+    """
+
+    generic = str(
+        request_data.get("v_type") or request_data.get("generation_type") or ""
+    ).strip().lower()
+    if str(model or "").strip() != "seedance_2_5":
+        return generic or None
+
+    seedance_scenario = str(request_data.get("seedance25_scenario") or "").strip().lower()
+    if seedance_scenario == "text":
+        return "text"
+    if seedance_scenario in {"first_frame", "first_last"}:
+        return "imgtxt"
+    if seedance_scenario == "multimodal":
+        if has_video_references:
+            return "video"
+        if has_image_references:
+            return "imgtxt"
+        return "text"
+    return generic or (
+        "video" if has_video_references else "imgtxt" if has_image_references else "text"
+    )
 
 
 def _feed_activity_time_for_sort(row: db_backend.Row) -> datetime:
@@ -5750,22 +7880,22 @@ async def cleanup_public_feed_limits(*, force: bool = False) -> dict[str, int]:
 
 
 def _author_display_name(row: db_backend.Row) -> str:
-    username = ""
-    if "author_username" in row.keys() and row["author_username"]:
-        username = str(row["author_username"]).strip().lstrip("@")
+    username = str(_generation_attr(row, "author_username", "") or "").strip().lstrip("@")
     if username:
         return f"@{username}"
 
     name_parts = []
     for key in ("author_first_name", "author_last_name"):
-        if key in row.keys() and row[key]:
-            name_parts.append(str(row[key]).strip())
+        value = _generation_attr(row, key)
+        if value:
+            name_parts.append(str(value).strip())
     display_name = " ".join(part for part in name_parts if part)
     if display_name:
         return display_name
 
-    if "author_telegram_id" in row.keys() and row["author_telegram_id"]:
-        return f"user_{row['author_telegram_id']}"
+    telegram_id = _generation_attr(row, "author_telegram_id")
+    if telegram_id:
+        return f"user_{telegram_id}"
     return f"user_{row['user_id']}"
 
 
@@ -5775,7 +7905,9 @@ def _generation_row_to_card(
     viewer_user_id: Optional[int] = None,
     include_unavailable: bool = False,
 ) -> Optional[dict[str, Any]]:
-    feed_urls = _feed_result_urls(row)
+    # Card listing only needs existence, not a local copy of each original.
+    # Actual media reads and repeat preparation retain their hydration paths.
+    feed_urls = _feed_result_urls(row, hydrate_local_uploads=False)
     media_unavailable = not feed_urls
     if media_unavailable and not include_unavailable:
         return None
@@ -5784,12 +7916,47 @@ def _generation_row_to_card(
     author = _author_display_name(row)
     request_data = _parse_json_dict(row["request_data"] if "request_data" in row.keys() else None)
     prompt_hidden = generation_prompt_hidden(row)
+    viewer_is_owner = bool(viewer_user_id and row["user_id"] == viewer_user_id)
     references_visible = generation_references_visible(row)
-    all_reference_images = _feed_reference_images(row, request_data)
-    all_reference_videos = _feed_reference_videos(row, request_data)
-    public_reference_images = all_reference_images if references_visible else []
-    public_reference_videos = all_reference_videos if references_visible else []
-    references_count = len(all_reference_images) + len(all_reference_videos)
+    is_remix = bool(
+        _generation_attr(row, "source_feed_gen_id")
+        or str(_generation_attr(row, "action_type", "") or "").strip().lower() == "remix"
+    )
+    # A remix may contain reference URLs inherited from somebody else's
+    # publication. They are never exposed through child cards, including to
+    # the child owner: owning a result is not ownership of the original inputs.
+    # Source refs are owner-side provenance. Public viewers may repeat with
+    # separately granted private inputs server-side, but never receive raw
+    # source image/video URLs through feed or profile payloads.
+    references_allowed_for_viewer = bool(
+        viewer_is_owner and references_visible and not is_remix and not generation_has_private_recipe(row)
+    )
+    all_reference_images = _feed_reference_images(row, request_data, hydrate_local_uploads=False)
+    all_reference_videos = _feed_reference_videos(row, request_data, hydrate_local_uploads=False)
+    selection = generation_reference_selection(row)
+    selected_reference_images = (
+        [url for url in all_reference_images if url in selection["images"]]
+        if selection is not None
+        else all_reference_images
+    )
+    selected_reference_videos = (
+        [url for url in all_reference_videos if url in selection["videos"]]
+        if selection is not None
+        else all_reference_videos
+    )
+    selected_references_count = len(selected_reference_images) + len(selected_reference_videos)
+
+    references_visible_for_viewer = bool(
+        references_allowed_for_viewer
+        and (selected_reference_images or selected_reference_videos)
+    )
+    public_reference_images = (
+        selected_reference_images if references_visible_for_viewer else []
+    )
+    public_reference_videos = (
+        selected_reference_videos if references_visible_for_viewer else []
+    )
+    references_count = len(public_reference_images) + len(public_reference_videos)
     preview_url = feed_urls[0] if feed_urls else ""
     if preview_url and str(row["type"]) == "image":
         try:
@@ -5798,7 +7965,12 @@ def _generation_row_to_card(
             preview_url = feed_thumbnail_url_for(preview_url) or preview_url
         except Exception:
             logger.exception("Failed to resolve feed thumbnail url")
+    repeat_slots = (
+        video_repeat_descriptors(dict(row))
+        if str(row["type"]) == "video" and (not viewer_is_owner or generation_has_private_recipe(row)) else None
+    )
     return {
+        **({"repeat_reference_slots": repeat_slots} if repeat_slots is not None else {}),
         "id": row["id"],
         "user_id": row["user_id"],
         "task_id": row["task_id"],
@@ -5814,11 +7986,30 @@ def _generation_row_to_card(
         "comments_count": comments_count,
         "aspect_ratio": row["aspect_ratio"] or "",
         "duration": row["duration"] if "duration" in row.keys() else None,
-        "scenario": request_data.get("v_type") or request_data.get("generation_type"),
+        "scenario": (
+            active_video_recipe(dict(row))["public_scenario"]
+            if repeat_slots is not None and repeat_slots["available"]
+            else _feed_repeat_scenario(
+                str(row["model"] or row["preset_id"] or ""),
+                request_data,
+                has_image_references=bool(all_reference_images),
+                has_video_references=bool(all_reference_videos),
+            )
+        ),
+        "genjutsu_title": (
+            request_data.get("genjutsu_title") if str(row["model"] or "") == "genjutsu" else None
+        ),
+        "genjutsu_recipe_id": (
+            request_data.get("genjutsu_recipe_id")
+            if str(row["model"] or "") == "genjutsu"
+            else None
+        ),
         "reference_images": public_reference_images,
         "reference_videos": public_reference_videos,
         "references_count": references_count,
-        "references_hidden": bool(references_count and not references_visible),
+        "references_hidden": bool(
+            selected_references_count and not references_visible_for_viewer
+        ),
         "author": author,
         "author_referral_code": (
             row["author_referral_code"]
@@ -5830,20 +8021,47 @@ def _generation_row_to_card(
             if "author_photo_url" in row.keys() and row["author_photo_url"]
             else None
         ),
-        "is_mine": bool(viewer_user_id and row["user_id"] == viewer_user_id),
+        "is_mine": viewer_is_owner,
         "remixes": remix_count,
         "score": _calculate_feed_score(row),
         "created_at": row["created_at"],
         "prompt_hidden": prompt_hidden,
         "prompt_actions_allowed": not prompt_hidden,
         "feed_prompt_visible": generation_feed_prompt_visible(row),
-        "feed_references_visible": references_visible,
+        "feed_references_visible": references_visible_for_viewer,
         "feed_blurred": generation_feed_blurred(row),
         "is_profile_visible": generation_profile_visible(row),
         "is_adult_content": generation_adult_content(row),
         "publication_scope": generation_publication_scope(row),
-        "feed_interactions_enabled": generation_profile_visible(row),
+        "feed_interactions_enabled": generation_publication_scope(row) == "feed",
     }
+
+
+async def _serialize_feed_cards_nonblocking(
+    rows: Iterable[dict[str, Any] | db_backend.Row],
+    *,
+    viewer_user_id: int | None = None,
+    include_unavailable: bool = False,
+) -> list[dict[str, Any]]:
+    """Resolve public feed media with bounded worker threads, preserving order.
+
+    Generation rows are copied before thread handoff to avoid sharing DB-backed
+    objects across threads. Only the synchronous card/media work is offloaded;
+    all PostgreSQL operations stay on the caller's asyncio event loop.
+    """
+    limiter = asyncio.Semaphore(4)
+
+    async def one(row: dict[str, Any]) -> dict[str, Any] | None:
+        async with limiter:
+            return await asyncio.to_thread(
+                _generation_row_to_card,
+                row,
+                viewer_user_id=viewer_user_id,
+                include_unavailable=include_unavailable,
+            )
+
+    resolved = await asyncio.gather(*(one(dict(row)) for row in rows))
+    return [card for card in resolved if card is not None]
 
 
 async def get_feed_generations(
@@ -5891,9 +8109,10 @@ async def get_feed_generations(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -5926,12 +8145,16 @@ async def get_feed_generations(
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
 
-    cards = [
-        card
-        for row in rows
-        if (card := _generation_row_to_card(row, viewer_user_id=viewer_user_id, include_unavailable=include_unavailable))
-    ]
-    return cards
+    from .trend_task_privacy import recipe_privacy_rows
+
+    rows = await recipe_privacy_rows(rows)
+    # Card conversion may perform S3 HEAD/PUT or build a missing thumbnail.
+    # It is synchronous; do not block all aiohttp/Telegram updates on the event loop.
+    return await _serialize_feed_cards_nonblocking(
+        rows,
+        viewer_user_id=viewer_user_id,
+        include_unavailable=include_unavailable,
+    )
 
 
 async def get_user_feed_generations(
@@ -5968,7 +8191,6 @@ async def get_user_feed_generations(
               AND gt.type IN ('image', 'video')
               AND gt.status = 'completed'
               AND gt.result_url IS NOT NULL
-              AND gt.source_feed_gen_id IS NULL
         """
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -5986,9 +8208,10 @@ async def get_user_feed_generations(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -5999,6 +8222,9 @@ async def get_user_feed_generations(
         params: tuple[Any, ...] = (user_id, limit, offset) if limit else (user_id,)
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
+    from .trend_task_privacy import recipe_privacy_rows
+
+    rows = await recipe_privacy_rows(rows)
     cards = [
         card
         for row in rows
@@ -6008,17 +8234,35 @@ async def get_user_feed_generations(
 
 
 async def get_user_feed_summary(user_id: int) -> dict[str, int]:
-    cards = await get_user_feed_generations(
-        user_id,
-        limit=0,
-        profile_visible_only=True,
-        include_unavailable=True,
-    )
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            SELECT
+                COUNT(*) AS posts_count,
+                COALESCE(SUM(COALESCE(gt.likes_count, 0)), 0) AS likes_count,
+                COALESCE(SUM(COALESCE(gt.shares_count, 0)), 0) AS shares_count,
+                COALESCE(SUM((
+                    SELECT COUNT(*)
+                    FROM generation_tasks child
+                    WHERE child.parent_generation_id = gt.id
+                      AND child.status = 'completed'
+                )), 0) AS remixes_count
+            FROM generation_tasks gt
+            WHERE gt.user_id = ?
+              AND gt.type IN ('image', 'video')
+              AND gt.status = 'completed'
+              AND gt.result_url IS NOT NULL
+              AND (COALESCE(gt.is_profile_visible, 0) = 1 OR gt.is_public_feed = 1)
+            """,
+            (user_id,),
+        )
+        row = await cursor.fetchone()
     return {
-        "posts_count": len(cards),
-        "likes_count": sum(int(card.get("likes_count") or 0) for card in cards),
-        "shares_count": sum(int(card.get("shares_count") or 0) for card in cards),
-        "remixes_count": sum(int(card.get("remixes") or 0) for card in cards),
+        "posts_count": int(row["posts_count"] or 0) if row else 0,
+        "likes_count": int(row["likes_count"] or 0) if row else 0,
+        "shares_count": int(row["shares_count"] or 0) if row else 0,
+        "remixes_count": int(row["remixes_count"] or 0) if row else 0,
     }
 
 
@@ -6054,9 +8298,10 @@ async def get_feed_generation_card(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -6073,6 +8318,9 @@ async def get_feed_generation_card(
         row = await cursor.fetchone()
     if not row:
         return None
+    from .trend_task_privacy import recipe_privacy_rows
+
+    row = (await recipe_privacy_rows([row]))[0]
     return _generation_row_to_card(row, viewer_user_id=viewer_user_id, include_unavailable=include_unavailable)
 
 
@@ -6104,9 +8352,10 @@ async def get_profile_generation_card(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -6122,6 +8371,9 @@ async def get_profile_generation_card(
         row = await cursor.fetchone()
     if not row:
         return None
+    from .trend_task_privacy import recipe_privacy_rows
+
+    row = (await recipe_privacy_rows([row]))[0]
     return _generation_row_to_card(
         row,
         viewer_user_id=viewer_user_id,
@@ -6158,6 +8410,7 @@ async def get_feed_comments(
     *,
     limit: int = 80,
     viewer_user_id: Optional[int] = None,
+    viewer_vk_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     safe_limit = min(max(int(limit or 80), 1), 150)
     try:
@@ -6182,10 +8435,29 @@ async def get_feed_comments(
             (internal_id, safe_limit),
         )
         rows = await cursor.fetchall()
-    return [
+        native = await db.execute(
+            """SELECT id, generation_id, vk_user_id, text, created_at
+               FROM vk_feed_comments WHERE generation_id = ?
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (internal_id, safe_limit),
+        )
+        native_rows = await native.fetchall()
+    from bot.shared_accounts.vk_feed_comments import _native_comment_payload
+
+    merged = [
         _feed_comment_row_to_payload(row, viewer_user_id=viewer_user_id)
-        for row in reversed(rows)
+        for row in rows
+    ] + [
+        _native_comment_payload(row, viewer_vk_user_id=viewer_vk_user_id)
+        for row in native_rows
     ]
+    # Stable cross-platform order, newest N comments, then chronological for UI.
+    merged.sort(key=lambda item: (
+        str(item["created_at"]),
+        1 if isinstance(item["id"], str) else 0,
+        int(str(item["id"]).rsplit(":", 1)[-1]),
+    ))
+    return merged[-safe_limit:]
 
 
 async def add_feed_comment(
@@ -6267,6 +8539,10 @@ async def share_to_feed(
     *,
     prompt_visible: bool = False,
     references_visible: bool = False,
+    reference_image_indices: list[int] | None = None,
+    reference_video_indices: list[int] | None = None,
+    repeat_reference_image_indices: list[int] | None = None,
+    repeat_reference_video_indices: list[int] | None = None,
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -6281,16 +8557,60 @@ async def share_to_feed(
 
     async with db_backend.connect(DATABASE_PATH, timeout=15) as db:
         db.row_factory = db_backend.Row
+        from bot.services.wan3_prime_result_retention import lock_publication
+
+        await lock_publication(db, gen_id, user_id)
         row = await _fetch_generation_row(db, gen_id, user_id=user_id)
         if (
             not row
             or row["type"] not in FEED_PUBLIC_TYPES
             or row["status"] != "completed"
             or not row["result_url"]
-            or row["source_feed_gen_id"] is not None
             or not _feed_result_urls(row)
         ):
             return None
+
+        from .trend_task_privacy import recipe_privacy_rows
+
+        row = (await recipe_privacy_rows([row]))[0]
+        request_data = _parse_json_dict(row["request_data"])
+        image_candidates = _feed_reference_image_candidates(request_data)
+        video_candidates = _feed_reference_video_candidates(request_data)
+        image_indices = _validated_reference_indices(
+            reference_image_indices,
+            len(image_candidates),
+        )
+        video_indices = _validated_reference_indices(
+            reference_video_indices,
+            len(video_candidates),
+        )
+        selected_images = [
+            image_candidates[index]
+            for index in image_indices
+            if _is_feed_result_url_available(row, image_candidates[index])
+        ]
+        selected_videos = [
+            video_candidates[index]
+            for index in video_indices
+            if _is_feed_result_url_available(row, video_candidates[index])
+        ]
+        reference_selection = json.dumps(
+            {
+                "images": selected_images,
+                "videos": selected_videos,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        repeat_reference_selection = _repeat_reference_selection_for_publication(
+            row,
+            repeat_reference_image_indices,
+            repeat_reference_video_indices,
+        )
+        from bot.repeat_personalization import validate_saved_catalog_slots
+
+        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = _generation_result_urls(row)
         if result_urls:
@@ -6323,6 +8643,8 @@ async def share_to_feed(
                 is_adult_content = ?,
                 feed_prompt_visible = ?,
                 feed_references_visible = ?,
+                feed_reference_selection = ?,
+                feed_repeat_reference_selection = ?,
                 feed_blurred = ?,
                 feed_published_at = ?,
                 result_url = ?,
@@ -6336,6 +8658,8 @@ async def share_to_feed(
                 int(adult_content),
                 int(bool(prompt_visible)),
                 int(bool(references_visible)),
+                reference_selection,
+                repeat_reference_selection,
                 int(next_blurred),
                 published_at,
                 result_url,
@@ -6401,6 +8725,7 @@ async def remove_from_feed(
             UPDATE generation_tasks
             SET is_public_feed = 0,
                 is_profile_visible = 0,
+                feed_repeat_reference_selection = NULL,
                 is_adult_content = 0,
                 feed_published_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
@@ -6679,6 +9004,7 @@ async def get_user_stats(telegram_id: int) -> dict:
             "generations": gen_row["count"] or 0,
             "total_spent": cost_row["total"] or 0,
             "member_since": user.created_at.strftime("%d.%m.%Y"),
+            "username": user.username or "",
             "referral_code": referral_stats["referral_code"],
             "referrals_count": referral_stats["referrals_count"],
             "referral_earned": referral_stats["referral_earned"],

@@ -1,7 +1,9 @@
+import type { Wan3PrimeRecipe } from './wan3-prime-api'
+
 export type TaskStatus = 'pending' | 'completed' | 'failed'
 export type TaskType = 'image' | 'video' | 'audio' | 'character'
 export type AppMode = 'locked' | 'live'
-export type ScenarioType = 'text' | 'imgtxt' | 'video' | 'avatar' | 'audio' | 'character'
+export type ScenarioType = 'text' | 'imgtxt' | 'first_last' | 'video' | 'edit' | 'file' | 'link' | 'avatar' | 'audio' | 'character'
 export type UploadedFileType = 'image' | 'video' | 'audio'
 export type WorkspacePanel =
   | 'assistant'
@@ -19,9 +21,28 @@ export interface PromptPreset {
   sourceFeedGenId?: number | null
   promptHidden?: boolean
   initialReferences?: UploadedFile[]
+  repeatUserFields?: TrendUserField[]
+}
+
+export interface VideoRepeatReferenceSlots {
+  version: 1
+  available: boolean
+  /** Required for available recipes; derived by the server pricing policy. */
+  cost_multiplier?: number
+  /** Final server quotes for the retained Seedance quality, including video references. */
+  duration_costs?: Record<string, number>
+  pricing_quality?: '480p' | '720p'
+  images: Array<{ index: number; role: 'reference' | 'first_frame' | 'last_frame'; binding: 'fixed' | 'upload' | 'choice' }>
+  videos: Array<{ index: number; role: 'reference'; binding: 'fixed' | 'upload' }>
 }
 
 export interface VideoPromptPreset {
+  wan3OwnerTaskId?: string
+  wan3Recipe?: import('./wan3-prime-api').Wan3PrimeRecipe
+  repeatReferenceSlots?: VideoRepeatReferenceSlots
+
+  seedance25IdentityTransfer?: boolean
+  seedance25Resolution?: '480p' | '720p'
   title: string
   prompt: string
   model?: string | null
@@ -33,6 +54,7 @@ export interface VideoPromptPreset {
   initialStartImage?: UploadedFile[]
   initialPhotoReferences?: UploadedFile[]
   initialVideoReferences?: UploadedFile[]
+  repeatUserFields?: TrendUserField[]
 }
 
 export interface ImageModel {
@@ -45,6 +67,10 @@ export interface ImageModel {
   max_references: number
   qualities?: string[]
   quality_costs?: Record<string, number>
+  reference_unit_cost?: number
+  supports_layers?: boolean
+  supports_output_format?: boolean
+  supports_background?: boolean
   supports_nsfw_checker?: boolean
   supports_nsfw_mode?: boolean
 }
@@ -58,15 +84,20 @@ export interface VideoModel {
   supports: ScenarioType[]
   costs: Record<string, number>
   quality_costs?: Record<string, number>
+  quality_duration_costs?: Record<string, Record<string, number>>
   grok_modes?: string[]
   grok_resolutions?: string[]
   veo_generation_types?: string[]
   veo_resolutions?: string[]
+  wan_resolutions?: string[]
   supports_translation?: boolean
   supports_seed?: boolean
   supports_watermark?: boolean
+  supports_wan_audio?: boolean
   supports_negative_prompt?: boolean
   supports_cfg_scale?: boolean
+  supports_nsfw_checker?: boolean
+  requires_quality_pricing?: boolean
   omni_modes?: string[]
   omni_resolutions?: string[]
   omni_audio_cost?: number
@@ -78,6 +109,7 @@ export interface VideoModel {
   supports_omni_character_audio_ids?: boolean
   max_image_references?: number
   max_video_references?: number
+  max_audio_references?: number
 }
 
 export interface PaymentPackage {
@@ -85,15 +117,33 @@ export interface PaymentPackage {
   name: string
   credits: number
   price_rub: number
+  price_usd?: number
   price_stars?: number
   lava_offer_id?: string
   lava_currency?: string
+  lava_foreign_product_id?: string
+  lava_foreign_offer_id?: string
+  lava_foreign_currency?: string
+  robokassa_enabled?: boolean
+  freekassa_enabled?: boolean
   bonus_credits?: number
   popular?: boolean
   description?: string
 }
 
-export type PaymentProvider = 'telegram_stars' | 'yookassa' | 'lava'
+export type PaymentProvider =
+  | 'tribute'
+  | 'telegram_stars'
+  | 'yookassa'
+  | 'lava'
+  | 'lava_card'
+  | 'lava_sbp'
+  | 'lava_foreign'
+  | 'lava_foreign_card'
+  | 'lava_foreign_paypal'
+  | 'robokassa'
+  | 'freekassa_card'
+  | 'freekassa_sbp'
 
 export interface CreatePaymentResponse {
   ok: true
@@ -118,6 +168,7 @@ export interface Task {
   status: TaskStatus
   result_url?: string | null
   result_urls?: string[]
+  layers_archive_url?: string | null
   created_at: string
   prompt_preview: string
   cost: number
@@ -131,13 +182,30 @@ export interface Task {
   is_prompt_library?: boolean
   feed_prompt_visible?: boolean
   feed_references_visible?: boolean
+  feed_reference_selection?: {
+    images: number[]
+    videos: number[]
+  } | null
+  /** Owner-only permission; omitted or null never authorizes private repeat use. */
+  feed_repeat_reference_selection?: {
+    images: number[]
+    videos?: number[]
+  } | null
   feed_blurred?: boolean
   is_adult_content?: boolean
 }
 
 export interface TaskDetail extends Task {
   prompt: string
+  publication_reference_images?: string[]
+  publication_reference_videos?: string[]
+  publication_reference_image_indices?: number[]
+  publication_reference_video_indices?: number[]
+  repeat_personalization_editor_enabled?: boolean
+  repeat_image_choices_supported?: boolean
+  repeat_user_fields?: TrendUserField[]
   request_data?: {
+    source_reference_images?: string[]
     reference_images?: string[]
     v_reference_videos?: string[]
     audio_reference?: string | null
@@ -159,8 +227,12 @@ export interface BootstrapResponse {
   prompt_repeat_balance_rub?: number
   prompt_repeat_total_rub?: number
   bot_username?: string
+  support_contact?: string
+  telegram_chat_available?: boolean
+  telegram_bot_start_required?: boolean
   credits: number
   is_admin: boolean
+  astro_facts_enabled?: boolean
   mini_app_url: string
   actions?: string[]
   payment_packages?: PaymentPackage[]
@@ -170,6 +242,77 @@ export interface BootstrapResponse {
   saved_references?: SavedReference[]
 }
 
+export interface TrendUserField {
+  key: string
+  label: string
+  /** Admin-only matching text inside the private source prompt; removed from public API. */
+  original_value?: string
+  type: 'text' | 'number' | 'date'
+  required?: boolean
+  placeholder?: string
+  min?: number
+  max?: number
+  max_length?: number
+  suffix?: string
+  /** Optional author-curated values shown as one-tap choices in admin preview. */
+  choices?: string[]
+  image_choices?: { id: string; label: string; image_url: string }[]
+  /** Optional position of the original image to replace with a curated choice. */
+  image_slot_index?: number
+  allow_custom_image?: boolean
+}
+
+export interface TrendGenerationSettings {
+  kind: 'image' | 'video'
+  // Manual WAN recipes supply their own input roles and aspect ratio.
+  user_input?: 'photo'
+  model: string
+  ratio?: string
+  /** Safe dispatch marker; never includes the private recipe or model. */
+  wan3_recipe_version?: 1
+  wan3_recipe?: Wan3PrimeRecipe
+  wan3_replacement_keys?: string[]
+  preview_type?: 'image' | 'video'
+  reference_count?: number
+  reference_labels?: string[]
+  reference_slots?: TrendReferenceSlot[]
+  automatic_hidden_references?: boolean
+  required_video_duration_seconds?: number
+  user_fields?: TrendUserField[]
+  quality?: string
+  count?: number
+  nsfw_checker?: boolean
+  nsfw_enabled?: boolean
+  scenario?: ScenarioType
+  duration?: number
+  grok_mode?: string
+  grok_resolution?: string
+  veo_generation_type?: string
+  veo_translation?: boolean
+  veo_resolution?: string
+  veo_seed?: number | null
+  veo_watermark?: string
+  kling_negative_prompt?: string
+  kling_cfg_scale?: number
+  omni_resolution?: string
+  omni_seed?: number | null
+  omni_audio_ids?: string[]
+  omni_character_ids?: string[]
+  omni_base_voice?: string
+  omni_voice_name?: string
+  omni_voice_description?: string
+  omni_example_dialogue?: string
+  omni_character_name?: string
+  omni_character_audio_ids?: string[]
+  genjutsu_recipe_id?: string
+}
+
+export interface TrendReferenceSlot {
+  media_type: 'image' | 'video' | 'audio'
+  position: number
+  label: string
+}
+
 export interface PromptItem {
   id: number
   title: string
@@ -177,10 +320,18 @@ export interface PromptItem {
   prompt_text: string
   category: 'art' | 'business' | 'marketing' | 'photo' | 'video' | 'other'
   tags: string[]
-  uses_count: number
+  // Omitted for non-admin viewers of curated trends.
+  uses_count?: number
+  /** Admin-only completed, uniquely task-linked repetitions (not accepted launches). */
+  successful_runs_count?: number | null
   likes: number
+  repeat_cost?: number | null
+  /** WAN catalog-only lower bound/reserve, not the final quote or debit. */
+  repeat_price_hint?: { amount: number; kind: 'from' | 'reserve' } | null
   preview_url?: string | null
+  preview_poster_url?: string | null
   model?: string | null
+  generation_settings?: TrendGenerationSettings | null
   author_id: number
   status: 'pending' | 'approved' | 'rejected' | 'deactivated'
   reject_reason?: string | null
@@ -189,6 +340,12 @@ export interface PromptItem {
 }
 
 export interface FeedItem {
+  /** URL-free replacement contract for explicitly authorized foreign video repeats. */
+  repeat_reference_slots?: VideoRepeatReferenceSlots
+  /** Admin-preview labels only; source prompt bindings never appear on feed cards. */
+  repeat_user_fields?: TrendUserField[]
+
+  genjutsu_recipe_id?: string | null
   id: number
   task_id: string
   model: string
@@ -235,7 +392,8 @@ export interface FeedDeepLink {
 }
 
 export interface FeedComment {
-  id: number
+  // Legacy Telegram comment or actor-neutral VK comment (vk:<id>).
+  id: number | string
   gen_id: number
   text: string
   author: string
@@ -261,8 +419,12 @@ export interface AppState {
     promptRepeatBalanceRub?: number
     promptRepeatTotalRub?: number
     botUsername?: string
+    supportContact?: string
+    telegramChatAvailable: boolean
+    telegramBotStartRequired: boolean
     credits: number
     isAdmin: boolean
+    astroFactsEnabled?: boolean
   }
   imageModels: ImageModel[]
   videoModels: VideoModel[]
@@ -304,6 +466,7 @@ export interface UploadedFile {
   id: string
   name: string
   url: string
+  preview_url?: string
   type: UploadedFileType
   size: number
   uploading?: boolean

@@ -1,4 +1,4 @@
-"""Photo to prompt service via Kie GPT 5.5 Responses API with Claude Haiku fallback."""
+"""Photo-to-prompt service via Kie GPT-5.4 with GPT-5.2 and Claude fallback."""
 
 import asyncio
 import base64
@@ -9,11 +9,22 @@ from typing import Any, Dict, Optional
 import aiohttp
 
 from bot.config import config
+from bot.services.gemini_photo_instructions import gemini_photo_system_prompt
+from bot.services.kie_gemini31_service import (
+    KieGemini31Service,
+    media_analysis_provider,
+    trace_analysis_provider,
+    trace_media_analysis,
+)
+from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
+from bot.services.photo_analysis_media import image_source_to_analysis_input
 
 logger = logging.getLogger(__name__)
 
-GPT55_MAX_ATTEMPTS = 3
-GPT55_RETRYABLE_BODY_CODES = {429}
+PRIMARY_MODEL = "gpt-5-4"
+FALLBACK_MODEL = "gpt-5-2"
+GPT_MAX_ATTEMPTS = 3
+GPT_RETRYABLE_BODY_CODES = {429}
 CLAUDE_MAX_ATTEMPTS = 2
 
 
@@ -89,7 +100,7 @@ def _extract_output_text(data: Dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def _extract_claude_text(data: Dict[str, Any]) -> str:
+def _extract_claude_text(data: dict[str, Any]) -> str:
     parts: list[str] = []
     for block in data.get("content", []) or []:
         if isinstance(block, dict) and block.get("type") == "text":
@@ -136,7 +147,11 @@ def _is_fast_fallback_application_error(data: Dict[str, Any]) -> bool:
         body_code = 0
 
     message = str(data.get("msg") or data.get("message") or "").lower()
-    return body_code >= 500 or "server exception" in message or "try again later" in message
+    return (
+        body_code >= 500
+        or "server exception" in message
+        or "try again later" in message
+    )
 
 
 def _build_result(parsed: Dict[str, Any], *, provider: str = "") -> Dict[str, Any]:
@@ -220,19 +235,56 @@ def _build_gpt_user_content(
     return content
 
 
+def _build_claude_image_source(image_url: str) -> dict[str, str]:
+    """Build Claude image input for the final image-only fallback."""
+    if image_url.startswith("data:image/") and "," in image_url:
+        header, encoded = image_url.split(",", 1)
+        media_type = header.removeprefix("data:").split(";", 1)[0]
+        return {
+            "type": "base64",
+            "media_type": media_type,
+            "data": encoded,
+        }
+    return {"type": "url", "url": image_url}
+
+
 class PhotoPromptService:
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: Optional[str] = None,
+        fallback_model: Optional[str] = None,
     ):
         self.api_key = api_key or config.KIE_AI_API_KEY
-        self.model = model or config.PHOTO_PROMPT_MODEL
+        # Keep this route deterministic: production .env must not silently switch
+        # the prompt-analysis model back to an older value.
+        self.model = model or PRIMARY_MODEL
+        self.fallback_model = fallback_model or FALLBACK_MODEL
         self.base_url = config.KIE_BASE_URL
 
-    async def _analyze_with_gpt55(
+    async def _analyze_with_qwen38(
         self,
         *,
+        image_url: str,
+        user_instruction: str,
+    ) -> Dict[str, Any]:
+        if not openrouter_qwen38_service.enabled:
+            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+
+        raw_output = await openrouter_qwen38_service.analyze_image(
+            image_url=image_url,
+            system_prompt=SYSTEM_PROMPT,
+            user_instruction=user_instruction,
+        )
+        parsed = _parse_json_object(raw_output)
+        # Empty provider preserves the existing Telegram contract where
+        # non-empty provider means a fallback notice.
+        return _build_result(parsed, provider="")
+
+    async def _analyze_with_gpt(
+        self,
+        *,
+        model: str,
         image_url: str,
         user_instruction: str,
         headers: Dict[str, str],
@@ -240,7 +292,7 @@ class PhotoPromptService:
         audio_format: str = "",
     ) -> Dict[str, Any]:
         payload = {
-            "model": self.model,
+            "model": model,
             "stream": False,
             "input": [
                 {
@@ -263,7 +315,7 @@ class PhotoPromptService:
         timeout = aiohttp.ClientTimeout(total=120)
         data: Optional[Dict[str, Any]] = None
 
-        for attempt in range(GPT55_MAX_ATTEMPTS):
+        for attempt in range(GPT_MAX_ATTEMPTS):
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     f"{self.base_url}/codex/v1/responses",
@@ -274,36 +326,43 @@ class PhotoPromptService:
 
                     if response.status >= 500:
                         logger.info(
-                            "GPT-5.5 HTTP 5xx, fast fallback: status=%s body=%s",
-                            response.status,
-                            text[:500],
-                        )
-                        if audio_bytes and attempt < GPT55_MAX_ATTEMPTS - 1:
-                            await asyncio.sleep(2**attempt)
-                            continue
-                        raise RuntimeError(
-                            f"GPT-5.5 недоступен. Код: {response.status}"
-                        )
-
-                    if response.status == 429:
-                        logger.warning(
-                            "GPT-5.5 rate limited: status=%s body=%s attempt=%d",
+                            "%s HTTP 5xx: status=%s body=%s attempt=%d",
+                            model,
                             response.status,
                             text[:500],
                             attempt,
                         )
-                        if attempt < GPT55_MAX_ATTEMPTS - 1:
+                        if audio_bytes and attempt < GPT_MAX_ATTEMPTS - 1:
                             await asyncio.sleep(2**attempt)
                             continue
-                        raise RuntimeError("GPT-5.5 временно ограничил запросы")
+                        raise RuntimeError(
+                            f"{model} недоступен. Код: {response.status}"
+                        )
+
+                    if response.status == 429:
+                        logger.warning(
+                            "%s rate limited: status=%s body=%s attempt=%d",
+                            model,
+                            response.status,
+                            text[:500],
+                            attempt,
+                        )
+                        if attempt < GPT_MAX_ATTEMPTS - 1:
+                            await asyncio.sleep(2**attempt)
+                            continue
+                        raise RuntimeError(f"{model} временно ограничил запросы")
 
                     if response.status >= 400:
-                        raise RuntimeError(f"GPT-5.5 ошибка. Код: {response.status}")
+                        raise RuntimeError(
+                            f"{model} ошибка. Код: {response.status}"
+                        )
 
                     try:
                         data = json.loads(text)
-                    except Exception:
-                        raise RuntimeError("GPT-5.5 вернул некорректный JSON")
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"{model} вернул некорректный JSON"
+                        ) from exc
 
                     raw_body_code = data.get("code") if isinstance(data, dict) else None
                     try:
@@ -312,9 +371,10 @@ class PhotoPromptService:
                         body_code = 0
 
                     if _is_fast_fallback_application_error(data):
-                        if audio_bytes and attempt < GPT55_MAX_ATTEMPTS - 1:
+                        if audio_bytes and attempt < GPT_MAX_ATTEMPTS - 1:
                             logger.warning(
-                                "GPT-5.5 application upstream error for audio, retrying: %s attempt=%d",
+                                "%s application upstream error for audio, retrying: %s attempt=%d",
+                                model,
                                 data,
                                 attempt,
                             )
@@ -322,41 +382,101 @@ class PhotoPromptService:
                             data = None
                             continue
                         logger.info(
-                            "GPT-5.5 application upstream error, fast fallback: %s",
+                            "%s application upstream error, switching model: %s",
+                            model,
                             data,
                         )
-                        raise RuntimeError(f"GPT-5.5 upstream error: {body_code}")
+                        raise RuntimeError(f"{model} upstream error: {body_code}")
 
                     if body_code >= 400:
                         logger.warning(
-                            "GPT-5.5 application error in body: %s attempt=%d",
+                            "%s application error in body: %s attempt=%d",
+                            model,
                             data,
                             attempt,
                         )
                         if (
-                            body_code in GPT55_RETRYABLE_BODY_CODES
-                            and attempt < GPT55_MAX_ATTEMPTS - 1
+                            body_code in GPT_RETRYABLE_BODY_CODES
+                            and attempt < GPT_MAX_ATTEMPTS - 1
                         ):
                             await asyncio.sleep(2**attempt)
                             data = None
                             continue
-                        raise RuntimeError(f"GPT-5.5 вернул ошибку: {body_code}")
+                        raise RuntimeError(f"{model} вернул ошибку: {body_code}")
             break
 
         if data is None:
-            raise RuntimeError("GPT-5.5 не вернул данных после всех попыток")
+            raise RuntimeError(f"{model} не вернул данных после всех попыток")
 
         raw_output = _extract_output_text(data)
         parsed = _parse_json_object(raw_output)
-        return _build_result(parsed, provider="gpt-5.5")
+        # Existing Telegram formatter treats any non-empty provider as a fallback
+        # note. Keep the primary provider empty; expose only the actual fallback.
+        provider = "" if model == self.model else model
+        return _build_result(parsed, provider=provider)
+
+    async def _analyze_with_gpt55(
+        self,
+        *,
+        image_url: str,
+        user_instruction: str,
+        headers: dict[str, str],
+        audio_bytes: bytes | None = None,
+        audio_format: str = "",
+    ) -> dict[str, Any]:
+        """Compatibility entrypoint that now runs GPT-5.4 -> GPT-5.2.
+
+        Older callers/tests use the historical method name. Keeping the seam
+        avoids bypassing mocks and integrations while preserving the current
+        production model order.
+        """
+        primary_error: Exception | None = None
+        try:
+            return await self._analyze_with_gpt(
+                model=self.model,
+                image_url=image_url,
+                user_instruction=user_instruction,
+                headers=headers,
+                audio_bytes=audio_bytes,
+                audio_format=audio_format,
+            )
+        except Exception as exc:  # noqa: BLE001 - provider fallback boundary
+            primary_error = exc
+            logger.warning(
+                "Photo prompt primary model %s failed; trying %s: %s",
+                self.model,
+                self.fallback_model,
+                exc,
+            )
+
+        if not self.fallback_model or self.fallback_model == self.model:
+            raise RuntimeError(
+                f"Не удалось разобрать запрос через {self.model}: {primary_error}"
+            ) from primary_error
+
+        try:
+            return await self._analyze_with_gpt(
+                model=self.fallback_model,
+                image_url=image_url,
+                user_instruction=user_instruction,
+                headers=headers,
+                audio_bytes=audio_bytes,
+                audio_format=audio_format,
+            )
+        except Exception as fallback_exc:
+            raise RuntimeError(
+                f"{self.model}: {primary_error}; "
+                f"{self.fallback_model}: {fallback_exc}"
+            ) from fallback_exc
 
     async def _analyze_with_claude(
         self,
         *,
         image_url: str,
         user_instruction: str,
-        headers: Dict[str, str],
-    ) -> Dict[str, Any]:
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
+        """Final image-only fallback after both GPT models fail."""
         payload = {
             "model": "claude-haiku-4-5",
             "stream": False,
@@ -371,7 +491,7 @@ class PhotoPromptService:
                         },
                         {
                             "type": "image",
-                            "source": {"type": "url", "url": image_url},
+                            "source": _build_claude_image_source(image_url),
                         },
                     ],
                 }
@@ -379,45 +499,48 @@ class PhotoPromptService:
         }
 
         timeout = aiohttp.ClientTimeout(total=90)
-
-        data: Optional[Dict[str, Any]] = None
+        data: dict[str, Any] | None = None
         for attempt in range(CLAUDE_MAX_ATTEMPTS):
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.post(
                     f"{self.base_url}/claude/v1/messages",
                     json=payload,
                     headers=headers,
-                ) as response:
-                    text = await response.text()
+                ) as response,
+            ):
+                text = await response.text()
 
-                    if response.status >= 500:
-                        logger.warning(
-                            "Claude Haiku fallback HTTP 5xx: status=%s body=%s attempt=%d",
-                            response.status,
-                            text[:1000],
-                            attempt,
-                        )
-                        if attempt < CLAUDE_MAX_ATTEMPTS - 1:
-                            await asyncio.sleep(2**attempt)
-                            continue
-                        raise RuntimeError(
-                            f"Claude Haiku недоступен. Код: {response.status}"
-                        )
+                if response.status >= 500:
+                    logger.warning(
+                        "Claude Haiku fallback HTTP 5xx: status=%s body=%s attempt=%d",
+                        response.status,
+                        text[:1000],
+                        attempt,
+                    )
+                    if attempt < CLAUDE_MAX_ATTEMPTS - 1:
+                        await asyncio.sleep(2**attempt)
+                        continue
+                    raise RuntimeError(
+                        f"Claude Haiku недоступен. Код: {response.status}"
+                    )
 
-                    if response.status >= 400:
-                        logger.error(
-                            "Claude Haiku fallback failed: status=%s body=%s",
-                            response.status,
-                            text[:2000],
-                        )
-                        raise RuntimeError(
-                            f"Claude Haiku недоступен. Код: {response.status}"
-                        )
+                if response.status >= 400:
+                    logger.error(
+                        "Claude Haiku fallback failed: status=%s body=%s",
+                        response.status,
+                        text[:2000],
+                    )
+                    raise RuntimeError(
+                        f"Claude Haiku недоступен. Код: {response.status}"
+                    )
 
-                    try:
-                        data = json.loads(text)
-                    except Exception:
-                        raise RuntimeError("Claude Haiku вернул некорректный JSON")
+                try:
+                    data = json.loads(text)
+                except Exception as exc:
+                    raise RuntimeError(
+                        "Claude Haiku вернул некорректный JSON"
+                    ) from exc
             break
 
         if data is None:
@@ -430,6 +553,7 @@ class PhotoPromptService:
         parsed = _parse_json_object(raw_output)
         return _build_result(parsed, provider="claude-haiku-4-5")
 
+    @trace_media_analysis
     async def analyze_photo(
         self,
         *,
@@ -439,11 +563,11 @@ class PhotoPromptService:
         user_note: str = "",
         audio_bytes: bytes | None = None,
         audio_format: str = "",
+        telegram_user_id: int | None = None,
     ) -> Dict[str, Any]:
-        if not self.api_key:
-            raise RuntimeError("KIE_AI_API_KEY is not configured")
-
         image_url = (image_url or "").strip()
+        if image_url:
+            image_url = image_source_to_analysis_input(image_url)
         has_image = bool(image_url)
         has_audio = bool(audio_bytes)
         if not has_image and not has_audio:
@@ -455,13 +579,13 @@ class PhotoPromptService:
         if audio_bytes:
             if has_image:
                 audio_instruction = (
-                    "Listen to the audio prompt directly in this same GPT-5.5 request. "
+                    "Listen to the audio prompt directly in this same request. "
                     "Use it as the user's creative direction, include its transcript/summary "
                     "in the JSON fields, and combine it with the reference photo."
                 )
             else:
                 audio_instruction = (
-                    "Listen to the audio prompt directly in this GPT-5.5 request. "
+                    "Listen to the attached audio prompt directly in this request. "
                     "Turn the spoken idea into a polished standalone generation prompt, "
                     "include its transcript/summary in the JSON fields, and create a useful "
                     "Gemini Omni prompt from the voice context."
@@ -504,12 +628,35 @@ class PhotoPromptService:
             f"Return valid JSON only according to the required schema."
         )
 
+        if has_image and not has_audio:
+            provider = await media_analysis_provider()
+            if provider == "kie_gemini31":
+                raw = await KieGemini31Service(
+                    api_key=self.api_key, base_url=self.base_url
+                ).analyze_media(
+                    media_url=image_url,
+                    media_kind="image",
+                    user_instruction=user_instruction,
+                    system_prompt=await gemini_photo_system_prompt("photo"),
+                    content_validator=_parse_json_object,
+                )
+                return _build_result(_parse_json_object(raw), provider="")
+
+            trace_analysis_provider("qwen38")
+            return await self._analyze_with_qwen38(
+                image_url=image_url,
+                user_instruction=user_instruction,
+            )
+
+        if not self.api_key:
+            raise RuntimeError("KIE_AI_API_KEY is not configured for voice input")
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
 
-        gpt_error: Optional[Exception] = None
+        gpt_error: Exception | None = None
         try:
             return await self._analyze_with_gpt55(
                 image_url=image_url,
@@ -520,10 +667,10 @@ class PhotoPromptService:
             )
         except Exception as exc:
             gpt_error = exc
-            if audio_bytes:
-                failure_target = "фото и голос" if has_image else "голос"
+            if has_audio:
+                target = "фото и голос" if has_image else "голос"
                 raise RuntimeError(
-                    f"Не удалось разобрать {failure_target} через GPT-5.5: {exc}"
+                    f"Не удалось разобрать {target} через GPT-цепочку: {exc}"
                 ) from exc
 
         try:
@@ -533,13 +680,13 @@ class PhotoPromptService:
                 headers=headers,
             )
             logger.info(
-                "GPT-5.5 failed (%s); Claude Haiku fallback succeeded",
+                "Photo prompt GPT chain failed (%s); Claude Haiku fallback succeeded",
                 gpt_error,
             )
             return result
         except Exception as fallback_exc:
             logger.error(
-                "Claude Haiku fallback failed after GPT-5.5 failure (%s): %s",
+                "Claude Haiku fallback failed after GPT chain failure (%s): %s",
                 gpt_error,
                 fallback_exc,
             )

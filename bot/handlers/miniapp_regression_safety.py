@@ -26,6 +26,7 @@ _REQUEST_LAVA_EMAIL: ContextVar[str | None] = ContextVar(
 )
 
 _INSTALLED = False
+_ORIGINAL_ADD_GET: Callable[..., Any] | None = None
 _ORIGINAL_ADD_POST: Callable[..., Any] | None = None
 _ORIGINAL_LAVA_CREATE_INVOICE: Callable[..., Awaitable[dict[str, Any]]] | None = None
 _PAYMENT_EMAIL_SCHEMA_READY = False
@@ -139,11 +140,17 @@ async def _secure_prompt_submit(
     miniapp_module = _get_miniapp_module()
     body = await miniapp_module._miniapp_payload(request)
     if _requests_trend_publication(body):
-        telegram_id, _ctx = await miniapp_module._get_user_context(
-            request.app,
-            body.get("init_data", ""),
-            body.get("start_param_fallback"),
-        )
+        try:
+            telegram_id, _ctx = await miniapp_module._get_user_context(
+                request.app,
+                body.get("init_data", ""),
+                body.get("start_param_fallback"),
+            )
+        except ValueError as error:
+            return web.json_response(
+                {"ok": False, "error": str(error) or "Telegram auth failed"},
+                status=401,
+            )
         if not config.is_admin(telegram_id):
             return web.json_response(
                 {"ok": False, "error": "Добавлять тренды может только администратор"},
@@ -186,6 +193,31 @@ async def _secure_bootstrap(
     return web.json_response(payload, status=response.status, headers=headers)
 
 
+async def _resolve_legacy_user_id(
+    miniapp_module: Any,
+    request: web.Request,
+    body: dict[str, Any],
+) -> int:
+    """Resolve both Telegram initData and a linked VK shared session.
+
+    Telegram keeps its existing signature-only path here so this regression
+    wrapper does not repeat the profile/referral side effects performed by the
+    actual route. VK has no Telegram initData and must use the shared account
+    session adapter to reach the same legacy balance and generation owner.
+    """
+
+    init_data = str(body.get("init_data") or "")
+    if init_data.startswith("vk_session:"):
+        telegram_id, _ctx = await miniapp_module._get_user_context(
+            request.app,
+            init_data,
+            body.get("start_param_fallback"),
+        )
+        return int(telegram_id)
+    payload = miniapp_module._validate_init_data(init_data, config.BOT_TOKEN)
+    return int(payload["user"]["id"])
+
+
 async def _secure_create_payment(
     original_handler: RequestHandler,
     request: web.Request,
@@ -208,11 +240,20 @@ async def _secure_create_payment(
             )
 
     miniapp_module = _get_miniapp_module()
-    payload = miniapp_module._validate_init_data(
-        body.get("init_data", ""),
-        config.BOT_TOKEN,
-    )
-    telegram_id = int(payload["user"]["id"])
+    try:
+        telegram_id = await _resolve_legacy_user_id(miniapp_module, request, body)
+    except (KeyError, TypeError, ValueError, PermissionError) as exc:
+        error_messages = {
+            "Missing init_data": "Откройте приложение заново и попробуйте снова.",
+            "Missing Telegram hash": "Откройте приложение заново и попробуйте снова.",
+            "Invalid Telegram signature": "Откройте приложение заново.",
+            "Expired Telegram session": "Сессия истекла. Откройте приложение заново.",
+            "Missing Telegram user": "Откройте приложение заново.",
+        }
+        return web.json_response(
+            {"ok": False, "error": error_messages.get(str(exc), str(exc))},
+            status=401,
+        )
 
     customer_email = submitted_email or await _get_saved_payment_email(telegram_id)
     if not customer_email:
@@ -248,6 +289,66 @@ async def _create_invoice_with_request_email(*args: Any, **kwargs: Any) -> dict[
     return await _ORIGINAL_LAVA_CREATE_INVOICE(*args, **kwargs)
 
 
+def _miniapp_api_root() -> str:
+    value = str(getattr(config, "MINI_APP_PATH", "") or "/mini-app").strip()
+    if not value.startswith("/"):
+        value = f"/{value}"
+    return value.rstrip("/") or "/mini-app"
+
+
+def _is_miniapp_api_path(path: Any) -> bool:
+    normalized = str(path or "")
+    return normalized.startswith(f"{_miniapp_api_root()}/api/") or normalized.startswith(
+        "/api/v1/"
+    )
+
+
+async def _banned_miniapp_response(request: web.Request) -> web.Response | None:
+    """Return 403 for an authenticated banned Mini App user.
+
+    Missing or invalid initData is deliberately left to the original route so
+    existing authentication/error semantics do not change.
+    """
+
+    miniapp_module = _get_miniapp_module()
+    try:
+        body = await miniapp_module._miniapp_payload(request)
+        init_data = str(body.get("init_data") or "")
+        if not init_data:
+            return None
+        telegram_id = await _resolve_legacy_user_id(miniapp_module, request, body)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    if config.is_admin(telegram_id):
+        return None
+
+    from bot.database import is_user_banned
+
+    if not await is_user_banned(telegram_id):
+        return None
+
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "⛔ Доступ к сервису ограничен.",
+            "code": "user_banned",
+        },
+        status=403,
+    )
+
+
+def _wrap_ban_guard(handler: RequestHandler) -> RequestHandler:
+    @wraps(handler)
+    async def guarded(request: web.Request) -> web.StreamResponse:
+        blocked = await _banned_miniapp_response(request)
+        if blocked is not None:
+            return blocked
+        return await handler(request)
+
+    return guarded
+
+
 def _is_trend_submit_path(path: Any) -> bool:
     normalized = str(path or "").rstrip("/")
     return normalized.endswith("/api/prompts/submit") or normalized in _TREND_SUBMIT_PATHS
@@ -261,29 +362,166 @@ def _is_payment_path(path: Any) -> bool:
     return str(path or "").rstrip("/").endswith("/api/create-payment")
 
 
-def _wrap_post_handler(path: Any, handler: RequestHandler) -> RequestHandler:
-    if _is_trend_submit_path(path):
-        @wraps(handler)
-        async def guarded_trend_submit(request: web.Request) -> web.StreamResponse:
-            return await _secure_prompt_submit(handler, request)
+def _is_partner_overview_path(path: Any) -> bool:
+    return str(path or "").rstrip("/").endswith("/api/partner-overview")
 
-        return guarded_trend_submit
+
+def _is_action_path(path: Any) -> bool:
+    return str(path or "").rstrip("/").endswith("/api/action")
+
+
+async def _partner_overview_with_approval(
+    original_handler: RequestHandler,
+    request: web.Request,
+) -> web.StreamResponse:
+    response = await original_handler(request)
+    if not isinstance(response, web.Response) or response.status >= 400:
+        return response
+
+    try:
+        payload = json.loads(response.text)
+    except (TypeError, ValueError):
+        return response
+    if not isinstance(payload, dict):
+        return response
+
+    miniapp_module = _get_miniapp_module()
+    try:
+        body = await miniapp_module._miniapp_payload(request)
+        telegram_id = await _resolve_legacy_user_id(miniapp_module, request, body)
+    except (KeyError, TypeError, ValueError):
+        return response
+
+    from bot.services.partner_approval_service import get_partner_application_state
+
+    approval = await get_partner_application_state(telegram_id)
+    # The legacy status field describes current access, never historical consent.
+    payload["application_status"] = "approved"
+    payload["application_id"] = approval.get("application_id")
+    payload["historical_application_status"] = approval.get("application_status")
+    payload["can_apply"] = False
+    payload["is_partner"] = True
+    payload["status"] = "partner"
+
+    headers = {
+        key: value
+        for key, value in response.headers.items()
+        if key.lower() not in {"content-length", "content-type"}
+    }
+    return web.json_response(payload, status=response.status, headers=headers)
+
+
+async def _partner_action_with_approval(
+    original_handler: RequestHandler,
+    request: web.Request,
+) -> web.StreamResponse:
+    miniapp_module = _get_miniapp_module()
+    body = await miniapp_module._miniapp_payload(request)
+    if str(body.get("action") or "").strip() != "partner_apply":
+        return await original_handler(request)
+
+    try:
+        telegram_id, _ctx = await miniapp_module._get_user_context(
+            request.app,
+            str(body.get("init_data") or ""),
+            body.get("start_param_fallback"),
+        )
+    except ValueError as error:
+        return web.json_response(
+            {"ok": False, "error": str(error) or "Telegram auth failed"},
+            status=401,
+        )
+
+    from bot.services.partner_approval_service import submit_partner_application
+
+    result = await submit_partner_application(
+        telegram_id,
+        source="miniapp",
+    )
+    application_id = result.get("application_id")
+
+    return web.json_response(
+        {
+            "ok": True,
+            "status": result.get("status"),
+            "application_id": application_id,
+            "created": bool(result.get("created")),
+        }
+    )
+
+
+def _wrap_post_handler(path: Any, handler: RequestHandler) -> RequestHandler:
+    wrapped = handler
+
+    if _is_trend_submit_path(path):
+        original = wrapped
+
+        @wraps(original)
+        async def guarded_trend_submit(request: web.Request) -> web.StreamResponse:
+            return await _secure_prompt_submit(original, request)
+
+        wrapped = guarded_trend_submit
 
     if _is_bootstrap_path(path):
-        @wraps(handler)
-        async def guarded_bootstrap(request: web.Request) -> web.StreamResponse:
-            return await _secure_bootstrap(handler, request)
+        original = wrapped
 
-        return guarded_bootstrap
+        @wraps(original)
+        async def guarded_bootstrap(request: web.Request) -> web.StreamResponse:
+            return await _secure_bootstrap(original, request)
+
+        wrapped = guarded_bootstrap
 
     if _is_payment_path(path):
-        @wraps(handler)
+        original = wrapped
+
+        @wraps(original)
         async def guarded_create_payment(request: web.Request) -> web.StreamResponse:
-            return await _secure_create_payment(handler, request)
+            return await _secure_create_payment(original, request)
 
-        return guarded_create_payment
+        wrapped = guarded_create_payment
 
-    return handler
+    if _is_partner_overview_path(path):
+        original = wrapped
+
+        @wraps(original)
+        async def guarded_partner_overview(request: web.Request) -> web.StreamResponse:
+            return await _partner_overview_with_approval(original, request)
+
+        wrapped = guarded_partner_overview
+
+    if _is_action_path(path):
+        original = wrapped
+
+        @wraps(original)
+        async def guarded_action(request: web.Request) -> web.StreamResponse:
+            return await _partner_action_with_approval(original, request)
+
+        wrapped = guarded_action
+
+    if _is_miniapp_api_path(path):
+        wrapped = _wrap_ban_guard(wrapped)
+
+    return wrapped
+
+
+def _wrap_get_handler(path: Any, handler: RequestHandler) -> RequestHandler:
+    return _wrap_ban_guard(handler) if _is_miniapp_api_path(path) else handler
+
+
+def _guarded_add_get(
+    dispatcher: web.UrlDispatcher,
+    path: Any,
+    handler: RequestHandler,
+    **kwargs: Any,
+) -> Any:
+    if _ORIGINAL_ADD_GET is None:
+        raise RuntimeError("Mini App route safety is not installed")
+    return _ORIGINAL_ADD_GET(
+        dispatcher,
+        path,
+        _wrap_get_handler(path, handler),
+        **kwargs,
+    )
 
 
 def _guarded_add_post(
@@ -306,15 +544,18 @@ def install_miniapp_regression_safety() -> None:
     """Install import-safe route guards before Mini App routes are registered."""
 
     global _INSTALLED
+    global _ORIGINAL_ADD_GET
     global _ORIGINAL_ADD_POST
     global _ORIGINAL_LAVA_CREATE_INVOICE
 
     if _INSTALLED:
         return
 
+    _ORIGINAL_ADD_GET = web.UrlDispatcher.add_get
     _ORIGINAL_ADD_POST = web.UrlDispatcher.add_post
     _ORIGINAL_LAVA_CREATE_INVOICE = lava_service.create_invoice
 
+    web.UrlDispatcher.add_get = _guarded_add_get
     web.UrlDispatcher.add_post = _guarded_add_post
     lava_service.create_invoice = _create_invoice_with_request_email
 

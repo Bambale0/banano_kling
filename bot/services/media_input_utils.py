@@ -1,19 +1,25 @@
 import base64
-from datetime import datetime
-from functools import lru_cache
 import io
 import mimetypes
 import os
 import uuid
-from typing import Iterable
-from urllib.parse import urlparse
+from collections.abc import Iterable
+from datetime import datetime
+from functools import lru_cache
+from urllib.parse import unquote, urlparse
 
 from PIL import Image, ImageOps
 
 from bot.config import config
 
-
-DEFAULT_LOCAL_UPLOAD_HOSTS = {"tanyapi.chillcreative.ru"}
+DEFAULT_LOCAL_UPLOAD_HOSTS = {
+    "tanyapi.chillcreative.ru",  # legacy public media origin
+    "media.chillcreative.ru",  # legacy media host backed by static/uploads
+    "cdn.chillcreative.ru",  # legacy frontend upload URLs
+    "tanyapp.chillcreative.ru",  # legacy Mini App origin
+    "tanyapp.xn--e1aikcel5c5a.online",  # historical Mini App origin
+    "neuromixbot.com",  # current Mini App origin
+}
 
 
 def _guess_mime_type(source: str) -> str:
@@ -39,6 +45,34 @@ def _static_upload_hosts() -> set[str]:
     return hosts | DEFAULT_LOCAL_UPLOAD_HOSTS
 
 
+def canonicalize_local_upload_url(source: str) -> str:
+    """Rewrite this app's public /uploads URLs onto the configured media origin."""
+    if not isinstance(source, str) or not source:
+        return source
+
+    parsed = urlparse(source)
+    path = parsed.path or source
+    if not path.startswith("/uploads/"):
+        return source
+
+    is_relative_upload = not parsed.scheme and not parsed.netloc
+    host = (parsed.hostname or "").strip().lower().lstrip(".")
+    is_own_upload = parsed.scheme in {"http", "https"} and host in _static_upload_hosts()
+    if not (is_relative_upload or is_own_upload):
+        return source
+
+    base = config.static_base_url.rstrip("/")
+    if not base:
+        return source
+
+    suffix = path
+    if parsed.query:
+        suffix += f"?{parsed.query}"
+    if parsed.fragment:
+        suffix += f"#{parsed.fragment}"
+    return f"{base}{suffix}"
+
+
 def _local_upload_candidate(source: str) -> str | None:
     if not isinstance(source, str) or not source or source.startswith("data:image/"):
         return None
@@ -62,9 +96,53 @@ def _local_upload_candidate(source: str) -> str | None:
     return None
 
 
+def reference_source_identity(source: str) -> tuple[str, str]:
+    """Compare known app upload aliases without granting access to external hosts.
+
+    This is an identity key only, never a provider URL or a filesystem read.
+    Query/fragment differences do not turn a stored private upload into a new
+    user input. External URLs retain their complete identity.
+    """
+    value = str(source or "").strip()
+    candidate = _local_upload_candidate(value)
+    if candidate:
+        normalized = os.path.normpath(unquote(candidate))
+        if normalized.startswith("static/uploads/"):
+            return ("local", normalized)
+    return ("url", value)
+
+
+def resolve_reference_source(source: str, candidates: Iterable[str]) -> str | None:
+    """Resolve an exact stored occurrence before a unique known-host alias.
+
+    Identity equivalence does not merge distinct ImageN occurrences. Without an
+    exact match an ambiguous alias fails closed instead of choosing a slot.
+    """
+    value = str(source or "").strip()
+    values = list(dict.fromkeys(candidates))
+    if value in values:
+        return value
+    identity = reference_source_identity(value)
+    matches = [candidate for candidate in values if reference_source_identity(candidate) == identity]
+    if len(matches) > 1:
+        raise ValueError("Неоднозначный референс. Откройте исходную публикацию заново.")
+    return matches[0] if matches else None
+
+
 def is_local_upload_source(source: str) -> bool:
     """Return True when source points to this app's static/uploads storage."""
     return _local_upload_candidate(source) is not None
+
+
+def reference_upload_owner_telegram_id(source: str) -> int | None:
+    """Read ownership only from a trusted local reference-upload identity."""
+    kind, path = reference_source_identity(source)
+    parts = path.split("/")
+    if kind != "local" or len(parts) < 6 or parts[:3] != ["static", "uploads", "refs"]:
+        return None
+    if parts[3] not in {"image", "video", "audio"} or not parts[4].isdigit():
+        return None
+    return int(parts[4])
 
 
 def missing_local_upload_sources(
@@ -102,7 +180,10 @@ def filter_available_image_sources(
             and not _resolve_local_upload_path(source)
         ):
             continue
-        available.append(source)
+        if isinstance(source, str):
+            available.append(canonicalize_local_upload_url(source))
+        else:
+            available.append(source)
     return available
 
 
@@ -137,7 +218,46 @@ def _resolve_existing_upload_variant(candidate: str | None) -> str | None:
 
 def _resolve_local_upload_path(source: str) -> str | None:
     candidate = _local_upload_candidate(source)
-    return _resolve_existing_upload_variant(candidate)
+    existing = _resolve_existing_upload_variant(candidate)
+    if not candidate:
+        return existing
+    try:
+        selected = existing or candidate
+        relative = os.path.relpath(selected, os.path.join("static", "uploads"))
+        if relative.startswith(".."):
+            return None
+        from bot.services.media_storage import materialize_upload
+
+        materialized = materialize_upload(relative.replace(os.sep, "/"))
+        if materialized:
+            _upload_dir_variants.cache_clear()
+        return materialized
+    except Exception:  # noqa: BLE001 - best-effort provider input resolver
+        return None
+
+
+
+def local_upload_presence_without_download(source: str) -> bool | None:
+    """Return local/S3 object presence without downloading remote media.
+
+    Unknown means the remote check failed transiently; callers may retain the
+    already-authorized media URL instead of asserting that it was deleted.
+    """
+    candidate = _local_upload_candidate(source)
+    if not candidate:
+        return False
+    existing = _resolve_existing_upload_variant(candidate)
+    if existing and os.path.isfile(existing) and not os.path.islink(existing):
+        return True
+    relative = os.path.relpath(candidate, os.path.join("static", "uploads"))
+    if relative == ".." or relative.startswith(".." + os.sep):
+        return False
+    from bot.services.media_storage import upload_presence_without_download
+
+    try:
+        return upload_presence_without_download(relative.replace(os.sep, "/"))
+    except (ValueError, OSError):
+        return False
 
 
 def resolve_local_upload_path(source: str) -> str | None:
@@ -206,7 +326,7 @@ def image_source_to_supported_image_url(source: str | bytes | bytearray) -> str:
         with Image.open(local_path) as image:
             image_format = (image.format or "").upper()
             if image_format in {"PNG", "JPEG", "JPG"}:
-                return source
+                return canonicalize_local_upload_url(source)
 
             png_path = os.path.splitext(local_path)[0] + ".png"
             if not os.path.exists(png_path):
@@ -214,7 +334,14 @@ def image_source_to_supported_image_url(source: str | bytes | bytearray) -> str:
 
             rel_path = os.path.relpath(png_path, os.path.join("static", "uploads"))
             rel_path = rel_path.replace(os.sep, "/")
-            return f"{config.static_base_url.rstrip('/')}/uploads/{rel_path}"
+            from bot.services.media_storage import persist_upload_file
+
+            return persist_upload_file(
+                rel_path,
+                png_path,
+                content_type="image/png",
+                cache_control="private, max-age=0",
+            )
     except Exception:
         return source
 
@@ -245,7 +372,14 @@ def image_source_to_provider_safe_png_url(source: str | bytes | bytearray) -> st
 
         rel_path = os.path.relpath(png_path, os.path.join("static", "uploads"))
         rel_path = rel_path.replace(os.sep, "/")
-        return f"{config.static_base_url.rstrip('/')}/uploads/{rel_path}"
+        from bot.services.media_storage import persist_upload_file
+
+        return persist_upload_file(
+            rel_path,
+            png_path,
+            content_type="image/png",
+            cache_control="private, max-age=0",
+        )
     except Exception:
         return source
 
@@ -318,7 +452,17 @@ def reference_sources_to_contact_sheet_url(
         return None
 
     rel_url = f"{rel_dir.replace(os.sep, '/')}/{filename}"
-    return f"{config.static_base_url.rstrip('/')}/uploads/{rel_url}"
+    try:
+        from bot.services.media_storage import persist_upload_file
+
+        return persist_upload_file(
+            rel_url,
+            out_path,
+            content_type="image/jpeg",
+            cache_control="private, max-age=0",
+        )
+    except Exception:  # noqa: BLE001 - provider/storage may reject media
+        return None
 
 
 def is_reference_contact_sheet_url(source: str | None) -> bool:

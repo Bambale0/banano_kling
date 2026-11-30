@@ -1,9 +1,9 @@
 import asyncio
 import csv
+import html as html_utils
 import io
 import json
 import logging
-import html as html_utils
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -32,43 +32,58 @@ from bot.database import (
     get_admin_prompt_details,
     get_admin_prompt_stats,
     get_admin_prompts,
+    get_admin_referral_burst_autobans,
     get_admin_stats,
     get_bot_setting,
     get_existing_user_stats,
     get_partner_withdrawal_request,
     get_pending_partner_withdrawals,
     get_promo_code_by_code,
-    get_promo_code_details,
     get_promo_code_by_id,
+    get_promo_code_details,
     get_user_stats,
     is_channel_subscription_required,
     normalize_promo_code,
-    set_maintenance_mode,
     reject_prompt,
     set_channel_subscription_required,
+    set_maintenance_mode,
     set_promo_code_active,
     set_user_banned,
 )
+from bot.handlers import promo_admin
+from bot.handlers.banana_resolution_pricing_compat import refresh_live_image_pricing
 from bot.keyboards import (
+    _mini_app_url_with_start_param,
     get_admin_keyboard,
     get_back_keyboard,
     get_main_menu_button_keyboard,
 )
-from bot.services.preset_manager import preset_manager
-from bot.services.subscription_service import (
-    REQUIRED_CHANNEL_USERNAME,
-    clear_required_subscription_cache,
-)
+from bot.kling4_tariff import ADMIN_RATE_FIELDS, admin_rate_rows, update_admin_rate
 from bot.services.admin_ai_service import (
     admin_ai_service,
     normalize_plan,
     summarize_plan_actions,
     validate_plan,
 )
+from bot.services.astro_pricing import (
+    ASTRO_SERVICE_LABELS,
+    get_astro_service_price,
+    update_astro_service_price,
+)
+from bot.services.partner_approval_service import (
+    count_pending_partner_applications,
+    get_pending_partner_applications,
+)
+from bot.services.preset_manager import preset_manager
+from bot.services.subscription_service import (
+    REQUIRED_CHANNEL_USERNAME,
+    clear_required_subscription_cache,
+)
 from bot.states import AdminStates
 
 logger = logging.getLogger(__name__)
 router = Router()
+router.include_router(promo_admin.router)
 PRICE_PATH = Path(config.PRICE_PATH)
 BROADCAST_MESSAGE_LIMIT = 4096
 BROADCAST_PHOTO_CAPTION_LIMIT = 1024
@@ -89,15 +104,19 @@ async def _safe_admin_edit(
     *,
     reply_markup=None,
     parse_mode: str | None = "HTML",
+    disable_web_page_preview: bool | None = None,
 ) -> None:
+    message_kwargs = {
+        "reply_markup": reply_markup,
+        "parse_mode": parse_mode,
+    }
+    if disable_web_page_preview is not None:
+        message_kwargs["disable_web_page_preview"] = disable_web_page_preview
+
     message = callback.message
     if message is not None:
         try:
-            await message.edit_text(
-                text,
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
-            )
+            await message.edit_text(text, **message_kwargs)
             return
         except TelegramAPIError as exc:
             logger.warning(
@@ -106,11 +125,7 @@ async def _safe_admin_edit(
                 exc,
             )
             try:
-                await message.answer(
-                    text,
-                    reply_markup=reply_markup,
-                    parse_mode=parse_mode,
-                )
+                await message.answer(text, **message_kwargs)
                 return
             except TelegramAPIError as send_exc:
                 logger.warning(
@@ -122,8 +137,7 @@ async def _safe_admin_edit(
     await callback.bot.send_message(
         chat_id=callback.from_user.id,
         text=text,
-        reply_markup=reply_markup,
-        parse_mode=parse_mode,
+        **message_kwargs,
     )
 
 ADMIN_PROMPT_STATUS_TITLES = {
@@ -291,12 +305,14 @@ ADMIN_FINANCE_COLUMNS = {
         ("level1_partner_tier", "Тир партнёра L1"),
         ("level1_percent", "Процент L1"),
         ("level1_commission_rub", "Начисление L1, ₽"),
+        ("level1_commission_source", "Источник начисления L1"),
         ("level2_partner_telegram_id", "Партнёр L2 Telegram ID"),
         ("level2_partner_user_id", "Партнёр L2 DB ID"),
         ("level2_partner_code", "Код партнёра L2"),
         ("level2_partner_tier", "Тир партнёра L2"),
         ("level2_percent", "Процент L2"),
         ("level2_commission_rub", "Начисление L2, ₽"),
+        ("level2_commission_source", "Источник начисления L2"),
     ],
     "withdrawals": [
         ("id", "ID заявки"),
@@ -378,8 +394,12 @@ def _admin_ai_confirm_keyboard() -> types.InlineKeyboardMarkup:
 
 
 def _admin_price_menu_keyboard() -> types.InlineKeyboardMarkup:
+    higgs_rows = [[types.InlineKeyboardButton(
+        text="🌀 Higgsfield Genjutsu — тарифы и настройки",
+        web_app=types.WebAppInfo(url=_mini_app_url_with_start_param("genjutsu_admin")),
+    )]] if config.mini_app_url else []
     return types.InlineKeyboardMarkup(
-        inline_keyboard=[
+        inline_keyboard=higgs_rows + [
             [
                 types.InlineKeyboardButton(
                     text="📦 Пакеты пополнения", callback_data="admin_prices_packages"
@@ -403,9 +423,31 @@ def _admin_price_menu_keyboard() -> types.InlineKeyboardMarkup:
                     text="🎞 Видео-промпт", callback_data="admin_prices_video_prompt"
                 )
             ],
+            [types.InlineKeyboardButton(
+                text="🪐 Astro — тарифы", callback_data="admin_prices_astro"
+            )],
+            [types.InlineKeyboardButton(
+                text="🎬 Тариф креатора", callback_data="admin_creator_tariff"
+            )],
             [types.InlineKeyboardButton(text="🔙 Назад", callback_data="admin_back")],
         ]
     )
+
+
+def _admin_astro_prices_keyboard() -> types.InlineKeyboardMarkup:
+    """All seven Astro service prices, without implying enabled user billing."""
+    config = preset_manager.get_price_config()
+    rows = []
+    for service_id, title in ASTRO_SERVICE_LABELS.items():
+        price = get_astro_service_price(config, service_id)
+        label = f"{title} — {price:g}🍌" if price is not None else f"{title} — не настроена"
+        rows.append([types.InlineKeyboardButton(
+            text=label, callback_data=f"admin_price_astro_{service_id}",
+        )])
+    rows.append([types.InlineKeyboardButton(
+        text="🔙 К разделам", callback_data="admin_prices",
+    )])
+    return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _promo_rules_lines(bonus_by_credits: dict | None = None) -> list[str]:
@@ -690,8 +732,26 @@ def _admin_partners_keyboard(top_partners: list[dict]) -> types.InlineKeyboardMa
     rows: list[list[types.InlineKeyboardButton]] = [
         [
             types.InlineKeyboardButton(
+                text="💯 Проценты партнёров",
+                callback_data="admin_partner_rates",
+            )
+        ],
+        [
+            types.InlineKeyboardButton(
+                text="🗂 История заявок",
+                callback_data="admin_partner_applications",
+            )
+        ],
+        [
+            types.InlineKeyboardButton(
                 text="💸 Заявки на вывод",
                 callback_data="admin_partner_withdrawals",
+            )
+        ],
+        [
+            types.InlineKeyboardButton(
+                text="🚨 Burst autobans",
+                callback_data="admin_partner_burst_autobans",
             )
         ],
         [
@@ -747,6 +807,39 @@ def _admin_partner_detail_keyboard(telegram_id: int) -> types.InlineKeyboardMark
     )
 
 
+def _admin_partner_burst_autobans_keyboard(items: list[dict]) -> types.InlineKeyboardMarkup:
+    rows: list[list[types.InlineKeyboardButton]] = [
+        [
+            types.InlineKeyboardButton(
+                text="🔄 Обновить",
+                callback_data="admin_partner_burst_autobans",
+            )
+        ]
+    ]
+
+    for item in items[:10]:
+        referrer_telegram_id = item.get("referrer_telegram_id")
+        if not referrer_telegram_id:
+            continue
+        rows.append(
+            [
+                types.InlineKeyboardButton(
+                    text=(
+                        f"ID {referrer_telegram_id} • "
+                        f"{item.get('referral_code') or '—'} • "
+                        f"{'бан' if item.get('referrer_is_banned') else 'нет бана'}"
+                    ),
+                    callback_data=f"admin_partner_view_{referrer_telegram_id}",
+                )
+            ]
+        )
+
+    rows.append(
+        [types.InlineKeyboardButton(text="🔙 К партнёрам", callback_data="admin_partners")]
+    )
+    return types.InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def _admin_withdrawals_keyboard(withdrawals: list[dict]) -> types.InlineKeyboardMarkup:
     rows: list[list[types.InlineKeyboardButton]] = []
     for item in withdrawals[:12]:
@@ -795,6 +888,127 @@ def _admin_withdrawal_detail_keyboard(withdrawal_id: int) -> types.InlineKeyboar
             ],
         ]
     )
+
+
+def _partner_application_account_url(application: dict[str, Any]) -> str:
+    username = str(application.get("username") or "").strip().lstrip("@")
+    if username:
+        return f"https://t.me/{username}"
+    return f"tg://user?id={int(application['telegram_id'])}"
+
+
+def _format_partner_application_display(application: dict[str, Any]) -> str:
+    username = str(application.get("username") or "").strip().lstrip("@")
+    full_name = " ".join(
+        value
+        for value in (
+            str(application.get("first_name") or "").strip(),
+            str(application.get("last_name") or "").strip(),
+        )
+        if value
+    )
+    if full_name and username:
+        return f"{full_name} (@{username})"
+    if full_name:
+        return full_name
+    if username:
+        return f"@{username}"
+    return "—"
+
+
+ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE = 20
+
+
+def _format_admin_partner_applications_text(
+    applications: list[dict],
+    *,
+    total_count: int,
+    page: int,
+    page_size: int = ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE,
+) -> str:
+    start_number = page * page_size + 1
+    end_number = min(page * page_size + len(applications), total_count)
+    lines = [
+        "🗂 <b>История заявок в партнёрскую программу</b>",
+        "",
+        f"Сохранено необработанных заявок: <code>{total_count}</code>",
+        "Активация больше не требуется. Партнёрская программа доступна всем.",
+        "",
+    ]
+
+    if not applications:
+        lines.append("Необработанных исторических заявок нет.")
+        return "\n".join(lines)
+
+    lines.append(
+        f"<b>История:</b> показаны <code>{start_number}-{end_number}</code>"
+    )
+    for index, application in enumerate(applications, start=1):
+        display = html_utils.escape(_format_partner_application_display(application))
+        account_url = html_utils.escape(
+            _partner_application_account_url(application),
+            quote=True,
+        )
+        source = html_utils.escape(str(application.get("source") or "—"))
+        queue_number = page * page_size + index
+        lines.append(
+            f"{queue_number}. <a href=\"{account_url}\">{display}</a>\n"
+            f"   ID: <code>{application.get('telegram_id') or '—'}</code> "
+            f"• заявка <code>#{application.get('id') or '—'}</code>\n"
+            f"   Подана: <code>{application.get('requested_at') or '—'}</code> "
+            f"• источник: <code>{source}</code>"
+        )
+
+    return "\n".join(lines)
+
+
+def _admin_partner_applications_keyboard(
+    applications: list[dict],
+    *,
+    total_count: int,
+    page: int,
+    page_size: int = ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE,
+) -> types.InlineKeyboardMarkup:
+    rows: list[list[types.InlineKeyboardButton]] = []
+    # Keep historical profiles accessible without obsolete approve/reject actions.
+    for application in applications[:page_size]:
+        rows.append(
+            [
+                types.InlineKeyboardButton(
+                    text=f"👤 #{int(application['id'])} • ID {application.get('telegram_id') or '—'}",
+                    url=_partner_application_account_url(application),
+                ),
+            ]
+        )
+
+    page_buttons: list[types.InlineKeyboardButton] = []
+    if page > 0:
+        page_buttons.append(
+            types.InlineKeyboardButton(
+                text="⬅️ Назад",
+                callback_data=f"admin_partner_applications:{page - 1}",
+            )
+        )
+    if (page + 1) * page_size < total_count:
+        page_buttons.append(
+            types.InlineKeyboardButton(
+                text="Вперёд ➡️",
+                callback_data=f"admin_partner_applications:{page + 1}",
+            )
+        )
+    if page_buttons:
+        rows.append(page_buttons)
+
+    rows.append(
+        [
+            types.InlineKeyboardButton(
+                text="🔄 Обновить",
+                callback_data=f"admin_partner_applications:{page}",
+            )
+        ]
+    )
+    rows.append([types.InlineKeyboardButton(text="🔙 К партнёрам", callback_data="admin_partners")])
+    return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _chunk_buttons(
@@ -848,8 +1062,12 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
     )
     labels = {
         "nano-banana-pro": "Nano Banana Pro",
-        "banana_2": "Nano Banana 2",
+        "banana_2": "Nano Banana 2.1",
         "seedream_edit": "Seedream 4.5 Edit",
+        "seedream_55_1k": "Seedream 5.5 — 1K",
+        "seedream_55_1_5k": "Seedream 5.5 — 1.5K",
+        "seedream_55_2k": "Seedream 5.5 — 2K",
+        "seedream_55_ref": "Seedream 5.5 — за входное фото",
         "flux_pro": "GPT Image 2",
         "grok_imagine_i2i": "Grok Imagine",
         "wan_27": "Wan 2.7 Pro",
@@ -869,6 +1087,9 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
 
 
 VIDEO_MODEL_LABELS = {
+    "kling_4": "Kling 4",
+    "avatar_std": "Kling Avatar Standard",
+    "avatar_pro": "Kling Avatar Pro",
     "v3_std": "Kling v3 Std",
     "v3_pro": "Kling 3.0 Pro",
     "v26_pro": "Kling 2.5 Turbo",
@@ -883,7 +1104,57 @@ VIDEO_MODEL_LABELS = {
     "gemini_omni_audio": "Gemini Omni Audio",
     "gemini_omni_character": "Gemini Omni Character",
     "glow": "Kling Glow",
+    "seedance_2_5": "Seedance 2.5",
+    "seedance_2": "Seedance 2.0",
+    "seedance_2_mini": "Seedance 2.0 Mini",
+    "seedance_2_fast": "Seedance 2.0 Fast",
+    "wan_3_prime": "Wan 3.0 Video Prime",
+    "wan_3": "Wan 3.0 Video",
 }
+
+SEEDANCE_ADMIN_PRICE_MODELS = {
+    "seedance_2_5": {
+        "duration_min": 4,
+        "duration_max": 30,
+        "resolutions": ("480p", "720p", "1080p"),
+    },
+    "seedance_2": {
+        "duration_min": 4,
+        "duration_max": 15,
+        "resolutions": ("480p", "720p", "1080p", "4k"),
+    },
+    "seedance_2_mini": {
+        "duration_min": 4,
+        "duration_max": 15,
+        "resolutions": ("480p", "720p"),
+    },
+    "seedance_2_fast": {
+        "duration_min": 4,
+        "duration_max": 15,
+        "resolutions": ("480p", "720p"),
+    },
+    "wan_3_prime": {
+        "duration_min": 2,
+        "duration_max": 30,
+        "resolutions": ("480p", "720p", "1080p"),
+    },
+    "wan_3": {
+        "duration_min": 2,
+        "duration_max": 30,
+        "resolutions": ("480p", "720p", "1080p"),
+    },
+}
+
+ADMIN_VIDEO_PRICE_GROUPS = (
+    ("wan", "Wan", ("wan_3", "wan_3_prime")),
+    ("seedance", "Seedance", ("seedance_2_5", "seedance_2", "seedance_2_mini", "seedance_2_fast")),
+    ("kling", "Kling", ("kling_4", "v3_std", "v3_pro", "v26_pro", "glow", "motion_control_v26", "motion_control_v30", "avatar_std", "avatar_pro")),
+    ("grok", "Grok", ("grok_imagine", "grok_imagine_v15")),
+    ("veo", "Veo", ("veo3", "veo3_fast", "veo3_lite")),
+    ("gemini", "Gemini", ("gemini_omni_video", "gemini_omni_audio", "gemini_omni_character")),
+    ("other", "Другое", ()),
+)
+ADMIN_VIDEO_PRICE_PAGE_SIZE = 8
 
 
 def _model_per_sec(model_cfg: dict) -> str:
@@ -912,43 +1183,147 @@ def _model_per_sec(model_cfg: dict) -> str:
     return str(base) if base is not None else "?"
 
 
-def _admin_video_prices_keyboard() -> types.InlineKeyboardMarkup:
-    """Одна кнопка на модель с отображением цены за секунду."""
-    video_models = (
-        preset_manager.get_price_config()
-        .get("costs_reference", {})
-        .get("video_models", {})
-    )
+AVATAR_ADMIN_PRICE_MODELS = {"avatar_std", "avatar_pro"}
+
+
+def _admin_video_price_models() -> dict:
+    """Display effective Avatar fallback without seeding or changing live prices."""
+    models = dict(preset_manager.get_price_config().get("costs_reference", {}).get("video_models", {}))
+    models.setdefault("kling_4", {})
+    for key in AVATAR_ADMIN_PRICE_MODELS:
+        # The catalog exposes only the existing 5-second billing slot. Audio
+        # determines provider output length; this is not a new duration control.
+        existing = models.get(key, {})
+        models[key] = {**existing, "duration_costs": {
+            **existing.get("duration_costs", {}),
+            "5": preset_manager.get_video_cost(key, 5),
+        }}
+    return models
+
+
+def _admin_video_prices_keyboard(group: str = "wan", page: int = 0) -> types.InlineKeyboardMarkup:
+    """Grouped, paginated model picker. Unknown configured models stay visible."""
+    video_models = _admin_video_price_models()
+    model_keys = list(video_models)
+    for model_key in SEEDANCE_ADMIN_PRICE_MODELS:
+        if model_key not in model_keys:
+            model_keys.append(model_key)
+
+    group_ids = {group_id for group_id, _, _ in ADMIN_VIDEO_PRICE_GROUPS}
+    selected_group = group if group in group_ids else "other"
+    known_by_group = {
+        group_id: tuple(keys)
+        for group_id, _, keys in ADMIN_VIDEO_PRICE_GROUPS
+    }
+    known_keys = {key for keys in known_by_group.values() for key in keys}
+    if selected_group == "other":
+        filtered_keys = [key for key in model_keys if key not in known_keys]
+    else:
+        group_order = known_by_group[selected_group]
+        filtered_keys = [key for key in group_order if key in model_keys]
+    max_page = max(0, (len(filtered_keys) - 1) // ADMIN_VIDEO_PRICE_PAGE_SIZE)
+    page = min(max(int(page or 0), 0), max_page)
+    page_keys = filtered_keys[
+        page * ADMIN_VIDEO_PRICE_PAGE_SIZE:(page + 1) * ADMIN_VIDEO_PRICE_PAGE_SIZE
+    ]
+
+    group_buttons = [
+        types.InlineKeyboardButton(
+            text=("• " if group_id == selected_group else "") + label,
+            callback_data=f"admin_prices_videos_g_{group_id}_p0",
+        )
+        for group_id, label, _ in ADMIN_VIDEO_PRICE_GROUPS
+    ]
+    rows = _chunk_buttons(group_buttons, 3)
+
     buttons = []
-    for model_key, model_cfg in video_models.items():
-        per_sec = _model_per_sec(model_cfg)
+    for model_key in page_keys:
+        model_cfg = video_models.get(model_key)
+        price_text = (
+            f"{model_cfg['duration_costs']['5']}🍌 за расчётный слот 5с"
+            if model_key in AVATAR_ADMIN_PRICE_MODELS
+            else f"{_model_per_sec(model_cfg)}🍌/с" if model_cfg
+            else "цена не настроена"
+        )
+        if model_key == "kling_4":
+            configured = sum(
+                value is not None for *_head, value in admin_rate_rows(model_cfg)
+            )
+            price_text = f"{configured}/6 ставок"
         label = VIDEO_MODEL_LABELS.get(model_key, model_key)
         buttons.append(
             types.InlineKeyboardButton(
-                text=f"{label} • {per_sec}🍌/с",
+                text=f"{label} • {price_text}",
                 callback_data=f"admin_video_model_{model_key}",
             )
         )
-    rows = _chunk_buttons(buttons, 1) + [
+    rows += _chunk_buttons(buttons, 1)
+    if max_page > 0:
+        rows.append([
+            types.InlineKeyboardButton(
+                text="‹",
+                callback_data=f"admin_prices_videos_g_{selected_group}_p{max(page - 1, 0)}",
+            ),
+            types.InlineKeyboardButton(
+                text=f"{page + 1}/{max_page + 1}",
+                callback_data=f"admin_prices_videos_g_{selected_group}_p{page}",
+            ),
+            types.InlineKeyboardButton(
+                text="›",
+                callback_data=f"admin_prices_videos_g_{selected_group}_p{min(page + 1, max_page)}",
+            ),
+        ])
+    rows += [
         [types.InlineKeyboardButton(text="🔙 К разделам", callback_data="admin_prices")]
     ]
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _admin_video_model_group(model_key: str) -> str:
+    for group_id, _, keys in ADMIN_VIDEO_PRICE_GROUPS:
+        if model_key in keys:
+            return group_id
+    return "other"
+
+
 def _admin_video_model_keyboard(model_key: str) -> types.InlineKeyboardMarkup:
-    """Детальный экран модели: каждая длительность + кнопка 'цена за 1с'."""
-    video_models = (
-        preset_manager.get_price_config()
-        .get("costs_reference", {})
-        .get("video_models", {})
-    )
+    """Детальный экран модели, включая ещё не настроенные Seedance quality prices."""
+    video_models = _admin_video_price_models()
     model_cfg = video_models.get(model_key, {})
     quality_costs = model_cfg.get("quality_costs", {})
     duration_costs = model_cfg.get("duration_costs", {})
-    quality_order = {"720p": 0, "1080p": 1, "4k": 2}
+    quality_order = {"480p": 0, "720p": 1, "1080p": 2, "4k": 3}
+    seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
 
     buttons = []
-    if quality_costs:
+    if model_key == "kling_4":
+        for field, _category, _quality, label, value in admin_rate_rows(model_cfg):
+            shown = f"{value}🍌/с" if value is not None else "не настроено"
+            buttons.append(
+                types.InlineKeyboardButton(
+                    text=f"{label} → {shown}",
+                    callback_data=f"admin_price_video_kling_4_{field}",
+                )
+            )
+    elif model_key in AVATAR_ADMIN_PRICE_MODELS:
+        buttons.append(types.InlineKeyboardButton(
+            text=f"Тариф расчётного слота 5с → {duration_costs['5']}🍌",
+            callback_data=f"admin_price_video_{model_key}_5",
+        ))
+    elif seedance_spec:
+        for quality in sorted(
+            seedance_spec["resolutions"],
+            key=lambda q: (quality_order.get(str(q).lower(), 99), str(q)),
+        ):
+            cost = quality_costs.get(quality)
+            value = f"{cost}🍌/с" if cost is not None else "не настроено"
+            buttons.append(
+                types.InlineKeyboardButton(
+                    text=f"{quality} → {value}",
+                    callback_data=f"admin_price_video_{model_key}_q{quality}",
+                )
+            )
+    elif quality_costs:
         for quality in sorted(
             quality_costs.keys(),
             key=lambda q: (quality_order.get(str(q).lower(), 99), str(q)),
@@ -986,7 +1361,8 @@ def _admin_video_model_keyboard(model_key: str) -> types.InlineKeyboardMarkup:
     rows = _chunk_buttons(buttons, 2) + [
         [
             types.InlineKeyboardButton(
-                text="🔙 К моделям", callback_data="admin_prices_videos"
+                text="🔙 К моделям",
+                callback_data=f"admin_prices_videos_g_{_admin_video_model_group(model_key)}_p0",
             )
         ]
     ]
@@ -1033,6 +1409,9 @@ def _parse_promo_create_payload(raw_value: str) -> tuple[str, str | None, int | 
 
 
 def _update_price_value(target: str, key: str, field: str, value):
+    if target == "video" and key == "kling_4":
+        return update_admin_rate(preset_manager, field, value)
+
     price_config = _read_price_config()
 
     if target == "package":
@@ -1048,15 +1427,57 @@ def _update_price_value(target: str, key: str, field: str, value):
     if target == "image":
         image_models = price_config["costs_reference"]["image_models"]
         if key not in image_models:
-            raise KeyError("image")
+            # Production price.json is volume-backed. New Seedream 5.5 price
+            # cells are provided in memory on startup to preserve admin edits,
+            # so their first edit must materialize them in the persisted file.
+            # Do not seed unrelated/unknown model keys.
+            from bot.services.seedream55_pricing import (
+                INPUT_PRICE_KEY,
+                QUALITY_PRICE_KEYS,
+            )
+
+            seedream55_keys = (*QUALITY_PRICE_KEYS.values(), INPUT_PRICE_KEY)
+            if key not in seedream55_keys:
+                raise KeyError("image")
+            live_models = (
+                preset_manager.get_price_config()
+                .get("costs_reference", {})
+                .get("image_models", {})
+            )
+            if not all(cell in live_models for cell in seedream55_keys):
+                raise KeyError("Seedream 5.5 tariff missing")
+            for cell in seedream55_keys:
+                image_models.setdefault(cell, live_models[cell])
+
         old_value = image_models[key]
         image_models[key] = value
-        preset_manager.update_price_config(price_config)
+        if not preset_manager.update_price_config(price_config):
+            raise RuntimeError("price config reload failed")
         return old_value
 
     if target == "video":
         video_models = price_config["costs_reference"]["video_models"]
         model = video_models.get(key)
+        seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(key)
+        if key in AVATAR_ADMIN_PRICE_MODELS:
+            if field != "5":
+                raise KeyError("avatar_duration")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+                raise ValueError("Avatar price must be finite and positive")
+            old_value = preset_manager.get_video_cost(key, 5)
+            model = video_models.setdefault(key, {})
+            model.setdefault("duration_costs", {})["5"] = value
+            if not preset_manager.update_price_config(price_config):
+                raise RuntimeError("price config reload failed")
+            return old_value
+        if not model and seedance_spec:
+            model = {
+                "default_duration": 5,
+                "duration_min": seedance_spec["duration_min"],
+                "duration_max": seedance_spec["duration_max"],
+                "quality_costs": {},
+            }
+            video_models[key] = model
         if not model:
             raise KeyError("video")
         if field == "persec":
@@ -1085,10 +1506,12 @@ def _update_price_value(target: str, key: str, field: str, value):
             model[target_key] = value
         elif field.startswith("q"):
             quality = field[1:]
-            quality_costs = model.get("quality_costs")
-            if not quality_costs or quality not in quality_costs:
+            if seedance_spec and quality not in seedance_spec["resolutions"]:
                 raise KeyError("video_quality")
-            old_value = quality_costs[quality]
+            quality_costs = model.setdefault("quality_costs", {})
+            if not seedance_spec and quality not in quality_costs:
+                raise KeyError("video_quality")
+            old_value = quality_costs.get(quality)
             quality_costs[quality] = value
         else:
             duration_costs = model.setdefault("duration_costs", {})
@@ -1132,6 +1555,8 @@ def _format_admin_partners_text(stats: dict) -> str:
         f"• На балансах: <code>{stats['total_balance_rub']:.2f}</code> ₽",
         f"• Выведено: <code>{stats['total_withdrawn_rub']:.2f}</code> ₽",
         f"• Оборот рефералок: <code>{stats['total_partner_revenue_rub']:.2f}</code> ₽",
+        f"• Burst autobans за 24ч: <code>{stats.get('burst_autobans_24h', 0)}</code>",
+        f"• Burst autobans всего: <code>{stats.get('burst_autobans_total', 0)}</code>",
         "",
         "<b>Топ партнёров:</b>",
     ]
@@ -1151,16 +1576,49 @@ def _format_admin_partners_text(stats: dict) -> str:
     return "\n".join(lines)
 
 
+def _format_admin_partner_burst_autobans_text(report: dict) -> str:
+    lines = [
+        "🚨 <b>Burst autobans</b>",
+        "",
+        f"• Всего событий: <code>{report.get('total', 0)}</code>",
+        f"• За 24 часа: <code>{report.get('last_24h', 0)}</code>",
+        f"• Последнее событие: <code>{report.get('latest_created_at') or '—'}</code>",
+        "",
+        "<b>Последние срабатывания:</b>",
+    ]
+
+    items = report.get("items") or []
+    if not items:
+        lines.append("• Нет событий burst_autoban")
+    else:
+        for item in items[:10]:
+            lines.append(
+                f"• <code>{item.get('referrer_telegram_id') or '—'}</code> "
+                f"(user_id <code>{item.get('referrer_user_id') or '—'}</code>) "
+                f"• код <code>{item.get('referral_code') or '—'}</code> "
+                f"• visitor <code>{item.get('visitor_telegram_id') or '—'}</code> "
+                f"• source <code>{html_utils.escape(item.get('source') or '—')}</code>"
+            )
+            lines.append(
+                f"  <code>{item.get('created_at') or '—'}</code> "
+                f"• start_param <code>{html_utils.escape(item.get('start_param') or '—')}</code> "
+                f"• статус <code>{'banned' if item.get('referrer_is_banned') else 'not banned'}</code>"
+            )
+
+    return "\n".join(lines)
+
+
 def _format_admin_partner_details_text(details: dict) -> str:
     overview = details["overview"]
     lines = [
         "👤 <b>Карточка партнёра</b>",
         "",
         f"🆔 Telegram ID: <code>{details['telegram_id']}</code>",
+        f"📅 Дата регистрации: <code>{details.get('created_at') or '—'}</code>",
         f"🔗 Рефкод: <code>{details.get('referral_code') or '—'}</code>",
         f"🍌 Баланс пользователя: <code>{details['credits']}</code>",
-        f"🤝 Активировал партнёрку: <code>{'да' if details['is_partner'] else 'нет'}</code>",
-        f"📅 Активирована: <code>{details.get('partner_agreed_at') or '—'}</code>",
+        f"🤝 Партнёрский доступ: <code>{'открыт' if details['is_partner'] else 'недоступен'}</code>",
+        f"📅 Прежняя активация: <code>{details.get('partner_agreed_at') or '—'}</code>",
         "",
         "<b>Показатели:</b>",
         f"• 1 уровень: <code>{overview.get('level1_count', 0)}</code>",
@@ -2018,8 +2476,8 @@ def _format_admin_finance_section_text(section: str, report: dict) -> str:
     if section == "partner_commissions":
         lines.extend(
             [
-                "Начисления восстановлены расчётно по завершённым платежам "
-                "и текущим процентам программы.",
+                ("Начисления взяты из журнала; при отсутствии записи использованы "
+                 "условия платежа или прежние 30%/7%."),
                 "",
             ]
         )
@@ -2200,6 +2658,291 @@ def _build_admin_partner_xls(report: dict) -> tuple[bytes, str]:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"partner_{report.get('telegram_id')}_level1_payments_{stamp}.xls"
     return "".join(parts).encode("utf-8"), filename
+
+
+@router.message(Command("referral_notifications_config"))
+async def cmd_referral_notifications_config(message: types.Message) -> None:
+    """Manage validated referral notification settings through the admin router."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Только для администратора.")
+        return
+    from dataclasses import asdict
+    from io import BytesIO
+
+    from bot.referral_notifications import (
+        get_referral_notification_settings,
+        reset_referral_notification_settings,
+        save_referral_notification_settings,
+    )
+
+    usage = (
+        "/referral_notifications_config — скачать текущие настройки JSON\n"
+        "/referral_notifications_config set JSON — сохранить настройки\n"
+        "Или ответьте командой с set на текст или JSON-файл (до 12000 символов).\n"
+        "/referral_notifications_config reset — вернуть стандартные настройки.\n"
+        "Поля: poll_seconds, batch_delay_seconds, lease_seconds, max_attempts, "
+        "attached_template, bonus_template.\n"
+        "В шаблонах разрешены только {identity} и {bonus}. "
+        "Тексты уже поставленных в очередь уведомлений не изменятся."
+    )
+    parts = str(message.text or "").split(maxsplit=2)
+    action = parts[1].lower() if len(parts) > 1 else ""
+    try:
+        if not action:
+            current = await get_referral_notification_settings()
+            payload = json.dumps(asdict(current), ensure_ascii=False, indent=2, allow_nan=False)
+            await message.answer_document(
+                document=BufferedInputFile(
+                    payload.encode("utf-8"), filename="referral-notifications-config.json"
+                ),
+                caption="Текущие настройки реферальных уведомлений.",
+            )
+            await message.answer(usage, parse_mode=None)
+            return
+        if action == "reset" and len(parts) == 2:
+            await reset_referral_notification_settings(admin_id=message.from_user.id)
+        elif action == "set":
+            reply = message.reply_to_message
+            if len(parts) == 3:
+                payload = parts[2]
+            elif reply and getattr(reply, "document", None):
+                payload = ""  # Documents use the bounded streaming branch below.
+            else:
+                payload = str(reply.text or reply.caption or "") if reply else ""
+            document = getattr(reply, "document", None) if reply else None
+            if not payload and document is not None:
+                size = getattr(document, "file_size", None)
+                if type(size) is not int or not 0 < size <= 48_000:
+                    raise ValueError("JSON document is too large or has no bounded size")
+
+                class BoundedConfigBuffer(BytesIO):
+                    def write(self, data):
+                        if self.tell() + len(data) > 48_000:
+                            raise ValueError("JSON document exceeds its byte limit")
+                        return super().write(data)
+
+                with BoundedConfigBuffer() as destination:
+                    await message.bot.download(document, destination=destination, timeout=10)
+                    payload = destination.getvalue().decode("utf-8")
+            if not payload.strip() or len(payload) > 12_000:
+                await message.answer(
+                    "Передайте JSON настроек длиной от 1 до 12000 символов.\n\n" + usage,
+                    parse_mode=None,
+                )
+                return
+            await save_referral_notification_settings(payload, admin_id=message.from_user.id)
+        else:
+            await message.answer(usage, parse_mode=None)
+            return
+    except ValueError:
+        await message.answer(
+            "Некорректные настройки: проверьте JSON, поля, диапазоны значений "
+            "и шаблоны уведомлений.\n\n" + usage,
+            parse_mode=None,
+        )
+        return
+    except Exception as exc:  # noqa: BLE001 - admin boundary logs sanitized error types only
+        logger.error(
+            "Referral notification settings command failed: admin_id=%s action=%s error_type=%s",
+            message.from_user.id,
+            action if action in {"set", "reset"} else "read" if not action else "usage",
+            type(exc).__name__,
+        )
+        await message.answer("Не удалось обработать настройки. Попробуйте позже.")
+        return
+    logger.info(
+        "Referral notification settings updated: admin_id=%s action=%s",
+        message.from_user.id, action,
+    )
+    await message.answer("Настройки реферальных уведомлений сохранены.")
+
+
+@router.message(Command("seedance25_edit_prompt"))
+async def cmd_seedance25_edit_prompt(message: types.Message) -> None:
+    """Manage the direct-edit default through the existing audited settings store."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Только для администратора.")
+        return
+    from bot.services.seedance25_identity import (
+        get_identity_edit_template,
+        reset_identity_edit_template,
+        save_identity_edit_template,
+    )
+
+    usage = (
+        "/seedance25_edit_prompt — скачать шаблон прямой замены\n"
+        "/seedance25_edit_prompt set ТЕКСТ — сохранить шаблон\n"
+        "Можно ответить этой командой с set на сообщение с шаблоном.\n"
+        "/seedance25_edit_prompt reset — вернуть стандартный шаблон.\n"
+        "В шаблоне нужны @Video1 и {identity_images}. Полные промпты пользователей не оборачиваются."
+    )
+    parts = str(message.text or "").split(maxsplit=2)
+    action = parts[1].lower() if len(parts) > 1 else ""
+    try:
+        if not action:
+            current = await get_identity_edit_template()
+            await message.answer_document(
+                document=BufferedInputFile(current.encode("utf-8"), filename="seedance25-direct-edit.txt"),
+                caption="Прямая замена: фото + исходное видео. Без генерации промежуточных кадров.",
+            )
+            await message.answer(usage)
+            return
+        if action == "reset" and len(parts) == 2:
+            await reset_identity_edit_template(admin_id=message.from_user.id)
+        elif action == "set":
+            reply = message.reply_to_message
+            content = parts[2] if len(parts) == 3 else (
+                str(reply.text or reply.caption or "") if reply else ""
+            )
+            await save_identity_edit_template(content, admin_id=message.from_user.id)
+        else:
+            await message.answer(usage)
+            return
+    except ValueError as exc:
+        await message.answer(str(exc) + "\n\n" + usage, parse_mode=None)
+        return
+    logger.info("Seedance direct edit template updated: admin_id=%s action=%s", message.from_user.id, action)
+    await message.answer("Шаблон сохранён. Применится к следующим запускам прямой замены.")
+
+
+@router.message(Command("wan3_edit_prompt"))
+async def cmd_wan3_edit_prompt(message: types.Message) -> None:
+    """Manage the Wan 3.0 edit prompt wrapper through audited bot settings."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Только для администратора.")
+        return
+    from bot.services.wan3_prime_service import (
+        WAN3_EDIT_TEMPLATE_VERSION,
+        get_wan3_edit_template,
+        reset_wan3_edit_template,
+        save_wan3_edit_template,
+    )
+
+    usage = (
+        "/wan3_edit_prompt — скачать текущий шаблон правки видео\n"
+        "/wan3_edit_prompt set ТЕКСТ — сохранить шаблон\n"
+        "Можно ответить этой командой с set на сообщение с шаблоном.\n"
+        "/wan3_edit_prompt reset — вернуть стандартный шаблон.\n"
+        "В шаблоне нужны Video1 и {instruction}. Сырой пользовательский текст хранится отдельно."
+    )
+    parts = str(message.text or "").split(maxsplit=2)
+    action = parts[1].lower() if len(parts) > 1 else ""
+    try:
+        if not action:
+            current = await get_wan3_edit_template()
+            await message.answer_document(
+                document=BufferedInputFile(current.encode("utf-8"), filename=f"wan3-edit-{WAN3_EDIT_TEMPLATE_VERSION}.txt"),
+                caption="Wan 3.0 Video Prime: шаблон правки исходного Video1.",
+            )
+            await message.answer(usage)
+            return
+        if action == "reset" and len(parts) == 2:
+            await reset_wan3_edit_template(admin_id=message.from_user.id)
+        elif action == "set":
+            reply = message.reply_to_message
+            content = parts[2] if len(parts) == 3 else (
+                str(reply.text or reply.caption or "") if reply else ""
+            )
+            await save_wan3_edit_template(content, admin_id=message.from_user.id)
+        else:
+            await message.answer(usage)
+            return
+    except ValueError as exc:
+        await message.answer(str(exc) + "\n\n" + usage, parse_mode=None)
+        return
+    logger.info("Wan 3.0 edit template updated: admin_id=%s action=%s", message.from_user.id, action)
+    await message.answer("Шаблон Wan 3.0 сохранён. Применится к следующим запускам правки видео.")
+
+
+@router.message(Command("gemini_photo_prompt"))
+async def cmd_gemini_photo_prompt(message: types.Message) -> None:
+    """Inspect or edit Gemini-only photo instructions with an audited setting."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Только для администратора.")
+        return
+    from bot.services.gemini_photo_instructions import (
+        get_photo_instructions,
+        reset_photo_instructions,
+        save_photo_instructions,
+    )
+
+    usage = (
+        "/gemini_photo_prompt — скачать текущие инструкции\n"
+        "/gemini_photo_prompt set ТЕКСТ — заменить инструкции\n"
+        "Или ответьте командой /gemini_photo_prompt set на сообщение с инструкциями.\n"
+        "/gemini_photo_prompt reset — вернуть стандартные инструкции."
+    )
+    parts = str(message.text or "").split(maxsplit=2)
+    action = parts[1].lower() if len(parts) > 1 else ""
+    if not action:
+        current = await get_photo_instructions()
+        await message.answer_document(
+            document=BufferedInputFile(
+                current.encode("utf-8"), filename="gemini-photo-instructions.txt"
+            ),
+            caption="Инструкции Gemini для анализа фото. Формат JSON задаётся отдельно.",
+        )
+        await message.answer(usage)
+        return
+    if action == "reset" and len(parts) == 2:
+        await reset_photo_instructions(admin_id=message.from_user.id)
+    elif action == "set":
+        reply = message.reply_to_message
+        content = parts[2] if len(parts) == 3 else (
+            str(reply.text or reply.caption or "") if reply else ""
+        )
+        try:
+            await save_photo_instructions(content, admin_id=message.from_user.id)
+        except ValueError as exc:
+            await message.answer(str(exc) + "\n\n" + usage)
+            return
+    else:
+        await message.answer(usage)
+        return
+    logger.info(
+        "Gemini photo instructions updated: admin_id=%s action=%s",
+        message.from_user.id,
+        action,
+    )
+    await message.answer("Инструкции Gemini сохранены. Применятся к следующему анализу фото.")
+
+
+@router.message(Command("analysis_provider"))
+async def cmd_analysis_provider(message: types.Message) -> None:
+    """Inspect or change the shared photo/video analyzer without a release."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Только для администратора.")
+        return
+    from bot.database import set_bot_setting
+    from bot.services.kie_gemini31_service import (
+        MEDIA_ANALYSIS_PROVIDERS,
+        media_analysis_provider,
+    )
+
+    parts = str(message.text or "").split()
+    if len(parts) > 1:
+        provider = parts[1].lower()
+        if len(parts) != 2 or provider not in MEDIA_ANALYSIS_PROVIDERS:
+            await message.answer(
+                "Используйте /analysis_provider kie_gemini31 или /analysis_provider qwen38"
+            )
+            return
+        await set_bot_setting(
+            "media_analysis_provider",
+            provider,
+            updated_by_telegram_id=message.from_user.id,
+        )
+        logger.info(
+            "Media analysis provider updated: admin_id=%s provider=%s",
+            message.from_user.id,
+            provider,
+        )
+    current = await media_analysis_provider()
+    await message.answer(
+        f"Анализ фото и видео: {current}\n"
+        "/analysis_provider kie_gemini31 — Gemini 3.1 Pro через KIE\n"
+        "/analysis_provider qwen38 — Qwen через OpenRouter"
+    )
 
 
 @router.message(Command("admin"))
@@ -2427,6 +3170,8 @@ async def admin_reload_presets(callback: types.CallbackQuery):
         return
 
     success = preset_manager.reload()
+    if success:
+        refresh_live_image_pricing()
     await callback.answer(
         (
             "✅ Прайс и конфиг перезагружены"
@@ -2529,6 +3274,76 @@ async def admin_prices_videos(callback: types.CallbackQuery):
     )
 
 
+@router.callback_query(F.data.startswith("admin_prices_videos_g_"))
+async def admin_prices_videos_group(callback: types.CallbackQuery):
+    """Grouped/paginated video model price list with stale page clamping."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+
+    payload = str(callback.data or "").replace("admin_prices_videos_g_", "", 1)
+    group, _, page_part = payload.partition("_p")
+    try:
+        page = int(page_part)
+    except (TypeError, ValueError):
+        page = 0
+    await callback.message.edit_text(
+        "🎬 <b>Цены на видео</b>\n\n"
+        "Модели сгруппированы, неизвестные остаются в Other.",
+        reply_markup=_admin_video_prices_keyboard(group, page),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin_prices_astro")
+async def admin_prices_astro(callback: types.CallbackQuery, state: FSMContext):
+    """Admin-only catalog of prices for the seven Astro report services."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+    await state.clear()
+    await callback.message.edit_text(
+        "🪐 <b>Тарифы Astro</b>\n\n"
+        "Выберите услугу и установите цену в бананах.\n\n"
+        "⚠️ Пока Astro доступен только администраторам, "
+        "списание баланса за отчёты отключено. "
+        "Здесь настраивается прайс для будущего платного запуска.",
+        reply_markup=_admin_astro_prices_keyboard(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_price_astro_"))
+async def admin_astro_price_edit(callback: types.CallbackQuery, state: FSMContext):
+    """Start existing price-entry FSM; revalidate the service id server-side."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+    service_id = str(callback.data or "").removeprefix("admin_price_astro_")
+    if service_id not in ASTRO_SERVICE_LABELS:
+        await callback.answer("Неизвестная услуга", show_alert=True)
+        return
+    old_price = get_astro_service_price(preset_manager.get_price_config(), service_id)
+    await state.set_state(AdminStates.waiting_price_value)
+    await state.update_data(
+        price_target="astro", price_key=service_id, price_field="cost",
+        current_price_value=old_price, return_to="admin_prices_astro",
+    )
+    title = ASTRO_SERVICE_LABELS[service_id]
+    current = f"{old_price:g} 🍌" if old_price is not None else "не настроена"
+    await callback.message.edit_text(
+        f"🪐 <b>{title}</b>\n\n"
+        f"Текущая стоимость: <code>{current}</code>\n\n"
+        "Введите новую цену в бананах. Допустимы две цифры после запятой.\n"
+        "Это только настройка прайса — автоматическое списание Astro отключено.",
+        reply_markup=get_back_keyboard("admin_prices_astro"),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "admin_prices_partner_exchange")
 async def admin_prices_partner_exchange(callback: types.CallbackQuery, state: FSMContext):
     """Экран настройки курса обмена партнёрского баланса в бананы."""
@@ -2590,23 +3405,48 @@ async def admin_video_model(callback: types.CallbackQuery):
         return
 
     model_key = callback.data.replace("admin_video_model_", "", 1)
-    video_models = (
-        preset_manager.get_price_config()
-        .get("costs_reference", {})
-        .get("video_models", {})
-    )
+    video_models = _admin_video_price_models()
     model_cfg = video_models.get(model_key)
-    if not model_cfg:
+    seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
+    if not model_cfg and not seedance_spec and model_key != "kling_4":
         await callback.answer("Модель не найдена", show_alert=True)
         return
 
+    model_cfg = model_cfg or {}
     label = VIDEO_MODEL_LABELS.get(model_key, model_key)
-    per_sec = _model_per_sec(model_cfg)
+    per_sec = _model_per_sec(model_cfg) if model_cfg else "не настроено"
     quality_costs = model_cfg.get("quality_costs", {})
     duration_costs = model_cfg.get("duration_costs", {})
-    quality_order = {"720p": 0, "1080p": 1, "4k": 2}
+    quality_order = {"480p": 0, "720p": 1, "1080p": 2, "4k": 3}
 
-    if quality_costs:
+    if model_key == "kling_4":
+        lines = "\n".join(
+            f"• {label} → <code>{value}</code>🍌/с"
+            if value is not None
+            else f"• {label} → <i>не настроено</i>"
+            for _field, _category, _quality, label, value in admin_rate_rows(model_cfg)
+        )
+        detail = (
+            "Ставки за одну реально тарифицируемую секунду:\n"
+            f"{lines}\n\n"
+            "Запуск доступен после настройки всех шести ставок."
+        )
+    elif model_key in AVATAR_ADMIN_PRICE_MODELS:
+        detail = (
+            f"Расчётный слот 5с → <code>{duration_costs['5']}</code>🍌"
+            "\nДлительность результата задаётся аудио. Это не тариф за секунду."
+        )
+    elif seedance_spec:
+        lines = "\n".join(
+            (
+                f"• {quality} → <code>{quality_costs[quality]}</code>🍌/с"
+                if quality in quality_costs
+                else f"• {quality} → <i>не настроено</i>"
+            )
+            for quality in seedance_spec["resolutions"]
+        )
+        detail = f"Цены по качеству за 1 секунду:\n{lines}"
+    elif quality_costs:
         lines = "\n".join(
             f"• {quality} → <code>{cost}</code>🍌/с"
             for quality, cost in sorted(
@@ -2751,20 +3591,32 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
 
     payload = callback.data.replace("admin_price_video_", "", 1)
     model_key, field = payload.rsplit("_", 1)
-    video_models = (
-        preset_manager.get_price_config()
-        .get("costs_reference", {})
-        .get("video_models", {})
-    )
+    video_models = _admin_video_price_models()
     model = video_models.get(model_key)
-    if not model:
+    seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
+    if not model and not seedance_spec and model_key != "kling_4":
         await callback.answer("Модель не найдена", show_alert=True)
         return
+    model = model or {}
 
     model_label = VIDEO_MODEL_LABELS.get(model_key, model_key)
     return_to = f"admin_video_model_{model_key}"
 
-    if field == "persec":
+    if model_key == "kling_4":
+        row = next((row for row in admin_rate_rows(model) if row[0] == field), None)
+        if row is None:
+            await callback.answer("Параметр тарифа не поддерживается", show_alert=True)
+            return
+        _field, category, quality, label, current_value = row
+        hint_text = (
+            f"Введите ставку для <b>{label}</b> за одну реально тарифицируемую секунду.\n"
+            f"Категория: <code>{category}</code>, качество: <code>{quality}</code>."
+        )
+        param_label = label
+    elif model_key in AVATAR_ADMIN_PRICE_MODELS and field != "5":
+        await callback.answer("Этот тарифный слот не поддерживается", show_alert=True)
+        return
+    elif field == "persec":
         current_value = float(_model_per_sec(model))
         hint_text = (
             "Введите новую цену за <b>1 секунду</b>.\n"
@@ -2777,6 +3629,9 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
         param_label = "базовая цена"
     elif field.startswith("q"):
         quality = field[1:]
+        if seedance_spec and quality not in seedance_spec["resolutions"]:
+            await callback.answer("Это качество не поддерживается моделью", show_alert=True)
+            return
         quality_costs = model.get("quality_costs") or {}
         current_value = quality_costs.get(quality)
         hint_text = f"Введите стоимость качества <b>{quality}</b> за <b>1 секунду</b>."
@@ -2786,7 +3641,9 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
         hint_text = f"Введите новую стоимость для длительности <b>{field} сек</b>."
         param_label = f"{field} сек"
 
-    if current_value is None:
+    if current_value is None and not (
+        model_key == "kling_4" or (seedance_spec and field.startswith("q"))
+    ):
         await callback.answer("Цена не найдена", show_alert=True)
         return
 
@@ -2799,9 +3656,14 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
         return_to=return_to,
     )
 
+    current_text = (
+        f"<code>{current_value}</code>🍌"
+        if current_value is not None
+        else "<i>не настроено</i>"
+    )
     await callback.message.edit_text(
         f"🎬 <b>{model_label}</b> — {param_label}\n\n"
-        f"Текущее значение: <code>{current_value}</code>🍌\n\n"
+        f"Текущее значение: {current_text}\n\n"
         f"{hint_text}",
         reply_markup=get_back_keyboard(return_to),
         parse_mode="HTML",
@@ -2811,6 +3673,10 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
 @router.message(AdminStates.waiting_price_value)
 async def admin_process_price_value(message: types.Message, state: FSMContext):
     """Сохраняет новое значение цены."""
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer("⛔ Нет доступа")
+        return
     data = await state.get_data()
     target = data.get("price_target")
     key = data.get("price_key")
@@ -2819,13 +3685,40 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
     return_to = data.get("return_to", "admin_prices")
 
     try:
-        new_value = _parse_price_value(message.text or "", current_value)
-        old_value = _update_price_value(target, key, field, new_value)
-    except ValueError:
-        await message.answer(
-            "❌ Неверное значение. Отправьте положительное число.",
-            reply_markup=get_back_keyboard(return_to),
-        )
+        # Astro accepts fractional prices even when the previous price is an integer.
+        new_value = _parse_price_value(message.text or "", None if target == "astro" else current_value)
+        if target == "astro":
+            old_value = await update_astro_service_price(
+                preset_manager, key, new_value, expected_old=current_value,
+            )
+            logger.info(
+                "astro_admin_price_changed actor_id=%s service=%s old=%s new=%s",
+                message.from_user.id, key, old_value, new_value,
+            )
+        else:
+            old_value = _update_price_value(target, key, field, new_value)
+        if target == "video" and key == "kling_4" and field in ADMIN_RATE_FIELDS:
+            category, quality, _label = ADMIN_RATE_FIELDS[field]
+            logger.info(
+                "Kling4 retail rate updated: actor=%s category=%s quality=%s old=%s new=%s",
+                message.from_user.id,
+                category,
+                quality,
+                old_value,
+                new_value,
+            )
+    except ValueError as exc:
+        is_stale = target == "astro" and "changed" in str(exc)
+        error_text = "❌ Неверное значение. Отправьте положительное число."
+        if target == "astro":
+            error_text = (
+                "⚠️ Цена уже изменилась в другой сессии. Откройте услугу снова."
+                if is_stale else
+                "❌ Неверная цена. Введите положительное число не более чем с двумя знаками после запятой."
+            )
+        await message.answer(error_text, reply_markup=get_back_keyboard(return_to))
+        if is_stale:
+            await state.clear()
         return
     except Exception as e:
         logger.exception("Failed to update price: %s", e)
@@ -2845,11 +3738,19 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
             "Все длительности пересчитаны автоматически."
         )
     else:
+        old_text = (
+            f"<code>{old_value}</code>"
+            if old_value is not None
+            else "<i>не настроено</i>"
+        )
         success_text = (
             "✅ <b>Цена обновлена</b>\n\n"
-            f"Было: <code>{old_value}</code>\n"
+            f"Было: {old_text}\n"
             f"Стало: <code>{new_value}</code>"
         )
+
+    if target == "astro":
+        success_text += "\n\nЦена сохранена. Списания за Astro пока выключены."
 
     await message.answer(
         success_text,
@@ -3478,6 +4379,63 @@ async def admin_partner_withdrawals(callback: types.CallbackQuery, state: FSMCon
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("admin_partner_applications"))
+async def admin_partner_applications(callback: types.CallbackQuery, state: FSMContext):
+    """Показывает очередь заявок на активацию партнёрских ссылок."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+
+    await state.clear()
+    page = 0
+    if callback.data and ":" in callback.data:
+        try:
+            page = max(0, int(callback.data.rsplit(":", 1)[1]))
+        except (TypeError, ValueError):
+            page = 0
+    total_count = await count_pending_partner_applications()
+    max_page = max(0, (total_count - 1) // ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE)
+    page = min(page, max_page)
+    applications = await get_pending_partner_applications(
+        limit=ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE,
+        offset=page * ADMIN_PARTNER_APPLICATIONS_PAGE_SIZE,
+    )
+    await _safe_admin_edit(
+        callback,
+        _format_admin_partner_applications_text(
+            applications,
+            total_count=total_count,
+            page=page,
+        ),
+        reply_markup=_admin_partner_applications_keyboard(
+            applications,
+            total_count=total_count,
+            page=page,
+        ),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin_partner_burst_autobans")
+async def admin_partner_burst_autobans(callback: types.CallbackQuery, state: FSMContext):
+    """Показывает отдельный экран со срабатываниями burst_autoban."""
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+
+    await state.clear()
+    report = await get_admin_referral_burst_autobans()
+    await _safe_admin_edit(
+        callback,
+        _format_admin_partner_burst_autobans_text(report),
+        reply_markup=_admin_partner_burst_autobans_keyboard(report.get("items", [])),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("admin_partner_withdrawal_"))
 async def admin_partner_withdrawal_detail(
     callback: types.CallbackQuery, state: FSMContext
@@ -3846,183 +4804,32 @@ async def admin_process_credits_amount(message: types.Message, state: FSMContext
 
 @router.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast_prompt(callback: types.CallbackQuery, state: FSMContext):
-    """Запрашивает текст или фото для рассылки"""
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Нет доступа")
-        return
-
-    await callback.message.edit_text(
-        "📢 <b>Рассылка всем пользователям</b>\n\n"
-        "Отправьте текст сообщения или фото с подписью.\n"
-        "Можно отправить фото без подписи — пользователи получат только изображение.\n\n"
-        "<i>В тексте и подписи поддерживается HTML-форматирование</i>",
-        reply_markup=get_back_keyboard("admin_back"),
-        parse_mode="HTML",
-    )
-
-    await state.set_state(AdminStates.waiting_broadcast_text)
+    """Open durable promo drafts from the existing Telegram admin entry."""
+    await promo_admin.open_promos(callback, state)
 
 
 @router.message(AdminStates.waiting_broadcast_text)
 async def admin_process_broadcast_text(message: types.Message, state: FSMContext):
-    """Показывает превью рассылки"""
-    broadcast_media_type = None
-    broadcast_media_file_id = None
-
-    if message.photo:
-        broadcast_media_type = "photo"
-        broadcast_media_file_id = message.photo[-1].file_id
-        broadcast_text = (message.caption or "").strip()
-
-        if len(broadcast_text) > BROADCAST_PHOTO_CAPTION_LIMIT:
-            await message.answer(
-                "❌ Подпись к фото слишком длинная.\n"
-                f"Максимум: <code>{BROADCAST_PHOTO_CAPTION_LIMIT}</code> символов.",
-                reply_markup=get_back_keyboard("admin_back"),
-                parse_mode="HTML",
-            )
-            return
-    elif message.video:
-        broadcast_media_type = "video"
-        broadcast_media_file_id = message.video.file_id
-        broadcast_text = (message.caption or "").strip()
-
-        if len(broadcast_text) > BROADCAST_PHOTO_CAPTION_LIMIT:
-            await message.answer(
-                "❌ Подпись к видео слишком длинная.\n"
-                f"Максимум: <code>{BROADCAST_PHOTO_CAPTION_LIMIT}</code> символов.",
-                reply_markup=get_back_keyboard("admin_back"),
-                parse_mode="HTML",
-            )
-            return
-    elif message.text:
-        broadcast_text = message.text.strip()
-
-        if not broadcast_text:
-            await message.answer(
-                "❌ Текст рассылки пустой. Отправьте текст, фото или видео.",
-                reply_markup=get_back_keyboard("admin_back"),
-            )
-            return
-
-        if len(broadcast_text) > BROADCAST_MESSAGE_LIMIT:
-            await message.answer(
-                "❌ Текст рассылки слишком длинный.\n"
-                f"Максимум: <code>{BROADCAST_MESSAGE_LIMIT}</code> символов.",
-                reply_markup=get_back_keyboard("admin_back"),
-                parse_mode="HTML",
-            )
-            return
-    else:
-        await message.answer(
-            "❌ Для рассылки отправьте текст, фото или видео с необязательной подписью.",
-            reply_markup=get_back_keyboard("admin_back"),
-        )
+    """Retired FSM input cannot create an untested mass campaign."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("⛔ Нет доступа")
         return
-
-    await state.update_data(
-        broadcast_text=broadcast_text,
-        broadcast_media_type=broadcast_media_type,
-        broadcast_media_file_id=broadcast_media_file_id,
+    await state.clear()
+    await message.answer(
+        "Редактор рассылок обновлён. Откройте сохранённые промо и создайте черновик. "
+        "Перед массовой отправкой обязателен «Тест на админах».",
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+            types.InlineKeyboardButton(text="📢 Открыть промо", callback_data="admin_broadcast")
+        ]]),
     )
-
-    if broadcast_media_type == "photo":
-        await message.answer_photo(
-            photo=broadcast_media_file_id,
-            caption=broadcast_text or None,
-            parse_mode="HTML" if broadcast_text else None,
-        )
-        await message.answer(
-            "📢 <b>Превью рассылки с фото выше.</b>\n\n"
-            "Подтверждаете отправку?",
-            reply_markup=_broadcast_confirm_keyboard(),
-            parse_mode="HTML",
-        )
-    elif broadcast_media_type == "video":
-        await message.answer_video(
-            video=broadcast_media_file_id,
-            caption=broadcast_text or None,
-            parse_mode="HTML" if broadcast_text else None,
-        )
-        await message.answer(
-            "📢 <b>Превью рассылки с видео выше.</b>\n\n"
-            "Подтверждаете отправку?",
-            reply_markup=_broadcast_confirm_keyboard(),
-            parse_mode="HTML",
-        )
-    else:
-        await message.answer(
-            "📢 <b>Превью рассылки:</b>\n"
-            "───────────────\n"
-            f"{broadcast_text}\n"
-            "───────────────\n"
-            "Подтверждаете отправку?",
-            reply_markup=_broadcast_confirm_keyboard(),
-            parse_mode="HTML",
-        )
-
-    await state.set_state(AdminStates.confirming_broadcast)
 
 
 @router.callback_query(F.data == "admin_broadcast_confirm")
 async def admin_execute_broadcast(
     callback: types.CallbackQuery, state: FSMContext, bot: Bot
 ):
-    """Запускает рассылку в фоне, чтобы не блокировать обработку апдейтов."""
-    if not is_admin(callback.from_user.id):
-        await callback.answer("⛔ Нет доступа")
-        return
-
-    data = await state.get_data()
-    broadcast_text = data.get("broadcast_text")
-    broadcast_media_type = data.get("broadcast_media_type")
-    broadcast_media_file_id = data.get("broadcast_media_file_id")
-
-    if not broadcast_text and not broadcast_media_file_id:
-        await callback.message.edit_text(
-            "❌ Не найден текст, фото или видео для рассылки.",
-            reply_markup=get_admin_keyboard(),
-        )
-        await state.clear()
-        return
-
-    status_message = callback.message
-    if status_message is None:
-        await callback.answer("❌ Не найдено сообщение для статуса рассылки")
-        return
-
-    await status_message.edit_text(
-        "📢 <b>Создаю устойчивую рассылку...</b>",
-        parse_mode="HTML",
-    )
-    try:
-        campaign_id, total = await _create_admin_broadcast_campaign(
-            bot=bot,
-            created_by=callback.from_user.id,
-            broadcast_text=broadcast_text,
-            broadcast_media_type=broadcast_media_type,
-            broadcast_media_file_id=broadcast_media_file_id,
-        )
-    except Exception:
-        logger.exception("Failed to create durable broadcast campaign")
-        await status_message.edit_text(
-            "❌ Не удалось создать устойчивую рассылку. Попробуйте ещё раз.",
-            reply_markup=get_admin_keyboard(),
-        )
-        await state.clear()
-        return
-
-    await status_message.edit_text(
-        f"📢 <b>Рассылка запущена устойчиво</b>\n\n"
-        f"ID кампании: <code>{campaign_id}</code>\n"
-        f"Получателей в очереди: <code>{total}</code>\n\n"
-        "Если бот перезапустится, рассылка продолжится с очереди, а не начнётся заново.",
-        parse_mode="HTML",
-    )
-    await state.clear()
-    await callback.answer("Рассылка запущена")
-
-    asyncio.create_task(_watch_admin_broadcast_campaign(status_message, campaign_id))
+    """Historical buttons always reopen the editor, never bypass the test gate."""
+    await promo_admin.open_promos(callback, state)
 
 
 async def _create_admin_broadcast_campaign(
@@ -4033,7 +4840,9 @@ async def _create_admin_broadcast_campaign(
     broadcast_media_type: str | None,
     broadcast_media_file_id: str | None,
 ) -> tuple[int, int]:
-    from bot.internal_admin_notification_schema import ensure_internal_admin_notification_schema
+    from bot.internal_admin_notification_schema import (
+        ensure_internal_admin_notification_schema,
+    )
     from bot.notification_service import ensure_notification_campaign_worker
 
     await ensure_internal_admin_notification_schema()
@@ -4153,7 +4962,11 @@ async def _run_admin_broadcast(
 ) -> None:
     """Выполняет рассылку с throttling и корректной обработкой ошибок."""
 
-    from aiogram.exceptions import TelegramRetryAfter, TelegramForbiddenError, TelegramBadRequest
+    from aiogram.exceptions import (
+        TelegramBadRequest,
+        TelegramForbiddenError,
+        TelegramRetryAfter,
+    )
 
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row

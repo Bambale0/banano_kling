@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlencode
@@ -16,6 +17,7 @@ import aiohttp
 from bot import db as db_backend
 
 logger = logging.getLogger(__name__)
+_lookup_reason: ContextVar[str] = ContextVar('freekassa_lookup_reason', default='unknown')
 
 FREEKASSA_PAID_STATUS = 1
 FREEKASSA_FAILED_STATUSES = {6, 8, 9}
@@ -149,6 +151,10 @@ class FreeKassaService:
 
         self._session: aiohttp.ClientSession | None = None
         self._nonce_lock = asyncio.Lock()
+        # FreeKassa requires every nonce to be greater than the previous one.
+        # Serializing the complete API request prevents concurrently generated
+        # nonces from reaching the provider out of order.
+        self._api_request_lock = asyncio.Lock()
         self._last_nonce = 0
 
     async def _get_session(self) -> aiohttp.ClientSession:
@@ -308,39 +314,44 @@ class FreeKassaService:
         self, endpoint: str, payload: dict[str, Any]
     ) -> dict[str, Any] | None:
         if not self.api_enabled:
+            _lookup_reason.set('disabled')
             return None
 
-        body = dict(payload)
-        body["shopId"] = int(self.merchant_id)
-        body["nonce"] = await self._next_nonce()
-        body["signature"] = build_api_signature(body, self.api_key)
+        async with self._api_request_lock:
+            body = dict(payload)
+            body["shopId"] = int(self.merchant_id)
+            body["nonce"] = await self._next_nonce()
+            body["signature"] = build_api_signature(body, self.api_key)
 
-        session = await self._get_session()
-        url = f"{self.api_base_url}/{endpoint.lstrip('/')}"
-        try:
-            async with session.post(url, json=body) as response:
-                text = await response.text()
-                if response.status != 200:
-                    logger.warning(
-                        "FreeKassa API request failed: endpoint=%s status=%s body=%s",
-                        endpoint,
-                        response.status,
-                        text[:1000],
-                    )
-                    return None
-                try:
-                    data = await response.json(content_type=None)
-                except (ValueError, UnicodeError):
-                    logger.warning(
-                        "FreeKassa API returned invalid JSON: endpoint=%s body=%s",
-                        endpoint,
-                        text[:500],
-                    )
-                    return None
-                return data if isinstance(data, dict) else None
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            logger.exception("FreeKassa API request error: endpoint=%s", endpoint)
-            return None
+            session = await self._get_session()
+            url = f"{self.api_base_url}/{endpoint.lstrip('/')}"
+            try:
+                async with session.post(url, json=body) as response:
+                    if response.status != 200:
+                        _lookup_reason.set("http_error")
+                        logger.warning(
+                            "FreeKassa API request failed: endpoint=%s status=%s",
+                            endpoint,
+                            response.status,
+                        )
+                        return None
+                    try:
+                        data = await response.json(content_type=None)
+                    except (ValueError, UnicodeError):
+                        _lookup_reason.set("invalid_json")
+                        logger.warning(
+                            "FreeKassa API returned invalid JSON: endpoint=%s",
+                            endpoint,
+                        )
+                        return None
+                    if not isinstance(data, dict):
+                        _lookup_reason.set("invalid_shape")
+                        return None
+                    return data
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                _lookup_reason.set("transport_error")
+                logger.warning("FreeKassa API request error: endpoint=%s", endpoint)
+                return None
 
     async def get_payment(
         self,
@@ -362,40 +373,99 @@ class FreeKassaService:
 
         response = await self._api_post("orders", {"paymentId": lookup_id})
         orders = (response or {}).get("orders")
-        if not isinstance(orders, list) or not orders:
+        if response is None:
+            return None
+        if response.get("type") == "error":
+            _lookup_reason.set("api_error")
+            return None
+        if not isinstance(orders, list):
+            _lookup_reason.set("invalid_shape")
+            return None
+        if not orders:
+            _lookup_reason.set("empty_orders")
             return None
 
-        selected = None
-        for item in orders:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("merchant_order_id") or "") == lookup_id:
-                selected = item
-                break
-        if selected is None:
-            selected = next(
-                (item for item in orders if isinstance(item, dict)), None
-            )
-        if not selected:
+        matches = [
+            item for item in orders
+            if isinstance(item, dict)
+            and str(item.get("merchant_order_id") or "") == lookup_id
+        ]
+        # Never infer a merchant order from an unrelated or ambiguous response.
+        if len(matches) != 1:
+            _lookup_reason.set("identity_mismatch" if not matches else "ambiguous_identity")
+            logger.warning("FreeKassa order lookup unverified: exact_matches=%s", len(matches))
             return None
+        selected = matches[0]
 
         status = normalize_order_status(selected.get("status"))
         return {
             **status,
             "id": str(selected.get("fk_order_id") or ""),
-            "merchant_order_id": str(
-                selected.get("merchant_order_id") or lookup_id
-            ),
+            "merchant_order_id": lookup_id,
             "amount": selected.get("amount"),
             "currency": selected.get("currency"),
             "raw": selected,
         }
+
+    async def _select_rotating_pending(self, provider_names, limit):
+        """Keep a fresh lane and a durable keyset sweep over the remaining backlog."""
+        scope = ",".join(sorted(set(provider_names)))
+        placeholders = ",".join("?" for _ in provider_names)
+        where = f"FROM transactions WHERE provider IN ({placeholders}) AND status = 'pending'"
+        fields = "SELECT id, order_id, payment_id, amount_rub "
+        history_budget = max(1, limit // 5)
+        async with db_backend.connect() as connection:
+            connection.row_factory = db_backend.Row
+            cursor = await connection.execute(
+                "SELECT last_transaction_id FROM freekassa_reconcile_cursor WHERE scope = ?",
+                (scope,),
+            )
+            previous = await cursor.fetchone()
+            last_id = int(previous["last_transaction_id"]) if previous else 0
+            cursor = await connection.execute(
+                fields + where + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                (*provider_names, limit - history_budget),
+            )
+            fresh = list(await cursor.fetchall())
+            excluded = tuple(row["id"] for row in fresh)
+            exclusion = (
+                " AND id NOT IN (" + ",".join("?" for _ in excluded) + ")"
+                if excluded else ""
+            )
+            query = fields + where + exclusion
+            budget = limit - len(fresh)
+            cursor = await connection.execute(
+                query + " AND id > ? ORDER BY id ASC LIMIT ?",
+                (*provider_names, *excluded, last_id, budget),
+            )
+            history = list(await cursor.fetchall())
+            if last_id and len(history) < budget:
+                cursor = await connection.execute(
+                    query + " AND id <= ? ORDER BY id ASC LIMIT ?",
+                    (*provider_names, *excluded, last_id, budget - len(history)),
+                )
+                history.extend(await cursor.fetchall())
+        next_id = int(history[-1]["id"]) if history else last_id
+        return fresh + history, len(fresh), scope, last_id, next_id
+
+    async def _advance_reconcile_cursor(self, scope: str, previous: int, next_id: int) -> None:
+        if previous == next_id:
+            return
+        async with db_backend.connect() as connection:
+            await connection.execute(
+                "INSERT INTO freekassa_reconcile_cursor (scope, last_transaction_id) VALUES (?, ?) "
+                "ON CONFLICT (scope) DO UPDATE SET last_transaction_id = excluded.last_transaction_id "
+                "WHERE freekassa_reconcile_cursor.last_transaction_id = ?",
+                (scope, next_id, previous),
+            )
+            await connection.commit()
 
     async def poll_pending_transactions(
         self,
         *,
         limit: int = 100,
         providers: Iterable[str] = ("freekassa",),
+        rotate_history: bool = True,
         complete_order: Callable[
             [str], Awaitable[dict[str, Any]]
         ]
@@ -407,33 +477,66 @@ class FreeKassaService:
         provider_names = tuple(
             str(provider).strip().lower() for provider in providers if provider
         )
-        if not provider_names:
+        limit = int(limit)
+        if not provider_names or limit <= 0:
             return []
-        placeholders = ",".join("?" for _ in provider_names)
-        query = (
-            "SELECT order_id, payment_id FROM transactions "
-            f"WHERE provider IN ({placeholders}) AND status = 'pending' "
-            "ORDER BY created_at ASC LIMIT ?"
-        )
-        async with db_backend.connect() as connection:
-            connection.row_factory = db_backend.Row
-            cursor = await connection.execute(
-                query, (*provider_names, int(limit))
+        if rotate_history:
+            rows, fresh_count, scope, previous_id, next_id = await self._select_rotating_pending(
+                provider_names, limit
             )
-            rows = await cursor.fetchall()
+        else:
+            placeholders = ",".join("?" for _ in provider_names)
+            query = (
+                "SELECT order_id, payment_id, amount_rub FROM transactions "
+                f"WHERE provider IN ({placeholders}) AND status = 'pending' "
+                "ORDER BY created_at DESC LIMIT ?"
+            )
+            async with db_backend.connect() as connection:
+                connection.row_factory = db_backend.Row
+                cursor = await connection.execute(query, (*provider_names, limit))
+                rows = await cursor.fetchall()
+            fresh_count = len(rows)
 
         results: list[dict[str, Any]] = []
-        for row in rows:
+        for index, row in enumerate(rows):
             order_id = str(row["order_id"])
             item: dict[str, Any] = {"order_id": order_id}
-            payment = await self.get_payment(merchant_order_id=order_id)
+            if rotate_history:
+                item["scan_lane"] = "fresh" if index < fresh_count else "history"
+            token = _lookup_reason.set("unknown")
+            try:
+                payment = await self.get_payment(merchant_order_id=order_id)
+                reason = _lookup_reason.get()
+            finally:
+                _lookup_reason.reset(token)
             if not payment:
                 item["action"] = "not_found"
+                item["lookup_reason"] = reason
                 results.append(item)
                 continue
 
             item["status"] = payment.get("status")
+            if payment.get("merchant_order_id") != order_id:
+                item["action"] = "verification_failed"
+                results.append(item)
+                continue
             if payment.get("paid"):
+                try:
+                    amount_matches = (
+                        normalize_amount(payment.get("amount"))
+                        == normalize_amount(row["amount_rub"])
+                    )
+                except (ValueError, TypeError, InvalidOperation):
+                    amount_matches = False
+                currency_matches = (
+                    str(payment.get("currency") or "").strip().upper()
+                    == self.currency
+                )
+                if not amount_matches or not currency_matches:
+                    # Keep the order pending for a verified webhook or review.
+                    item["action"] = "verification_failed"
+                    results.append(item)
+                    continue
                 completion = (
                     await complete_order(order_id) if complete_order else None
                 )
@@ -460,6 +563,9 @@ class FreeKassaService:
                 item["action"] = "still_pending"
             results.append(item)
 
+        if rotate_history:
+            # A crash repeats work instead of silently skipping unprocessed history.
+            await self._advance_reconcile_cursor(scope, previous_id, next_id)
         return results
 
 

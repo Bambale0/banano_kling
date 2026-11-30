@@ -3,6 +3,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { Bot, BriefcaseBusiness, Copy, Headphones, ImagePlus, Loader2, Mic, PanelTopOpen, Send, Sparkles, Square, Wand2 } from 'lucide-react'
 import { useApp } from '@/lib/app-context'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -62,7 +64,7 @@ export function WorkspaceSheet() {
   return (
     <Sheet open={Boolean(activeWorkspace)} onOpenChange={(open) => !open && closeWorkspace()}>
       <SheetContent side="bottom" className="h-[86vh] rounded-t-[28px] border-border/50 bg-background/95 px-0">
-        <SheetHeader className="px-5 pt-3 text-left">
+        <SheetHeader className="pl-5 pr-16 pt-3 text-left">
           <div className="mb-2">
             <div className="mb-3 h-1 w-10 rounded-full bg-border/80" />
             <div className="flex items-start gap-3">
@@ -404,12 +406,14 @@ function buildFallbackReply(input: string, credits: number) {
 }
 
 function PhotoPromptPanel({ onOpenPhoto }: { onOpenPhoto: () => void }) {
+  const { setCredits } = useApp()
   const [reference, setReference] = useState<{ name: string; url: string } | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [preserve, setPreserve] = useState('композицию, лицо/объект, свет, цвета и стиль')
   const [goal, setGoal] = useState('максимально похожее изображение для повторной генерации')
   const [isUploading, setIsUploading] = useState(false)
   const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const photoUploadAttemptRef = useRef(0)
   const [result, setРезультат] = useState<{
     prompt_en: string
     prompt_ru: string
@@ -418,22 +422,34 @@ function PhotoPromptPanel({ onOpenPhoto }: { onOpenPhoto: () => void }) {
   } | null>(null)
 
   async function handleUpload(file: File) {
+    const attemptId = ++photoUploadAttemptRef.current
+    const localPreviewUrl = URL.createObjectURL(file)
     setIsUploading(true)
     setРезультат(null)
+    setReference(null)
+    setPreviewUrl((current) => {
+      if (current?.startsWith('blob:')) URL.revokeObjectURL(current)
+      return localPreviewUrl
+    })
 
     try {
-      setPreviewUrl(URL.createObjectURL(file))
       const uploaded = await uploadFile('image_reference', file)
+      if (photoUploadAttemptRef.current !== attemptId) return
       setReference({
         name: uploaded.name,
         url: uploaded.url,
       })
+      setPreviewUrl(uploaded.url)
       toast.success('Фото загружено')
     } catch (error) {
+      if (photoUploadAttemptRef.current !== attemptId) return
+      setReference(null)
+      setPreviewUrl((current) => current === localPreviewUrl ? null : current)
       const message = error instanceof Error ? error.message : 'Не удалось загрузить фото'
       toast.error('Ошибка загрузки', { description: message })
     } finally {
-      setIsUploading(false)
+      if (photoUploadAttemptRef.current === attemptId) setIsUploading(false)
+      URL.revokeObjectURL(localPreviewUrl)
     }
   }
 
@@ -453,7 +469,8 @@ function PhotoPromptPanel({ onOpenPhoto }: { onOpenPhoto: () => void }) {
         goal,
       })
       setРезультат(data)
-      toast.success('Промпт собран')
+      setCredits(data.credits)
+      toast.success('Промпт собран', { description: 'Списано 1 ₽ (0,1 🍌).' })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Не удалось собрать промпт'
       toast.error('Ошибка анализа', { description: message })
@@ -476,14 +493,17 @@ function PhotoPromptPanel({ onOpenPhoto }: { onOpenPhoto: () => void }) {
           Загрузите референс. AI разберёт кадр и соберёт промпт для генерации похожего изображения:
           композиция, объект, свет, стиль, цвета и важные детали.
         </p>
+        <p className="mt-3 inline-flex rounded-full border border-gold/25 bg-gold/10 px-3 py-1.5 text-xs font-medium text-gold">
+          Стоимость: 1 ₽ · 0,1 🍌
+        </p>
       </div>
 
       <div className="rounded-[1.75rem] border border-border/60 bg-card/45 p-4">
-        <label className="block cursor-pointer">
+        <label className="relative block cursor-pointer overflow-hidden">
           <input
             type="file"
             accept="image/*"
-            className="sr-only"
+            className="relative z-10 mb-3 block w-full cursor-pointer rounded-lg border border-border/60 bg-background/80 px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-60 file:mr-3 file:rounded-md file:border-0 file:bg-gold file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-primary-foreground"
             disabled={isUploading || isAnalyzing}
             onChange={(event) => {
               const file = event.target.files?.[0]
@@ -547,7 +567,7 @@ function PhotoPromptPanel({ onOpenPhoto }: { onOpenPhoto: () => void }) {
         ) : (
           <Wand2 className="mr-2 h-5 w-5" />
         )}
-        {isAnalyzing ? 'Анализирую фото…' : 'Собрать точный промпт'}
+        {isAnalyzing ? 'Анализирую фото…' : 'Собрать точный промпт · 1 ₽'}
       </Button>
 
       {result && (
@@ -649,8 +669,8 @@ function PartnersPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const referralLink = partner?.referral_link || ''
-  const statusLabel = partner?.status === 'partner' ? 'Партнёр' : 'Базовый'
+  const referralLink = webReferralFromPlatformLink(partner?.referral_link || '')
+  const statusLabel = partner ? 'Партнёр' : '—'
 
   return (
     <div className="space-y-4 pb-8">
@@ -747,15 +767,51 @@ function PartnersPanel() {
   )
 }
 
-function SupportPanel() {
+export function SupportPanel() {
+  const { state } = useApp()
+  const rawContact = (state.user.supportContact || '').trim()
+  const supportHandle = /^@[A-Za-z0-9_]{5,32}$/.test(rawContact) ? rawContact : ''
+  const supportUrl = supportHandle ? `https://t.me/${supportHandle.slice(1)}` : ''
+  const message = 'Здравствуйте. Нужна помощь по задаче. Укажу номер задачи, выбранную модель и коротко опишу, что ожидал получить.'
   const tips = [
     'Проверьте, хватает ли баланса для выбранной модели и длительности.',
     'Если задача долго выполняется, откройте её детали и обновите статус.',
     'Для редактирования и анимации обязательно добавьте исходный файл.',
   ]
 
+  async function copyMessage() {
+    try {
+      await copyTextToClipboard(message)
+      toast.success('Текст скопирован')
+    } catch {
+      toast.error('Не удалось скопировать текст')
+    }
+  }
+
   return (
     <div className="space-y-4">
+      {supportUrl && (
+        <div className="rounded-2xl border border-gold/20 bg-gold/10 p-4">
+          <p className="text-xs text-muted-foreground">Администратор NEUROMIX</p>
+          <p className="mt-2 text-base font-medium text-foreground">{supportHandle}</p>
+          <Button asChild className="mt-3 w-full bg-gold text-background hover:bg-gold/90">
+            <a
+              href={supportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                const openTelegramLink = window.Telegram?.WebApp?.openTelegramLink
+                if (typeof openTelegramLink === 'function') {
+                  event.preventDefault()
+                  openTelegramLink(supportUrl)
+                }
+              }}
+            >
+              Написать администратору
+            </a>
+          </Button>
+        </div>
+      )}
       <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4">
         <p className="text-xs text-muted-foreground">Перед обращением</p>
         <div className="mt-3 space-y-2">
@@ -768,11 +824,9 @@ function SupportPanel() {
       </div>
       <div className="rounded-2xl border border-cyan/20 bg-cyan/10 p-4">
         <p className="text-xs text-muted-foreground">Сообщение в поддержку</p>
-        <p className="mt-2 text-sm leading-6 text-foreground">
-          Здравствуйте. Нужна помощь по задаче. Укажу номер задачи, выбранную модель и коротко опишу, что ожидал получить.
-        </p>
+        <p className="mt-2 text-sm leading-6 text-foreground">{message}</p>
         <Button
-          onClick={() => toast.success('Текст скопирован')}
+          onClick={copyMessage}
           className="mt-4 bg-cyan text-background hover:bg-cyan/90"
         >
           Скопировать текст

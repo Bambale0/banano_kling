@@ -87,10 +87,14 @@ async def test_handle_kling_webhook_signature_rejects_invalid_signature(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_handle_telegram_webhook_uses_plain_background_update_processing():
+async def test_handle_telegram_webhook_uses_plain_background_update_processing(monkeypatch):
+    secret = "a" * 32
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", secret)
+
     class FakeReq:
-        async def read(self):
-            return b'{"update_id": 12345}'
+        headers = {"X-Telegram-Bot-Api-Secret-Token": secret}
+        content_length = None
+        content = _FakeContent([b'{"update_id": 12345}'])
 
     bot = Mock()
     dp = Mock()
@@ -105,6 +109,39 @@ async def test_handle_telegram_webhook_uses_plain_background_update_processing()
 
     dp.feed_update.assert_awaited_once()
     dp.feed_webhook_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telegram_webhook_rejects_missing_or_wrong_secret_before_body(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "a" * 32)
+    dispatcher = Mock()
+    dispatcher.feed_update = AsyncMock()
+    for headers in ({}, {"X-Telegram-Bot-Api-Secret-Token": "wrong"}):
+        request = Mock(headers=headers)
+        response = await handle_telegram_webhook(request, Mock(), dispatcher)
+        assert response.status == 403
+        assert request.content.mock_calls == []
+    dispatcher.feed_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telegram_webhook_bounds_chunked_body_and_pending_tasks(monkeypatch):
+    secret = "a" * 32
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", secret)
+    request = Mock(
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret},
+        content_length=None,
+        content=_FakeContent([b"x" * (1024 * 1024), b"x"]),
+    )
+    dispatcher = Mock()
+    dispatcher.feed_update = AsyncMock()
+    assert (await handle_telegram_webhook(request, Mock(), dispatcher)).status == 413
+    monkeypatch.setattr(main, "TELEGRAM_WEBHOOK_MAX_PENDING", 1)
+    monkeypatch.setattr(main, "_TELEGRAM_WEBHOOK_TASKS", {object()})
+    response = await handle_telegram_webhook(request, Mock(), dispatcher)
+    assert response.status == 503
+    assert response.headers["Retry-After"] == "1"
+    dispatcher.feed_update.assert_not_awaited()
 
 
 def test_extract_gemini_omni_asset_id_from_result_json():

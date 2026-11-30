@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +13,7 @@ class VideoModelCapability:
     durations: tuple[int, ...] = ()
     aspect_ratios: tuple[str, ...] = ()
     resolutions: tuple[str, ...] = ()
+    output_formats: tuple[str, ...] = ()
     supports_text: bool = True
     supports_start_image: bool = False
     supports_end_image: bool = False
@@ -21,7 +22,13 @@ class VideoModelCapability:
     supports_reference_videos: bool = False
     max_reference_videos: int = 0
     supports_audio_input: bool = False
+    max_reference_audio: int = 0
     supports_generated_audio: bool = False
+    supports_return_last_frame: bool = False
+    supports_web_search: bool = False
+    supports_nsfw_checker: bool = False
+    supports_auto_duration: bool = False
+    camera_control_via_prompt: bool = False
     supports_negative_prompt: bool = False
     supports_cfg_scale: bool = False
     supports_multi_shot: bool = False
@@ -95,7 +102,39 @@ VIDEO_MODEL_CAPABILITIES: Mapping[str, VideoModelCapability] = {
         supports_start_image=True, supports_end_image=True,
         supports_reference_images=True, max_reference_images=9,
         supports_reference_videos=True, max_reference_videos=3,
+        supports_audio_input=True, max_reference_audio=3,
+    ),
+    "seedance_2_5": VideoModelCapability(
+        key="seedance_2_5", label="Seedance 2.5", provider="seedance",
+        modes=("text", "first_frame", "first_last", "multimodal"),
+        durations=(-1,) + tuple(range(4, 31)),
+        aspect_ratios=("1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "adaptive"),
+        resolutions=("480p", "720p"),
+        output_formats=("mp4", "mov"),
+        supports_start_image=True,
+        supports_end_image=True,
+        supports_reference_images=True,
+        max_reference_images=30,
+        supports_reference_videos=True,
+        max_reference_videos=10,
         supports_audio_input=True,
+        max_reference_audio=10,
+        supports_generated_audio=True,
+        supports_return_last_frame=True,
+        supports_web_search=True,
+        supports_nsfw_checker=True,
+        supports_auto_duration=True,
+        camera_control_via_prompt=True,
+    ),
+    "seedance_2_mini": VideoModelCapability(
+        key="seedance_2_mini", label="Seedance 2.0 Mini", provider="seedance",
+        durations=tuple(range(4, 16)),
+        aspect_ratios=("1:1", "4:3", "3:4", "16:9", "9:16", "21:9"),
+        resolutions=("480p", "720p"),
+        supports_start_image=True, supports_end_image=True,
+        supports_reference_images=True, max_reference_images=9,
+        supports_reference_videos=True, max_reference_videos=3,
+        supports_audio_input=True, max_reference_audio=3,
     ),
     "seedance_2_fast": VideoModelCapability(
         key="seedance_2_fast", label="Seedance 2.0 Fast", provider="seedance",
@@ -104,6 +143,44 @@ VIDEO_MODEL_CAPABILITIES: Mapping[str, VideoModelCapability] = {
         supports_reference_images=True, max_reference_images=9,
         supports_reference_videos=True, max_reference_videos=3,
         supports_audio_input=True,
+    ),
+    "wan_3_prime": VideoModelCapability(
+        key="wan_3_prime", label="Wan 3.0 Video Prime", provider="kie_wan",
+        modes=("text", "first_frame", "first_last", "reference", "edit", "file", "link"),
+        durations=(-1,) + tuple(range(2, 31)),
+        aspect_ratios=("adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"),
+        resolutions=("480P", "720P", "1080P"),
+        supports_start_image=True,
+        supports_end_image=True,
+        supports_reference_images=True,
+        max_reference_images=10,
+        supports_reference_videos=True,
+        max_reference_videos=5,
+        supports_audio_input=True,
+        max_reference_audio=5,
+        supports_generated_audio=True,
+        supports_nsfw_checker=True,
+        supports_auto_duration=True,
+        camera_control_via_prompt=True,
+    ),
+    "wan_3": VideoModelCapability(
+        key="wan_3", label="Wan 3.0 Video", provider="kie_wan",
+        modes=("text", "first_frame", "first_last", "reference", "edit", "file", "link"),
+        durations=(-1,) + tuple(range(2, 31)),
+        aspect_ratios=("adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"),
+        resolutions=("480P", "720P", "1080P"),
+        supports_start_image=True,
+        supports_end_image=True,
+        supports_reference_images=True,
+        max_reference_images=10,
+        supports_reference_videos=True,
+        max_reference_videos=5,
+        supports_audio_input=True,
+        max_reference_audio=5,
+        supports_generated_audio=True,
+        supports_nsfw_checker=True,
+        supports_auto_duration=True,
+        camera_control_via_prompt=True,
     ),
     "grok_imagine": VideoModelCapability(
         key="grok_imagine", label="Grok Imagine", provider="grok",
@@ -122,21 +199,24 @@ VIDEO_MODEL_CAPABILITIES: Mapping[str, VideoModelCapability] = {
         key="veo3", label="Veo 3.1 Quality", provider="veo",
         durations=(6,), aspect_ratios=("16:9", "9:16", "Auto"),
         resolutions=("720p", "1080p", "4k"), supports_start_image=True,
-        supports_end_image=True, supports_generated_audio=True,
+        supports_end_image=True, supports_reference_images=True,
+        max_reference_images=2, supports_generated_audio=True,
         supports_extend=True, supports_upscale=True,
     ),
     "veo3_fast": VideoModelCapability(
         key="veo3_fast", label="Veo 3.1 Fast", provider="veo",
         durations=(6,), aspect_ratios=("16:9", "9:16", "Auto"),
         resolutions=("720p", "1080p", "4k"), supports_start_image=True,
-        supports_end_image=True, supports_generated_audio=True,
+        supports_end_image=True, supports_reference_images=True,
+        max_reference_images=3, supports_generated_audio=True,
         supports_extend=True, supports_upscale=True,
     ),
     "veo3_lite": VideoModelCapability(
         key="veo3_lite", label="Veo 3.1 Lite", provider="veo",
         durations=(6,), aspect_ratios=("16:9", "9:16", "Auto"),
         resolutions=("720p", "1080p", "4k"), supports_start_image=True,
-        supports_end_image=True, supports_generated_audio=True,
+        supports_end_image=True, supports_reference_images=True,
+        max_reference_images=2, supports_generated_audio=True,
         supports_extend=True, supports_upscale=True,
     ),
     "gemini_omni_video": VideoModelCapability(
@@ -164,7 +244,24 @@ VIDEO_MODEL_ALIASES: Mapping[str, str] = {
     "motion_control": "motion_control_v26",
     "kling-2.6/motion-control": "motion_control_v26",
     "kling-3.0/motion-control": "motion_control_v30",
+    "seedance-2.0": "seedance_2",
+    "seedance_2.0": "seedance_2",
+    "bytedance/seedance-2": "seedance_2",
+    "seedance-2.5": "seedance_2_5",
+    "seedance_2.5": "seedance_2_5",
+    "bytedance/seedance-2-5": "seedance_2_5",
+    "seedance-2.0-mini": "seedance_2_mini",
+    "seedance_2.0_mini": "seedance_2_mini",
+    "seedance-2.0-fast": "seedance_2_fast",
+    "seedance_2.0_fast": "seedance_2_fast",
     "gemini_omni": "gemini_omni_video",
+    "wan/3-0-video": "wan_3",
+    "wan3": "wan_3",
+    "wan/3-0-video-prime": "wan_3_prime",
+    "wan-3.0-video-prime": "wan_3_prime",
+    "wan_3.0_video_prime": "wan_3_prime",
+    "wan3_prime": "wan_3_prime",
+    "wan3-video-prime": "wan_3_prime",
 }
 
 

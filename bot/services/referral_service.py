@@ -5,13 +5,17 @@
 должны вызывать функции отсюда, а не дублировать логику.
 """
 
+import html
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+import aiohttp
+
 from bot import db as db_backend
 from bot.config import config
+from bot.partner_policy import record_pending_invite_bonus
 
 
 # ---------------------------------------------------------------------------
@@ -26,6 +30,7 @@ def referral_code_from_start_param(start_param: Any) -> str:
       - remix_ID_ref_CODE    → CODE
       - posts_ID_ref_CODE    → CODE
       - profile_ID_ref_CODE  → CODE (or profile code itself)
+      - prompt_ID_ref_CODE   → CODE
       - prompt_ID            → "" (no referral)
       - start=CODE / startapp=CODE  → CODE
 
@@ -57,8 +62,10 @@ from bot.database import (
     PARTNER_INVITER_BONUS,
     REFERRAL_ANTIFRAUD_BLOCK_CODES,
     REFERRAL_ANTIFRAUD_BLOCK_REFERRER_IDS,
-    REFERRAL_ANTIFRAUD_MAX_PER_HOUR,
+    REFERRAL_ANTIFRAUD_BURST_MAX,
+    REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS,
     REFERRAL_ANTIFRAUD_MAX_PER_DAY,
+    REFERRAL_ANTIFRAUD_MAX_PER_HOUR,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,6 +88,7 @@ VALID_REASONS = frozenset(
         "blocked_referrer",
         "hourly_limit",
         "daily_limit",
+        "burst_autoban",
         "cycle_detected",
         "db_race_lost",
         "invalid_state",
@@ -127,6 +135,92 @@ async def _referral_chain_contains(
     return await _chain_fn(
         db, start_user_id=start_user_id, target_user_id=target_user_id
     )
+
+
+async def _is_referral_burst_limit_reached(
+    db: db_backend.Connection,
+    referrer_id: int,
+) -> bool:
+    if REFERRAL_ANTIFRAUD_BURST_MAX <= 0 or REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS <= 0:
+        return False
+
+    cursor = await db.execute(
+        "SELECT COUNT(*) AS cnt FROM referrals WHERE referrer_id = ? AND created_at >= datetime('now', ?)",
+        (referrer_id, f"-{REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS} seconds"),
+    )
+    count = int((await cursor.fetchone())["cnt"])
+    return count >= REFERRAL_ANTIFRAUD_BURST_MAX - 1
+
+
+async def _autoban_referrer_for_burst(
+    db: db_backend.Connection,
+    referrer_id: int,
+) -> None:
+    await db.execute(
+        """
+        UPDATE users
+        SET is_banned = 1,
+            banned_at = CURRENT_TIMESTAMP,
+            banned_by_telegram_id = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (referrer_id,),
+    )
+
+
+async def _notify_admins_about_referral_burst_autoban(
+    *,
+    referrer_id: int,
+    referrer_telegram_id: int | None,
+    referral_code: str,
+    burst_count: int,
+    window_seconds: int,
+    visitor_telegram_id: int,
+    source: str | None,
+    start_param: str | None,
+) -> None:
+    admin_ids = config.admin_ids
+    bot_token = (config.BOT_TOKEN or "").strip()
+    if not admin_ids or not bot_token:
+        return
+
+    text = (
+        "🚨 <b>Автобан по реферальному антифроду</b>\n\n"
+        f"Партнёр user_id: <code>{referrer_id}</code>\n"
+        f"Telegram ID: <code>{referrer_telegram_id or '—'}</code>\n"
+        f"Рефкод: <code>{html.escape(referral_code)}</code>\n"
+        f"Сработавший порог: <code>{burst_count}</code> за <code>{window_seconds}</code> сек.\n"
+        f"Последний visitor Telegram ID: <code>{visitor_telegram_id}</code>\n"
+        f"Источник: <code>{html.escape(source or '—')}</code>\n"
+        f"start_param: <code>{html.escape(start_param or '—')}</code>"
+    )
+    timeout = aiohttp.ClientTimeout(total=15)
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for admin_id in admin_ids:
+            try:
+                async with session.post(
+                    url,
+                    json={
+                        "chat_id": admin_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    },
+                ) as response:
+                    await response.read()
+                    if response.status >= 400:
+                        logger.warning(
+                            "Failed to notify admin about referral burst autoban: admin_id=%s status=%s",
+                            admin_id,
+                            response.status,
+                        )
+            except Exception:
+                logger.exception(
+                    "Failed to notify admin about referral burst autoban admin_id=%s",
+                    admin_id,
+                )
 
 
 async def _ensure_referral_events_table(db: db_backend.Connection) -> None:
@@ -249,9 +343,9 @@ async def _ensure_partner_commissions_table(db: db_backend.Connection) -> None:
             pass
 
 
-async def init_referral_tables_if_needed() -> None:
+async def init_referral_tables_if_needed(database_path: str | None = None) -> None:
     """Вызывается из init_db() для гарантии, что таблицы есть."""
-    async with db_backend.connect(DATABASE_PATH) as db:
+    async with db_backend.connect(database_path) as db:
         await _ensure_referral_events_table(db)
         await _ensure_partner_commissions_table(db)
         await db.commit()
@@ -410,7 +504,7 @@ async def process_referral_click(
 
         # 1. Ищем реферера по коду
         referrer_cursor = await db.execute(
-            "SELECT id, telegram_id, referral_code FROM users WHERE referral_code = ?",
+            "SELECT id, telegram_id, referral_code, COALESCE(is_banned, 0) AS is_banned FROM users WHERE referral_code = ?",
             (code,),
         )
         referrer_row = await referrer_cursor.fetchone()
@@ -426,6 +520,16 @@ async def process_referral_click(
 
         referrer_id = int(referrer_row["id"])
         referrer_telegram_id = int(referrer_row["telegram_id"])
+        if referrer_row["is_banned"]:
+            result = ReferralResult(
+                clicked_code=code,
+                clicked_referrer_id=referrer_id,
+                referrer_telegram_id=referrer_telegram_id,
+                reason="blocked_referrer",
+                source=source,
+                start_param=start_param,
+            )
+            return await _record_and_commit(result)
 
         # 2. Ищем посетителя
         visitor_cursor = await db.execute(
@@ -594,6 +698,31 @@ async def process_referral_click(
             )
             return await _record_and_commit(result, visitor_user_id)
 
+        if await _is_referral_burst_limit_reached(db, referrer_id):
+            await _autoban_referrer_for_burst(db, referrer_id)
+            burst_count = REFERRAL_ANTIFRAUD_BURST_MAX
+            result = ReferralResult(
+                clicked_code=code,
+                clicked_referrer_id=referrer_id,
+                existing_referrer_id=existing_referrer_id,
+                referred_user_id=visitor_user_id,
+                referrer_telegram_id=referrer_telegram_id,
+                reason="burst_autoban",
+                source=source,
+                start_param=start_param,
+            )
+            await _notify_admins_about_referral_burst_autoban(
+                referrer_id=referrer_id,
+                referrer_telegram_id=referrer_telegram_id,
+                referral_code=code,
+                burst_count=burst_count,
+                window_seconds=REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS,
+                visitor_telegram_id=visitor_telegram_id,
+                source=source,
+                start_param=start_param,
+            )
+            return await _record_and_commit(result, visitor_user_id)
+
         # 9. Cycle detection
         if await _referral_chain_contains(db, start_user_id=referrer_id, target_user_id=visitor_user_id):
             result = ReferralResult(
@@ -638,7 +767,7 @@ async def process_referral_click(
             return await _record_and_commit(result, visitor_user_id)
 
         insert_cursor = await db.execute(
-            "INSERT OR IGNORE INTO referrals (referrer_id, referred_id, bonus_credits) VALUES (?, ?, 3)",
+            "INSERT OR IGNORE INTO referrals (referrer_id, referred_id, bonus_credits) VALUES (?, ?, 0)",
             (referrer_id, visitor_user_id),
         )
         if insert_cursor.rowcount != 1:
@@ -654,11 +783,7 @@ async def process_referral_click(
             )
             return await _record_and_commit(result, visitor_user_id)
 
-        # Начисляем бонус рефереру
-        await db.execute(
-            "UPDATE users SET credits = credits + ?, referral_earned = referral_earned + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (PARTNER_INVITER_BONUS, PARTNER_INVITER_BONUS, referrer_id),
-        )
+        await record_pending_invite_bonus(db, referrer_id, visitor_user_id, PARTNER_INVITER_BONUS)
 
         result = ReferralResult(
             clicked_code=code,
@@ -667,7 +792,7 @@ async def process_referral_click(
             referred_user_id=visitor_user_id,
             attached=True,
             reason="attached",
-            notify_partner=True,
+            notify_partner=False,  # Transactional outbox owns notification delivery.
             referrer_telegram_id=referrer_telegram_id,
             source=source,
             start_param=start_param,
@@ -717,7 +842,7 @@ async def attach_referral_in_transaction(
 
     # Ищем реферера (без фильтра telegram_id — self-ref проверяем ниже)
     referrer_cursor = await db.execute(
-        "SELECT id, telegram_id FROM users WHERE referral_code = ?",
+        "SELECT id, telegram_id, COALESCE(is_banned, 0) AS is_banned FROM users WHERE referral_code = ?",
         (code,),
     )
     referrer_row = await referrer_cursor.fetchone()
@@ -735,6 +860,18 @@ async def attach_referral_in_transaction(
 
     referrer_id = int(referrer_row["id"])
     referrer_telegram_id = int(referrer_row["telegram_id"])
+    if referrer_row["is_banned"]:
+        result = ReferralResult(
+            clicked_code=code,
+            clicked_referrer_id=referrer_id,
+            referred_user_id=visitor_user_id,
+            referrer_telegram_id=referrer_telegram_id,
+            reason="blocked_referrer",
+            source=source,
+            start_param=start_param,
+        )
+        await record_referral_event(result, visitor_telegram_id, visitor_user_id, db=db)
+        return result
 
     # Self-ref
     if referrer_telegram_id == visitor_telegram_id:
@@ -811,6 +948,31 @@ async def attach_referral_in_transaction(
         await record_referral_event(result, visitor_telegram_id, visitor_user_id, db=db)
         return result
 
+    if await _is_referral_burst_limit_reached(db, referrer_id):
+        await _autoban_referrer_for_burst(db, referrer_id)
+        burst_count = REFERRAL_ANTIFRAUD_BURST_MAX
+        result = ReferralResult(
+            clicked_code=code,
+            clicked_referrer_id=referrer_id,
+            referred_user_id=visitor_user_id,
+            referrer_telegram_id=referrer_telegram_id,
+            reason="burst_autoban",
+            source=source,
+            start_param=start_param,
+        )
+        await _notify_admins_about_referral_burst_autoban(
+            referrer_id=referrer_id,
+            referrer_telegram_id=referrer_telegram_id,
+            referral_code=code,
+            burst_count=burst_count,
+            window_seconds=REFERRAL_ANTIFRAUD_BURST_WINDOW_SECONDS,
+            visitor_telegram_id=visitor_telegram_id,
+            source=source,
+            start_param=start_param,
+        )
+        await record_referral_event(result, visitor_telegram_id, visitor_user_id, db=db)
+        return result
+
     # Cycle detection
     if await _referral_chain_contains(db, start_user_id=referrer_id, target_user_id=visitor_user_id):
         result = ReferralResult(
@@ -847,7 +1009,7 @@ async def attach_referral_in_transaction(
         return result
 
     insert_cursor = await db.execute(
-        "INSERT OR IGNORE INTO referrals (referrer_id, referred_id, bonus_credits) VALUES (?, ?, 3)",
+        "INSERT OR IGNORE INTO referrals (referrer_id, referred_id, bonus_credits) VALUES (?, ?, 0)",
         (referrer_id, visitor_user_id),
     )
 
@@ -863,11 +1025,7 @@ async def attach_referral_in_transaction(
         await record_referral_event(result, visitor_telegram_id, visitor_user_id, db=db)
         return result
 
-    # Начисляем бонус рефереру
-    await db.execute(
-        "UPDATE users SET credits = credits + ?, referral_earned = referral_earned + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (PARTNER_INVITER_BONUS, PARTNER_INVITER_BONUS, referrer_id),
-    )
+    await record_pending_invite_bonus(db, referrer_id, visitor_user_id, PARTNER_INVITER_BONUS)
 
     result = ReferralResult(
         clicked_code=code,
@@ -875,7 +1033,7 @@ async def attach_referral_in_transaction(
         referred_user_id=visitor_user_id,
         attached=True,
         reason="attached",
-        notify_partner=True,
+        notify_partner=False,  # Transactional outbox owns notification delivery.
         referrer_telegram_id=referrer_telegram_id,
         source=source,
         start_param=start_param,

@@ -18,6 +18,7 @@ from aiogram.types import (
 from bot import database
 from bot.config import config
 from bot.services.reference_storage_service import save_reference_file
+from bot.trend_user_fields import TrendUserFieldsError, normalize_user_fields_settings
 from bot.utils.validators import detect_explicit_prompt_policy_violation
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,37 @@ class TrendVideoUploadStates(StatesGroup):
     waiting_preview = State()
     waiting_prompt = State()
     confirming = State()
+
+
+def _build_video_generation_settings(model: str) -> dict[str, Any]:
+    normalized_model = str(model or "v3_pro").strip() or "v3_pro"
+    return {
+        "kind": "video",
+        "user_input": "photo",
+        "model": normalized_model,
+        "scenario": "imgtxt",
+        "ratio": "16:9",
+        "duration": 5,
+        "grok_mode": "normal",
+        "grok_resolution": "480p",
+        "veo_generation_type": "IMAGE_2_VIDEO",
+        "veo_translation": True,
+        "veo_resolution": "720p",
+        "veo_seed": None,
+        "veo_watermark": "",
+        "kling_negative_prompt": "",
+        "kling_cfg_scale": 0.5,
+        "omni_resolution": "720p",
+        "omni_seed": None,
+        "omni_audio_ids": [],
+        "omni_character_ids": [],
+        "omni_base_voice": "achernar",
+        "omni_voice_name": "",
+        "omni_voice_description": "",
+        "omni_example_dialogue": "",
+        "omni_character_name": "",
+        "omni_character_audio_ids": [],
+    }
 
 
 def is_video_trend(prompt: dict[str, Any] | None) -> bool:
@@ -513,6 +545,15 @@ async def publish_video_trend(
         return
 
     user = await database.get_or_create_user(callback.from_user.id)
+    try:
+        generation_settings = normalize_user_fields_settings(
+            _build_video_generation_settings(str(data["model"])),
+            prompt=str(data["prompt_text"]),
+        )
+    except TrendUserFieldsError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+
     prompt = await database.create_prompt(
         author_id=user.id,
         prompt_text=str(data["prompt_text"]),
@@ -522,6 +563,7 @@ async def publish_video_trend(
         preview_url=str(data["preview_url"]),
         model=str(data["model"]),
         tags=[TREND_TAG, TREND_VIDEO_TAG],
+        generation_settings=generation_settings,
         is_public=True,
     )
     if not prompt:
@@ -591,6 +633,9 @@ def _install_miniapp_video_submit(miniapp_module: Any) -> None:
                     status=403,
                 )
 
+            if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime"}:
+                return await miniapp_module._miniapp_publish_wan_trend(body, telegram_id, ctx["user"])
+
             title = str(body.get("title", "") or "").strip()
             prompt_text = str(body.get("prompt_text", "") or body.get("prompt", "") or "").strip()
             preview_url = str(body.get("preview_url", "") or "").strip()
@@ -622,6 +667,30 @@ def _install_miniapp_video_submit(miniapp_module: Any) -> None:
             tags = [TREND_TAG]
             if is_video:
                 tags.append(TREND_VIDEO_TAG)
+            for tag in body.get("tags", []) or []:
+                normalized_tag = str(tag or "").strip().lower()
+                if normalized_tag.startswith(("trend-scenario:", "trend-duration:")):
+                    tags.append(normalized_tag)
+            raw_generation_settings = body.get("generation_settings")
+            generation_settings = (
+                dict(raw_generation_settings)
+                if isinstance(raw_generation_settings, dict) and raw_generation_settings
+                else (
+                    _build_video_generation_settings(model)
+                    if is_video
+                    else {}
+                )
+            )
+            try:
+                generation_settings = normalize_user_fields_settings(
+                    generation_settings,
+                    prompt=prompt_text,
+                )
+            except TrendUserFieldsError as exc:
+                return miniapp_module.web.json_response(
+                    {"ok": False, "error": str(exc)},
+                    status=400,
+                )
             prompt = await database.create_prompt(
                 author_id=ctx["user"].id,
                 prompt_text=prompt_text,
@@ -631,6 +700,7 @@ def _install_miniapp_video_submit(miniapp_module: Any) -> None:
                 preview_url=preview_url,
                 model=model,
                 tags=tags,
+                generation_settings=generation_settings,
                 is_public=True,
             )
             if prompt:

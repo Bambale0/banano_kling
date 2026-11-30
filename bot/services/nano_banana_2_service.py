@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -13,6 +14,12 @@ from bot.services.media_input_utils import (
     image_sources_to_data_uris,
     image_sources_to_supported_image_urls,
 )
+from bot.services.neironych_nano_banana_provider import (
+    NeironychNanoBananaProvider,
+    native_client_id,
+)
+from bot.services.nexus_image_provider import NexusImageProvider
+from bot.utils.user_facing_errors import sanitize_provider_log_payload
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +150,7 @@ def _extract_inline_image(result: Dict[str, Any]) -> tuple[bytes, str] | None:
                     ),
                 )
             except Exception:
-                logger.exception(
+                logger.warning(
                     "Nano Banana 2 APIYI returned invalid base64 image data"
                 )
     return None
@@ -260,14 +267,14 @@ class ProviderClient:
                     "Nano Banana 2 POST failed on provider %s: %s - %s",
                     self.base_url,
                     response.status,
-                    body[:1000],
+                    sanitize_provider_log_payload(body[:1000]),
                 )
                 return None
         except Exception as exc:
             logger.warning(
                 "Nano Banana 2 POST error on provider %s: %s",
                 self.base_url,
-                exc,
+                sanitize_provider_log_payload(exc),
             )
             return None
 
@@ -296,7 +303,7 @@ class ProviderClient:
                         "Nano Banana 2 GET failed on provider %s: %s - %s",
                         self.base_url,
                         response.status,
-                        body[:1000],
+                        sanitize_provider_log_payload(body[:1000]),
                     )
                 else:
                     logger.debug(
@@ -308,7 +315,7 @@ class ProviderClient:
             logger.warning(
                 "Nano Banana 2 GET error on provider %s: %s",
                 self.base_url,
-                exc,
+                sanitize_provider_log_payload(exc),
             )
             return None
 
@@ -325,6 +332,24 @@ class NanoBanana2Service:
     ):
         self.primary_provider = primary_provider
         self.fallback_provider = fallback_provider
+        self.neironych_provider: NeironychNanoBananaProvider | None = None
+        self.neironych_primary_enabled = False
+
+    @property
+    def neironych_primary_active(self) -> bool:
+        return bool(self.neironych_primary_enabled and self.neironych_provider and self.neironych_provider.configured)
+
+    async def submit_neironych_primary(
+        self, prompt: str, aspect_ratio: str, resolution: str, image_input: list[str] | None,
+        *, local_task_id: str, before_submit: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict | None:
+        if not self.neironych_primary_active or self.neironych_provider is None:
+            return None
+        clean_prompt, _ = _normalize_apiyi_prompt(prompt)
+        return await self.neironych_provider.submit(
+            clean_prompt, aspect_ratio, _normalize_resolution(resolution), image_input,
+            local_task_id=local_task_id, before_submit=before_submit,
+        )
 
     async def _post(self, endpoint: str, payload: Dict) -> Optional[Dict]:
         response = None
@@ -383,6 +408,10 @@ class NanoBanana2Service:
         else:
             normalized_image_input = []
 
+        if len(normalized_image_input) != len(image_input or []):
+            logger.warning("Nano Banana 2 aborted: incomplete reference transport requested=%s ready=%s",
+                           len(image_input or []), len(normalized_image_input))
+            return None
         if str(model or "").strip() in NANO_BANANA_2_LITE_MODEL_IDS:
             try:
                 logger.info(
@@ -398,7 +427,7 @@ class NanoBanana2Service:
                     callback_url=callback_url,
                 )
             except Exception as exc:
-                logger.error("Nano Banana 2 Lite create_task failed: %s", exc)
+                logger.error("Nano Banana 2 Lite create_task failed: %s", sanitize_provider_log_payload(exc))
                 return None
 
         normalized_resolution = _normalize_resolution(resolution)
@@ -427,22 +456,28 @@ class NanoBanana2Service:
 
         response = await self._post("/api/v1/jobs/createTask", payload)
         if not response or not isinstance(response, dict):
-            logger.error("Nano Banana 2 create_task failed, response=%s", response)
+            logger.error("Nano Banana 2 create_task failed, response=%s", sanitize_provider_log_payload(response))
             return None
         data = response.get("data")
         if not isinstance(data, dict):
             logger.error(
                 "Nano Banana 2 invalid data: %s (full response: %s)",
-                data,
-                response,
+                sanitize_provider_log_payload(data),
+                sanitize_provider_log_payload(response),
             )
             return None
         task_id = data.get("taskId")
         if not task_id:
-            logger.error("No taskId in Nano Banana 2 response: %s", response)
+            logger.error("No taskId in Nano Banana 2 response: %s", sanitize_provider_log_payload(response))
         return task_id
 
     async def get_task_status(self, task_id: str) -> Optional[Dict]:
+        if native_client_id(task_id):
+            return await self.neironych_provider.get_task_status(task_id) if self.neironych_provider else None
+        if hasattr(self.primary_provider, "get_task_status"):
+            primary_status = await self.primary_provider.get_task_status(task_id)
+            if primary_status is not None:
+                return primary_status
         response = await self._get(
             "/api/v1/jobs/recordInfo",
             params={"taskId": task_id},
@@ -451,7 +486,7 @@ class NanoBanana2Service:
             return None
         data = response.get("data")
         if not isinstance(data, dict):
-            logger.warning("Nano Banana 2 status invalid data: %s", data)
+            logger.warning("Nano Banana 2 status invalid data: %s", sanitize_provider_log_payload(data))
             return None
         return data
 
@@ -464,6 +499,8 @@ class NanoBanana2Service:
         output_format: str = "png",
         callback_url: str = None,
         model: str = "nano-banana-2",
+        *, local_task_id: str | None = None,
+        before_submit: Callable[[str], Awaitable[None]] | None = None,
     ) -> Optional[Dict]:
         clean_prompt, stripped = _normalize_apiyi_prompt(prompt)
         if stripped:
@@ -491,6 +528,20 @@ class NanoBanana2Service:
                 else None
             )
 
+        if local_task_id and self.neironych_primary_active:
+            native_result = await self.submit_neironych_primary(
+                clean_prompt, aspect_ratio, resolution, image_input,
+                local_task_id=local_task_id, before_submit=before_submit,
+            )
+            if native_result is not None:
+                return native_result
+            # Only a pre-submission miss is safe to route to KIE.
+            task_id = await self.create_task(
+                clean_prompt, image_input, aspect_ratio, resolution,
+                output_format, callback_url, model=model,
+            )
+            return {"task_id": task_id, "provider": "kie", "provider_model": "nano-banana-2"} if task_id else None
+
         primary_result: Optional[Dict] = None
         if hasattr(self.primary_provider, "generate_image"):
             raw_result = await self.primary_provider.generate_image(
@@ -503,6 +554,8 @@ class NanoBanana2Service:
             if isinstance(raw_result, dict):
                 primary_result = raw_result
                 if raw_result.get("image_bytes"):
+                    return raw_result
+                if raw_result.get("task_id"):
                     return raw_result
                 if not raw_result.get("retryable", True):
                     # A completed provider response (for example a model policy
@@ -537,6 +590,27 @@ class NanoBanana2Service:
                 "provider": "kie",
                 "provider_model": "nano-banana-2",
             }
+
+        if self.fallback_provider is not None and hasattr(
+            self.fallback_provider, "generate_image"
+        ):
+            logger.info(
+                "Nano Banana 2: Kie primary failed; trying Nexus fallback"
+            )
+            fallback_result = await self.fallback_provider.generate_image(
+                clean_prompt,
+                aspect_ratio,
+                resolution,
+                image_input,
+                output_format,
+            )
+            if isinstance(fallback_result, dict):
+                return fallback_result
+            if isinstance(fallback_result, (bytes, bytearray)):
+                return {"image_bytes": bytes(fallback_result)}
+            if fallback_result is not None:
+                return fallback_result
+
         return primary_result
 
     async def wait_for_completion(
@@ -568,7 +642,7 @@ class NanoBanana2Service:
                 logger.error(
                     "Task %s failed: %s",
                     task_id,
-                    status.get("failMsg", "Unknown"),
+                    sanitize_provider_log_payload(status.get("failMsg", "Unknown")),
                 )
                 return None
             await asyncio.sleep(delay)
@@ -626,7 +700,7 @@ class NanoBanana2GeminiProvider:
                     }
                 }
             except Exception:
-                logger.exception(
+                logger.warning(
                     "Nano Banana 2 APIYI failed to parse data URI reference index=%s",
                     index,
                 )
@@ -673,7 +747,7 @@ class NanoBanana2GeminiProvider:
                     }
                 }
         except Exception:
-            logger.exception(
+            logger.warning(
                 "Nano Banana 2 APIYI failed to download reference index=%s",
                 index,
             )
@@ -704,21 +778,15 @@ class NanoBanana2GeminiProvider:
         for index, source in enumerate(requested_references, start=1):
             part = await self._reference_part(session, source, index)
             if part is None:
-                if index == 1:
-                    logger.error(
-                        "Nano Banana 2 APIYI primary reference unavailable; aborting primary request"
-                    )
-                    return {
-                        "error": "APIYI could not load the primary reference image",
-                        "provider": "apiyi",
-                        "provider_model": self.MODEL,
-                        "retryable": True,
-                    }
-                logger.warning(
-                    "Nano Banana 2 APIYI skipped unavailable extra reference index=%s",
-                    index,
+                logger.error(
+                    "Nano Banana 2 APIYI reference unavailable; aborting request index=%s", index
                 )
-                continue
+                return {
+                    "error": "APIYI could not load a required reference image",
+                    "provider": "apiyi",
+                    "provider_model": self.MODEL,
+                    "retryable": True,
+                }
             reference_parts.append(part)
 
         if requested_references and not reference_parts:
@@ -775,7 +843,7 @@ class NanoBanana2GeminiProvider:
                         "Nano Banana 2 APIYI POST failed: status=%s retryable=%s body=%s",
                         response.status,
                         retryable,
-                        body[:1000],
+                        sanitize_provider_log_payload(body[:1000]),
                     )
                     return {
                         "error": f"APIYI HTTP {response.status}",
@@ -838,7 +906,7 @@ class NanoBanana2GeminiProvider:
                     "retryable": not policy_failure,
                 }
         except Exception as exc:
-            logger.warning("Nano Banana 2 APIYI provider error: %s", exc)
+            logger.warning("Nano Banana 2 APIYI provider error: %s", sanitize_provider_log_payload(exc))
             return {
                 "error": f"APIYI transport error: {type(exc).__name__}",
                 "provider": "apiyi",
@@ -851,31 +919,34 @@ class NanoBanana2GeminiProvider:
             await self._session.close()
 
 
-# APIYI remains the preferred provider by product decision. Existing environment
-# variable names are retained for deployment compatibility.
+# Kie.ai stays primary. Nexus is a technical fallback only.
 _kie_provider = ProviderClient(
     api_key=config.KIE_AI_API_KEY or config.NANOBANANA_API_KEY,
     base_url="https://api.kie.ai",
 )
 
-_apiyi_provider = None
-if config.NANOBANANA2_FALLBACK_API_KEY and config.NANOBANANA2_FALLBACK_BASE_URL:
-    _apiyi_provider = NanoBanana2GeminiProvider(
-        api_key=config.NANOBANANA2_FALLBACK_API_KEY,
-        base_url=config.NANOBANANA2_FALLBACK_BASE_URL,
+nexus_api_key = str(getattr(config, "NEXUS_API_KEY", "") or "").strip()
+_nexus_provider = (
+    NexusImageProvider(
+        api_key=nexus_api_key,
+        model_name="nano-banana-2",
+        base_url=getattr(config, "NEXUS_API_BASE_URL", "https://nexusapi.dev"),
+        timeout_seconds=getattr(config, "NEXUS_API_TIMEOUT_SECONDS", 600),
+        poll_interval_seconds=getattr(config, "NEXUS_API_POLL_INTERVAL_SECONDS", 5),
+        max_references=MAX_IMAGE_INPUTS,
     )
+    if nexus_api_key
+    else None
+)
 
-if _apiyi_provider:
-    logger.info(
-        "Nano Banana 2: using APIYI model %s as primary, Kie.ai as technical fallback",
-        APIYI_MODEL,
-    )
+if _nexus_provider:
+    logger.info("Nano Banana 2: using Kie.ai as primary, Nexus as technical fallback")
     nano_banana_2_service = NanoBanana2Service(
-        primary_provider=_apiyi_provider,
-        fallback_provider=_kie_provider,
+        primary_provider=_kie_provider,
+        fallback_provider=_nexus_provider,
     )
 else:
-    logger.info("Nano Banana 2: APIYI is not configured; using Kie.ai")
+    logger.info("Nano Banana 2: Nexus is not configured; using Kie.ai only")
     nano_banana_2_service = NanoBanana2Service(
         primary_provider=_kie_provider,
         fallback_provider=None,

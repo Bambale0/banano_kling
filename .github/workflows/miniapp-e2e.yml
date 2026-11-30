@@ -16,7 +16,12 @@ permissions:
 
 jobs:
   browser-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    # Browser binaries and signed OS libraries are preinstalled at the exact
+    # Playwright version locked by frontend/miniapp-v0/package-lock.json.
+    # Avoid the flaky, slow hosted-runner apt mirror without skipping E2E.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
       run:
         working-directory: frontend/miniapp-v0
@@ -28,8 +33,14 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/miniapp-v0/package-lock.json
 
+      - name: Pin npm CLI with current audit client
+        run: npm install --global npm@12.0.2
+
       - name: Install locked application and E2E dependencies
-        run: npm ci
+        run: npm ci --no-audit --fund=false
+
+      - name: Verify private security fix and original upstream advisories
+        run: npm run security:picomatch
 
       - name: Block high-severity dependency vulnerabilities
         run: npm audit --audit-level=high
@@ -40,8 +51,12 @@ jobs:
       - name: Build production Mini App
         run: npm run build
 
-      - name: Install locked Chromium runtime
-        run: npx playwright install --with-deps chromium
+      - name: Verify signed Ubuntu apt mirror fallback fixture
+        run: bash ../../scripts/ci/test-prepare-ubuntu-apt.sh
+
+      - name: Verify Chromium and WebKit runtimes
+        timeout-minutes: 10
+        run: npx playwright install chromium webkit
 
       - name: Prepare mounted static export
         run: |
@@ -49,8 +64,32 @@ jobs:
           mkdir -p .e2e-server/mini-app
           cp -R out/. .e2e-server/mini-app/
 
-      - name: Run critical browser flows
-        run: node e2e/critical-flows.mjs
+      - name: Verify shared-account administrator preview
+        run: node e2e/shared-account-preview.mjs
+
+      - name: Run critical browser and iOS share flows
+        env:
+          ASTRO_QA_SCREENSHOTS: .qa/astro
+        run: |
+          mkdir -p .qa/astro
+          node e2e/payment-browser.mjs
+          node e2e/critical-flows.mjs
+          node e2e/repeat-personalization.mjs
+          node e2e/trend-share-clipboard.mjs
+          node e2e/trend-category-showcase.mjs
+          node e2e/bot-start-gate.mjs
+          node e2e/bot-start-genjutsu.mjs
+          BOT_WRITE_NATIVE_E2E=1 node e2e/bot-start-media-targets.mjs
+          BOT_WRITE_NATIVE_E2E=1 BOT_WRITE_E2E_BROWSER=webkit node e2e/bot-start-media-targets.mjs
+          BOT_START_E2E_BROWSER=webkit BOT_START_CONSENT_ONLY=1 node e2e/bot-start-gate.mjs
+
+      - name: Upload Astro UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astro-ui-preview
+          path: frontend/miniapp-v0/.qa/astro/*.png
+          if-no-files-found: ignore
 
       - name: Capture locked dependency audit report
         if: always()

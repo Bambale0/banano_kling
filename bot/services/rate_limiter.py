@@ -11,6 +11,7 @@ Config:
 """
 
 import asyncio
+import ipaddress
 import logging
 import os
 import time
@@ -24,11 +25,19 @@ DEFAULT_RPM = 120
 WINDOW_SEC = 60
 CLEANUP_INTERVAL = 300  # 5 min
 
-_whitelist = set(
+# Telegram Bot API webhook delivery IP ranges published at
+# https://core.telegram.org/bots/webhooks (not general Telegram CDN IPs).
+_TELEGRAM_WEBHOOK_NETWORKS = (
+    ipaddress.ip_network("149.154.160.0/20"),
+    ipaddress.ip_network("91.108.4.0/22"),
+)
+
+
+_whitelist = {
     ip.strip()
     for ip in os.environ.get("RATE_LIMIT_WHITELIST", "").split(",")
     if ip.strip()
-)
+}
 
 
 class _SlidingWindowCounter:
@@ -68,6 +77,54 @@ _counters: dict[str, _SlidingWindowCounter] = defaultdict(_SlidingWindowCounter)
 _rate_limit = int(os.environ.get("RATE_LIMIT_RPM", str(DEFAULT_RPM)))
 
 
+def _is_verified_telegram_webhook_source(request: web.Request) -> bool:
+    """Exempt only Telegram's webhook delivery IPs, never caller-supplied XFF.
+
+    Production Nginx overwrites X-Real-IP with its actual remote_addr and
+    the aiohttp backend listens on loopback only. X-Forwarded-For can be
+    supplied by an arbitrary caller, so it must NOT authorize exemption.
+    """
+    if request.method != "POST":
+        return False
+
+    from bot.config import config
+
+    webhook_path = (config.WEBHOOK_PATH or "/telegram/webhook").strip()
+    webhook_path = webhook_path if webhook_path.startswith("/") else f"/{webhook_path}"
+    if request.path != webhook_path:
+        return False
+
+    try:
+        real_ip = ipaddress.ip_address(
+            request.headers.get("X-Real-IP", "").strip()
+        )
+    except ValueError:
+        return False
+    return any(real_ip in subnet for subnet in _TELEGRAM_WEBHOOK_NETWORKS)
+
+
+def _is_exempt_request(request: web.Request) -> bool:
+    """Return True for routes that must not consume the API request budget.
+
+    Static/media GETs can fan out into dozens of parallel browser requests and
+    should never throttle the authenticated API calls that actually mutate or
+    load user state.
+    """
+    path = request.path
+    if _is_verified_telegram_webhook_source(request):
+        return True
+    if request.method == "GET":
+        if path == "/health":
+            return True
+        if path.startswith("/uploads/"):
+            return True
+        if path == "/mini-app" or (
+            path.startswith("/mini-app/") and not path.startswith("/mini-app/api/")
+        ):
+            return True
+    return False
+
+
 def _client_ip(request: web.Request) -> str:
     """Extract client IP from headers, falling back to remote address."""
     forwarded = request.headers.get("X-Forwarded-For", "")
@@ -92,6 +149,7 @@ async def rate_limiter_middleware(
     Exempts:
     - Health endpoint (GET /health)
     - HMAC-protected internal admin API (it has its own network allowlist)
+    - Telegram webhook POSTs from the published Telegram delivery networks
     - IPs in RATE_LIMIT_WHITELIST
     """
     if request.path.startswith("/internal/admin/"):
@@ -101,8 +159,8 @@ async def rate_limiter_middleware(
 
     client_ip = _client_ip(request)
 
-    # Exempt health check and whitelisted IPs
-    if request.method == "GET" and request.path == "/health":
+    # Exempt non-API fan-out traffic and whitelisted IPs.
+    if _is_exempt_request(request):
         return await handler(request)
     if client_ip in _whitelist:
         return await handler(request)

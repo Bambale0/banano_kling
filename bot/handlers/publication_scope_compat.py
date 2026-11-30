@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.abc
 import importlib.machinery
+import json
 import logging
 import sys
-from datetime import datetime, timezone
+import uuid
+from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from aiogram import F, Router, types
 from aiogram.exceptions import TelegramBadRequest
@@ -18,6 +22,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="publication_scope_compat")
 
 _SCHEMA_READY_PATHS: set[str] = set()
+_SCHEMA_READY_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _INSTALLED = False
 _MINIAPP_HOOK_INSTALLED = False
 _COMMON_PATCHED = False
@@ -63,22 +68,71 @@ def _generation_row_to_card_scoped(*args, **kwargs):
     return _with_publication_scope(_ORIGINAL_GENERATION_ROW_TO_CARD(*args, **kwargs), row)
 
 
+def _schema_ready_lock() -> asyncio.Lock:
+    """Only one request per loop may initialize publication schema."""
+    loop = asyncio.get_running_loop()
+    lock = _SCHEMA_READY_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SCHEMA_READY_LOCKS[loop] = lock
+    return lock
+
+
 async def _ensure_publication_scope_schema() -> None:
     database_path = str(database.DATABASE_PATH)
     if database_path in _SCHEMA_READY_PATHS:
         return
 
+    async with _schema_ready_lock():
+        if database_path in _SCHEMA_READY_PATHS:
+            return
+        await _prepare_publication_scope_schema(database_path)
+
+
+async def _prepare_publication_scope_schema(database_path: str) -> None:
     async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
         migrations = (
-            "ALTER TABLE generation_tasks ADD COLUMN is_profile_visible BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE generation_tasks ADD COLUMN profile_published_at TIMESTAMP",
+            ("is_profile_visible", "ALTER TABLE generation_tasks ADD COLUMN is_profile_visible BOOLEAN DEFAULT FALSE"),
+            ("profile_published_at", "ALTER TABLE generation_tasks ADD COLUMN profile_published_at TIMESTAMP"),
+            ("feed_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_reference_selection TEXT"),
+            ("feed_repeat_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_repeat_reference_selection TEXT"),
         )
-        for statement in migrations:
-            try:
-                await db.execute(statement)
-            except db_backend.OperationalError:
-                # The compatibility layer is loaded on every start. Existing columns are expected.
-                logger.debug("Publication scope column already exists: %s", statement)
+        existing: set[str] = set()
+        postgres = db_backend.is_postgres()
+        if postgres:
+            # Avoid AccessExclusiveLock convoys: concurrent authenticated Mini App
+            # requests must never repeat ALTER TABLE against an existing schema.
+            cursor = await db.execute(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'generation_tasks'
+                  AND column_name IN (
+                      'is_profile_visible', 'profile_published_at',
+                      'feed_reference_selection', 'feed_repeat_reference_selection'
+                  )
+                """
+            )
+            existing = {str(row[0]) for row in await cursor.fetchall()}
+            if all(name in existing for name, _ in migrations):
+                _SCHEMA_READY_PATHS.add(database_path)
+                return
+
+        for column, statement in migrations:
+            if postgres:
+                if column in existing:
+                    continue
+                # New installs still receive the required columns, but only
+                # genuinely missing columns require an exclusive DDL lock.
+                await db.execute(
+                    "DO $$ BEGIN " + statement
+                    + "; EXCEPTION WHEN duplicate_column THEN NULL; END $$;"
+                )
+            else:
+                try:
+                    await db.execute(statement)
+                except db_backend.OperationalError:
+                    logger.debug("Publication scope column already exists: %s", statement)
 
         await db.execute(
             """
@@ -172,6 +226,9 @@ async def _profile_card(
     )
     if not row:
         return None
+    from bot.trend_task_privacy import recipe_privacy_rows
+
+    row = (await recipe_privacy_rows([row]))[0]
     card = database._generation_row_to_card(
         row,
         viewer_user_id=viewer_user_id,
@@ -197,7 +254,7 @@ async def get_user_profile_generations(
     if profile_visible_only:
         visibility_clause = "(COALESCE(gt.is_profile_visible, 0) = 1 OR gt.is_public_feed = 1)"
     if include_unpublished_owned:
-        visibility_clause = "gt.source_feed_gen_id IS NULL"
+        visibility_clause = "1=1"
 
     async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
         db.row_factory = db_backend.Row
@@ -239,6 +296,9 @@ async def get_user_profile_generations(
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
 
+    from bot.trend_task_privacy import recipe_privacy_rows
+
+    rows = await recipe_privacy_rows(rows)
     cards: list[dict[str, Any]] = []
     for row in rows:
         card = database._generation_row_to_card(
@@ -258,20 +318,41 @@ async def share_to_feed_scoped(
     *,
     prompt_visible: bool = False,
     references_visible: bool = False,
+    reference_image_indices: list[int] | None = None,
+    reference_video_indices: list[int] | None = None,
+    repeat_reference_image_indices: list[int] | None = None,
+    repeat_reference_video_indices: list[int] | None = None,
     blurred: bool | None = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
 ) -> dict[str, Any] | None:
     await _ensure_publication_scope_schema()
-    return await _ORIGINAL_SHARE_TO_FEED(
+    legacy_card = await _ORIGINAL_SHARE_TO_FEED(
         gen_id,
         user_id,
         prompt_visible=prompt_visible,
         references_visible=references_visible,
+        reference_image_indices=reference_image_indices,
+        reference_video_indices=reference_video_indices,
+        repeat_reference_image_indices=repeat_reference_image_indices,
+        repeat_reference_video_indices=repeat_reference_video_indices,
         blurred=blurred,
         publication_scope=publication_scope,
         adult_content=adult_content,
     )
+    if not legacy_card:
+        return legacy_card
+
+    # The underlying database write still returns the pre-scope card shape.
+    # Re-read the row after publication so every caller receives authoritative
+    # profile/feed flags regardless of import order or compatibility wrappers.
+    identifier = legacy_card.get("id") or gen_id
+    scoped_card = await _profile_card(
+        identifier,
+        viewer_user_id=user_id,
+        require_visible=True,
+    )
+    return scoped_card or legacy_card
 
 
 async def share_to_profile(
@@ -280,21 +361,66 @@ async def share_to_profile(
     *,
     prompt_visible: bool = False,
     references_visible: bool = False,
+    reference_image_indices: list[int] | None = None,
+    reference_video_indices: list[int] | None = None,
+    repeat_reference_image_indices: list[int] | None = None,
+    repeat_reference_video_indices: list[int] | None = None,
     blurred: bool | None = None,
 ) -> dict[str, Any] | None:
     await _ensure_publication_scope_schema()
     async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
         db.row_factory = db_backend.Row
+        from bot.services.wan3_prime_result_retention import lock_publication
+
+        await lock_publication(db, gen_id, user_id)
         row = await database._fetch_generation_row(db, gen_id, user_id=user_id)
         if (
             not row
             or row["type"] not in database.FEED_PUBLIC_TYPES
             or row["status"] != "completed"
             or not row["result_url"]
-            or row["source_feed_gen_id"] is not None
             or not database._feed_result_urls(row)
         ):
             return None
+
+        from bot.trend_task_privacy import recipe_privacy_rows
+
+        row = (await recipe_privacy_rows([row]))[0]
+        request_data = database._parse_json_dict(row["request_data"])
+        image_candidates = database._feed_reference_image_candidates(request_data)
+        video_candidates = database._feed_reference_video_candidates(request_data)
+        image_indices = database._validated_reference_indices(
+            reference_image_indices,
+            len(image_candidates),
+        )
+        video_indices = database._validated_reference_indices(
+            reference_video_indices,
+            len(video_candidates),
+        )
+        selected_images = [
+            image_candidates[index]
+            for index in image_indices
+            if database._is_feed_result_url_available(row, image_candidates[index])
+        ]
+        selected_videos = [
+            video_candidates[index]
+            for index in video_indices
+            if database._is_feed_result_url_available(row, video_candidates[index])
+        ]
+        reference_selection = json.dumps(
+            {"images": selected_images, "videos": selected_videos},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        repeat_reference_selection = database._repeat_reference_selection_for_publication(
+            row,
+            repeat_reference_image_indices,
+            repeat_reference_video_indices,
+        )
+        from bot.repeat_personalization import validate_saved_catalog_slots
+
+        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = database._generation_result_urls(row)
         result_url = row["result_url"]
@@ -304,13 +430,11 @@ async def share_to_profile(
 
             persisted = await persist_feed_result_urls(result_urls)
             if persisted:
-                import json
-
                 result_url = persisted[0]
                 result_urls_json = json.dumps(persisted, ensure_ascii=False)
 
         next_blurred = database.generation_feed_blurred(row) if blurred is None else bool(blurred)
-        published_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(
+        published_at = datetime.now(UTC).replace(tzinfo=None).isoformat(
             sep=" ", timespec="microseconds"
         )
         await db.execute(
@@ -322,6 +446,8 @@ async def share_to_profile(
                 feed_published_at = NULL,
                 feed_prompt_visible = ?,
                 feed_references_visible = ?,
+                feed_reference_selection = ?,
+                feed_repeat_reference_selection = ?,
                 feed_blurred = ?,
                 result_url = ?,
                 result_urls = COALESCE(?, result_urls),
@@ -332,6 +458,8 @@ async def share_to_profile(
                 published_at,
                 int(bool(prompt_visible)),
                 int(bool(references_visible)),
+                reference_selection,
+                repeat_reference_selection,
                 int(next_blurred),
                 result_url,
                 result_urls_json,
@@ -342,6 +470,23 @@ async def share_to_profile(
         internal_id = row["id"]
 
     return await _profile_card(internal_id, viewer_user_id=user_id)
+
+
+async def _clear_repeat_fields_in_transaction(db, generation_id: int, actor_user_id: int) -> None:
+    # Update existing configuration only; rotate the revision to defeat stale
+    # publication compensation, even while the preview is disabled.
+    if db_backend.is_postgres():
+        await db.execute("SELECT id FROM generation_tasks WHERE id = ? FOR UPDATE", (generation_id,))
+    await db.execute(
+        """
+        UPDATE generation_repeat_personalization
+        SET fields_json = '[]', write_token = ?,
+            updated_by_telegram_id = (SELECT telegram_id FROM users WHERE id = ?),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE generation_id = ?
+        """,
+        (uuid.uuid4().hex, actor_user_id, generation_id),
+    )
 
 
 async def remove_from_feed_scoped(
@@ -363,6 +508,7 @@ async def remove_from_feed_scoped(
             return False
 
         if allow_any_user:
+            await _clear_repeat_fields_in_transaction(db, row["id"], user_id)
             await db.execute(
                 """
                 UPDATE generation_tasks
@@ -399,17 +545,24 @@ async def remove_publication(gen_id: int | str, user_id: int) -> bool:
         row = await database._fetch_generation_row(db, gen_id, user_id=user_id)
         if not row:
             return False
+        await _clear_repeat_fields_in_transaction(db, row["id"], user_id)
+        revoked_grant = None
+        if row["type"] == "video":
+            # A typed tombstone also revokes historical publication selections;
+            # a later legacy republish cannot resurrect the old retained slots.
+            revoked_grant = json.dumps({"version": 1, "images": [], "videos": []})
         await db.execute(
             """
             UPDATE generation_tasks
             SET is_public_feed = 0,
                 is_profile_visible = 0,
+                feed_repeat_reference_selection = ?,
                 feed_published_at = NULL,
                 profile_published_at = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (row["id"],),
+            (revoked_grant, row["id"]),
         )
         await db.commit()
         return True
@@ -605,7 +758,7 @@ async def choose_publication_scope(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("feedpub_"))
 async def publish_to_public_feed(callback: types.CallbackQuery):
     task_id = (callback.data or "").replace("feedpub_", "", 1)
-    user, task = await _task_and_user(callback, task_id)
+    _user, task = await _task_and_user(callback, task_id)
     if not task:
         await callback.answer("Генерация не найдена", show_alert=True)
         return
@@ -621,7 +774,7 @@ async def publish_to_public_feed(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("profilepub_"))
 async def publish_only_to_profile(callback: types.CallbackQuery):
     task_id = (callback.data or "").replace("profilepub_", "", 1)
-    user, task = await _task_and_user(callback, task_id)
+    _user, task = await _task_and_user(callback, task_id)
     if not task:
         await callback.answer("Генерация не найдена", show_alert=True)
         return
@@ -759,7 +912,39 @@ def install_common_publication_scope_compat(common_module) -> None:
     _COMMON_PATCHED = True
 
 
+def _validate_catalog_publication(source, fields, image_indices, video_indices):
+    if source.get("type") != "video" or not any(field.get("image_choices") for field in fields):
+        return
+    from bot.repeat_personalization import validate_catalog_slots
+
+    grant = database._repeat_reference_selection_for_publication(
+        source, image_indices, video_indices,
+    )
+    validate_catalog_slots(source, fields, grant)
+
+
 async def _miniapp_generation_share_scoped(module, request):
+    repeat_rollback = None
+
+    async def rollback_repeat_change():
+        nonlocal repeat_rollback
+        if repeat_rollback is None:
+            return
+        rollback_module, generation_id, expected_token, previous_fields, actor_id = repeat_rollback
+        repeat_rollback = None
+        try:
+            await rollback_module.restore_repeat_fields_if_current(
+                generation_id,
+                expected_token=expected_token,
+                previous_fields=previous_fields,
+                actor_telegram_id=actor_id,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to restore repeat personalization after publication failure: generation_id=%s",
+                generation_id,
+            )
+
     try:
         body = await module._miniapp_payload(request)
         init_data = body.get("init_data", "")
@@ -773,6 +958,20 @@ async def _miniapp_generation_share_scoped(module, request):
             body.get("references_visible", body.get("feed_references_visible")),
             False,
         )
+        reference_image_indices = module._optional_reference_indices(
+            body,
+            "reference_image_indices",
+        )
+        reference_video_indices = module._optional_reference_indices(
+            body,
+            "reference_video_indices",
+        )
+        repeat_reference_image_indices = module._optional_reference_indices(
+            body, "repeat_reference_image_indices",
+        )
+        repeat_reference_video_indices = module._optional_reference_indices(
+            body, "repeat_reference_video_indices",
+        )
         blurred = None
         if "blurred" in body or "feed_blurred" in body:
             blurred = module._payload_bool(
@@ -780,19 +979,94 @@ async def _miniapp_generation_share_scoped(module, request):
                 False,
             )
 
-        _telegram_id, ctx = await module._get_user_context(
+        telegram_id, ctx = await module._get_user_context(
             request.app,
             init_data,
             body.get("start_param_fallback"),
         )
         user_id = ctx["user"].id
+        owner_task = None
+        pending_repeat_fields = None
+        if "repeat_user_fields" in body:
+            if scope in {"private", "none", "hidden"}:
+                return module.web.json_response(
+                    {"ok": False, "error": "Параметры повтора нельзя менять при снятии публикации"},
+                    status=400,
+                )
+            if not module._repeat_personalization_allowed(telegram_id):
+                return module.web.json_response(
+                    {"ok": False, "error": "Настройка повторов сейчас недоступна. Попробуйте позже."},
+                    status=403,
+                )
+            owner_task = await database.get_generation_task_payload(gen_id, user_id=user_id)
+            if not owner_task:
+                return module.web.json_response(
+                    {"ok": False, "error": "Задача не найдена"}, status=404,
+                )
+            source_prompt = str(owner_task.get("prompt") or "").strip()
+            if not source_prompt:
+                return module.web.json_response(
+                    {"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400,
+                )
+            pending_repeat_fields = module.normalize_repeat_fields(
+                body.get("repeat_user_fields"), prompt=source_prompt,
+            )
+            from bot.repeat_personalization import repeat_image_mode_supported
+
+            if any(field.get("image_choices") for field in pending_repeat_fields) and not repeat_image_mode_supported(owner_task):
+                return module.web.json_response({"ok": False, "error": "Изображения вариантов недоступны в режиме этой работы. Используйте режим референсов."}, status=400)
+            _validate_catalog_publication(
+                owner_task, pending_repeat_fields,
+                repeat_reference_image_indices, repeat_reference_video_indices,
+            )
+            generation_id = int(owner_task["id"])
+            if pending_repeat_fields:
+                write_token, previous_fields = await module.save_repeat_fields(
+                    generation_id,
+                    pending_repeat_fields,
+                    actor_telegram_id=telegram_id,
+                )
+            else:
+                write_token, previous_fields = await module.clear_repeat_fields(
+                    generation_id,
+                    actor_telegram_id=telegram_id,
+                )
+            repeat_rollback = (
+                module, generation_id, write_token, previous_fields, telegram_id,
+            )
+
+        if ("repeat_user_fields" not in body and scope not in {"private", "none", "hidden"}
+                and (repeat_reference_image_indices is not None or repeat_reference_video_indices is not None)):
+            owner_task = await database.get_generation_task_payload(gen_id, user_id=user_id)
+            if owner_task and owner_task.get("type") == "video":
+                from bot.repeat_personalization import get_repeat_fields
+
+                _validate_catalog_publication(
+                    owner_task, await get_repeat_fields(int(owner_task["id"])),
+                    repeat_reference_image_indices, repeat_reference_video_indices,
+                )
+
+        async def finish_repeat_change(card):
+            nonlocal repeat_rollback
+            repeat_rollback = None
+            if pending_repeat_fields:
+                card["repeat_user_fields"] = module.public_repeat_fields(pending_repeat_fields)
+            elif pending_repeat_fields == []:
+                card.pop("repeat_user_fields", None)
+            return card
 
         async def with_publication_link(card):
             me = await request.app["bot"].get_me()
             referral_code = str(card.get("author_referral_code") or "").strip().upper()
+            link_kwargs = module._miniapp_link_kwargs(ctx)
             card["publication_link"] = (
-                module.build_feed_link(me.username, card["id"], referral_code)
-                if me.username
+                module.build_feed_link(
+                    me.username,
+                    card["id"],
+                    referral_code,
+                    **link_kwargs,
+                )
+                if me.username or link_kwargs.get("platform") == "vk"
                 else module.config.mini_app_url
             )
             return card
@@ -803,13 +1077,19 @@ async def _miniapp_generation_share_scoped(module, request):
                 user_id,
                 prompt_visible=prompt_visible,
                 references_visible=references_visible,
+                reference_image_indices=reference_image_indices,
+                reference_video_indices=reference_video_indices,
+                repeat_reference_image_indices=repeat_reference_image_indices,
+                repeat_reference_video_indices=repeat_reference_video_indices,
                 blurred=blurred,
             )
             if not card:
+                await rollback_repeat_change()
                 return module.web.json_response(
                     {"ok": False, "error": "Нельзя добавить эту генерацию в профиль"},
                     status=403,
                 )
+            card = await finish_repeat_change(card)
             card = await with_publication_link(card)
             _invalidate_publication_caches()
             return module.web.json_response(
@@ -828,19 +1108,29 @@ async def _miniapp_generation_share_scoped(module, request):
             user_id,
             prompt_visible=prompt_visible,
             references_visible=references_visible,
+            reference_image_indices=reference_image_indices,
+            reference_video_indices=reference_video_indices,
+            repeat_reference_image_indices=repeat_reference_image_indices,
+            repeat_reference_video_indices=repeat_reference_video_indices,
             blurred=blurred,
         )
         if not card:
+            await rollback_repeat_change()
             return module.web.json_response(
                 {"ok": False, "error": "Нельзя опубликовать эту генерацию в ленту"},
                 status=403,
             )
+        card = await finish_repeat_change(card)
         card = await with_publication_link(card)
         _invalidate_publication_caches()
         return module.web.json_response(
             {"ok": True, "feed_item": card, "publication_scope": "feed"}
         )
+    except ValueError as error:
+        await rollback_repeat_change()
+        return module.web.json_response({"ok": False, "error": str(error)}, status=400)
     except Exception as error:  # noqa: BLE001 - API boundary converts unexpected failures to JSON
+        await rollback_repeat_change()
         return module._miniapp_error_response(
             error,
             log_message="Mini App scoped generation publication failed",

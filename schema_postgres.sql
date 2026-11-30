@@ -10,7 +10,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
     telegram_id BIGINT UNIQUE NOT NULL,
-    credits INTEGER DEFAULT 0,
+    credits NUMERIC(12, 4) DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     referral_code TEXT,
@@ -34,6 +34,43 @@ CREATE TABLE IF NOT EXISTS users (
     banned_by_telegram_id BIGINT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referral_code);
+
+-- ============================================================
+-- SEEDANCE CREATOR TARIFF (independent of users/admin privileges)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS creator_tariff_memberships (
+    telegram_id BIGINT PRIMARY KEY REFERENCES users(telegram_id),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    updated_by_telegram_id BIGINT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS creator_tariff_audit (
+    id TEXT PRIMARY KEY,
+    actor_telegram_id BIGINT NOT NULL,
+    target_telegram_id BIGINT,
+    event_type TEXT NOT NULL,
+    before_state TEXT NOT NULL,
+    after_state TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_creator_tariff_audit_target
+    ON creator_tariff_audit(target_telegram_id, created_at);
+CREATE OR REPLACE FUNCTION creator_tariff_audit_append_only()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'creator tariff audit is append-only';
+END;
+$$;
+DO $$ BEGIN
+IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgname = 'creator_tariff_audit_append_only_guard'
+    AND tgrelid = 'creator_tariff_audit'::regclass
+) THEN
+    CREATE TRIGGER creator_tariff_audit_append_only_guard
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON creator_tariff_audit
+    FOR EACH STATEMENT EXECUTE FUNCTION creator_tariff_audit_append_only();
+END IF;
+END $$;
 
 -- ============================================================
 -- INTERNAL ADMIN COMMAND LEDGER
@@ -74,6 +111,11 @@ CREATE TABLE IF NOT EXISTS transactions (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor (
+    scope TEXT PRIMARY KEY,
+    last_transaction_id BIGINT NOT NULL
+);
+
 -- ============================================================
 -- GENERATION TASKS
 -- ============================================================
@@ -104,6 +146,7 @@ CREATE TABLE IF NOT EXISTS generation_tasks (
     shares_count INTEGER DEFAULT 0,
     feed_prompt_visible BOOLEAN DEFAULT FALSE,
     feed_references_visible BOOLEAN DEFAULT FALSE,
+    feed_repeat_reference_selection TEXT,
     feed_blurred BOOLEAN DEFAULT FALSE,
     feed_published_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -271,6 +314,7 @@ CREATE TABLE IF NOT EXISTS user_prompts (
     preview_url TEXT,
     model TEXT,
     tags TEXT DEFAULT '[]',
+    generation_settings TEXT DEFAULT '{}',
     likes INTEGER DEFAULT 0,
     uses_count INTEGER DEFAULT 0,
     is_public BOOLEAN DEFAULT TRUE,
@@ -289,6 +333,105 @@ CREATE TABLE IF NOT EXISTS user_prompts (
 CREATE INDEX IF NOT EXISTS idx_user_prompts_status ON user_prompts(status, is_public, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_user_prompts_author_status ON user_prompts(author_id, status);
 CREATE INDEX IF NOT EXISTS idx_user_prompts_source_generation ON user_prompts(source_generation_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_prompts_seedance_trend_source_unique
+    ON user_prompts(source_generation_id)
+    WHERE source_generation_id IS NOT NULL
+      AND status != 'deactivated'
+      AND tags LIKE '%"seedance-private-references"%';
+
+CREATE TABLE IF NOT EXISTS trend_reference_assets (
+    id BIGSERIAL PRIMARY KEY,
+    prompt_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+    media_type TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    source_position INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT 'fixed_hidden',
+    file_url TEXT NOT NULL,
+    file_hash TEXT NOT NULL,
+    mime_type TEXT,
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    label TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP,
+    UNIQUE(prompt_id, media_type, position),
+    UNIQUE(prompt_id, media_type, file_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_trend_reference_assets_prompt_type_position
+    ON trend_reference_assets(prompt_id, media_type, position);
+
+CREATE TABLE IF NOT EXISTS trend_run_claims (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    trend_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+    client_request_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'processing',
+    task_id TEXT,
+    http_status INTEGER,
+    response_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, trend_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trend_run_claims_status_updated
+    ON trend_run_claims(status, updated_at);
+
+-- Trend showcase folders (independent from generation media category).
+CREATE TABLE IF NOT EXISTS trend_categories (
+    id BIGSERIAL PRIMARY KEY,
+    title TEXT NOT NULL,
+    emoji TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_visible INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_trend_categories_order ON trend_categories(sort_order, id);
+CREATE TABLE IF NOT EXISTS trend_category_items (
+    category_id BIGINT NOT NULL REFERENCES trend_categories(id) ON DELETE CASCADE,
+    prompt_id BIGINT NOT NULL REFERENCES user_prompts(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    badge TEXT NOT NULL DEFAULT '',
+    badge_until TEXT,
+    PRIMARY KEY (category_id, prompt_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trend_category_items_order
+    ON trend_category_items(category_id, sort_order, prompt_id);
+CREATE INDEX IF NOT EXISTS idx_trend_category_items_prompt ON trend_category_items(prompt_id);
+
+-- Immutable history of catalog configuration edits (no secret trend content).
+CREATE TABLE IF NOT EXISTS trend_catalog_audit (
+    id TEXT PRIMARY KEY,
+    actor_telegram_id BIGINT NOT NULL,
+    action TEXT NOT NULL,
+    category_id BIGINT,
+    trend_id BIGINT,
+    before_state TEXT NOT NULL,
+    after_state TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_trend_catalog_audit_category
+    ON trend_catalog_audit(category_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_trend_catalog_audit_actor
+    ON trend_catalog_audit(actor_telegram_id, created_at);
+CREATE OR REPLACE FUNCTION trend_catalog_audit_append_only()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'trend catalog audit is append-only';
+END;
+$$;
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'trend_catalog_audit_append_only_guard'
+          AND tgrelid = 'trend_catalog_audit'::regclass
+    ) THEN
+        CREATE TRIGGER trend_catalog_audit_append_only_guard
+        BEFORE UPDATE OR DELETE OR TRUNCATE ON trend_catalog_audit
+        FOR EACH STATEMENT EXECUTE FUNCTION trend_catalog_audit_append_only();
+    END IF;
+END $$;
 
 -- ============================================================
 -- PROMPT LIKES
@@ -311,6 +454,35 @@ CREATE TABLE IF NOT EXISTS feed_generation_likes (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(user_id, generation_task_id)
 );
+
+-- ============================================================
+-- VK NATIVE PUBLIC FEED LIKES
+-- VK actor IDs are independent of legacy Telegram users.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS vk_feed_generation_likes (
+    vk_user_id BIGINT NOT NULL,
+    generation_task_id BIGINT NOT NULL REFERENCES generation_tasks(id) ON DELETE CASCADE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (vk_user_id, generation_task_id)
+);
+
+-- ============================================================
+-- NATIVE VK PUBLIC FEED COMMENTS
+-- Actor-neutral author, additive to legacy Telegram feed_comments.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS vk_feed_comments (
+    id BIGSERIAL PRIMARY KEY,
+    generation_id BIGINT NOT NULL REFERENCES generation_tasks(id) ON DELETE CASCADE,
+    vk_user_id BIGINT NOT NULL,
+    text TEXT NOT NULL,
+    client_request_id TEXT NOT NULL,
+    cooldown_bucket BIGINT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (vk_user_id, client_request_id),
+    UNIQUE (vk_user_id, cooldown_bucket)
+);
+CREATE INDEX IF NOT EXISTS idx_vk_feed_comments_generation_created
+    ON vk_feed_comments(generation_id, created_at DESC, id DESC);
 
 -- ============================================================
 -- FEED REMIX EVENTS
@@ -362,6 +534,26 @@ CREATE TABLE IF NOT EXISTS saved_references (
 CREATE INDEX IF NOT EXISTS idx_saved_references_user_kind_last_used ON saved_references(user_id, kind, last_used_at DESC, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_references_user_kind_hash ON saved_references(user_id, kind, file_hash);
 
+-- PERSONAL REFERENCE CATEGORIES
+CREATE TABLE IF NOT EXISTS reference_categories (
+        id TEXT PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id, name_key)
+    );
+CREATE TABLE IF NOT EXISTS reference_category_items (
+        category_id TEXT NOT NULL REFERENCES reference_categories(id) ON DELETE CASCADE,
+        reference_id BIGINT NOT NULL REFERENCES saved_references(id) ON DELETE CASCADE,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(category_id, reference_id)
+    );
+CREATE INDEX IF NOT EXISTS idx_reference_category_items_reference ON reference_category_items(reference_id);
+CREATE INDEX IF NOT EXISTS idx_reference_categories_user ON reference_categories(user_id);
+
 -- ============================================================
 -- FEED COMMENTS
 -- ============================================================
@@ -398,4 +590,201 @@ CREATE TABLE IF NOT EXISTS miniapp_notifications (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- ============================================================
+-- HIGGSFIELD GENJUTSU
+-- ============================================================
+CREATE TABLE IF NOT EXISTS genjutsu_control (
+    id INTEGER PRIMARY KEY,
+    config_version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_assets (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL, kind TEXT NOT NULL,
+    storage_key TEXT NOT NULL UNIQUE, metadata TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL DEFAULT 0, created_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_uploads (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL,
+    reserved_bytes BIGINT NOT NULL, expires_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_projects (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL, title TEXT NOT NULL,
+    revision INTEGER NOT NULL, plan TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_versions (
+    project_id TEXT NOT NULL REFERENCES genjutsu_projects(id),
+    revision INTEGER NOT NULL, plan TEXT NOT NULL, title TEXT NOT NULL,
+    created_ms BIGINT NOT NULL, PRIMARY KEY(project_id, revision)
+);
+CREATE TABLE IF NOT EXISTS genjutsu_quotes (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL, project_id TEXT NOT NULL,
+    revision INTEGER NOT NULL, plan TEXT NOT NULL, quote TEXT NOT NULL,
+    config_version INTEGER NOT NULL, config_hash TEXT NOT NULL,
+    settings TEXT NOT NULL, expires_ms BIGINT NOT NULL, used_by TEXT,
+    private_recipe INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS genjutsu_runs (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL, project_id TEXT NOT NULL,
+    quote_id TEXT NOT NULL UNIQUE, request_key TEXT NOT NULL,
+    plan TEXT NOT NULL, settings TEXT NOT NULL, state TEXT NOT NULL,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    admin_free INTEGER NOT NULL DEFAULT 0,
+    private_recipe INTEGER NOT NULL DEFAULT 0,
+    created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL,
+    UNIQUE(owner, request_key)
+);
+CREATE TABLE IF NOT EXISTS genjutsu_steps (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES genjutsu_runs(id),
+    variant INTEGER NOT NULL, ordinal INTEGER NOT NULL, spec TEXT NOT NULL,
+    status TEXT NOT NULL, source_asset_id TEXT, output_asset_id TEXT,
+    provider_request_id TEXT UNIQUE, provider_status_url TEXT,
+    provider_cancel_url TEXT, provider_correlation_id TEXT, attempt_id TEXT,
+    reserved_credits INTEGER NOT NULL, actual_credits INTEGER,
+    refunded_credits INTEGER NOT NULL DEFAULT 0, rate INTEGER NOT NULL,
+    lease_token TEXT, lease_until_ms BIGINT NOT NULL DEFAULT 0,
+    next_poll_ms BIGINT NOT NULL, poll_count INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT, remote_result_url TEXT,
+    created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL,
+    UNIQUE(run_id, variant, ordinal)
+);
+CREATE TABLE IF NOT EXISTS genjutsu_finance (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, step_id TEXT,
+    owner BIGINT NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL,
+    created_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_events (
+    id TEXT PRIMARY KEY, run_id TEXT, step_id TEXT, actor BIGINT,
+    event TEXT NOT NULL, details TEXT NOT NULL, created_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_deliveries (
+    step_id TEXT PRIMARY KEY REFERENCES genjutsu_steps(id), status TEXT NOT NULL,
+    lease_token TEXT, lease_until_ms BIGINT NOT NULL DEFAULT 0,
+    next_ms BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    message_id TEXT, error_code TEXT
+);
+CREATE TABLE IF NOT EXISTS genjutsu_notifications (
+    run_id TEXT PRIMARY KEY REFERENCES genjutsu_runs(id), summary TEXT NOT NULL,
+    status TEXT NOT NULL, created_ms BIGINT NOT NULL, deadline_ms BIGINT NOT NULL,
+    max_attempts INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    next_ms BIGINT NOT NULL, lease_token TEXT, lease_until_ms BIGINT NOT NULL DEFAULT 0,
+    message_id TEXT, error_code TEXT
+);
+CREATE INDEX IF NOT EXISTS genjutsu_notifications_due ON genjutsu_notifications(status, next_ms);
+CREATE INDEX IF NOT EXISTS genjutsu_projects_owner ON genjutsu_projects(owner, updated_ms);
+CREATE INDEX IF NOT EXISTS genjutsu_runs_owner ON genjutsu_runs(owner, created_ms);
+CREATE INDEX IF NOT EXISTS genjutsu_steps_due ON genjutsu_steps(status, next_poll_ms, lease_until_ms);
+CREATE INDEX IF NOT EXISTS genjutsu_assets_owner ON genjutsu_assets(owner, created_ms);
+CREATE INDEX IF NOT EXISTS genjutsu_events_run ON genjutsu_events(run_id, created_ms);
+CREATE TABLE IF NOT EXISTS genjutsu_recipes (
+    id TEXT PRIMARY KEY, owner BIGINT NOT NULL, project_id TEXT NOT NULL,
+    revision INTEGER NOT NULL, verification_run_id TEXT NOT NULL,
+    title TEXT NOT NULL, plan TEXT NOT NULL, user_fields TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genjutsu_recipe_projects (
+    project_id TEXT PRIMARY KEY REFERENCES genjutsu_projects(id),
+    recipe_id TEXT NOT NULL REFERENCES genjutsu_recipes(id)
+);
+CREATE INDEX IF NOT EXISTS genjutsu_recipes_owner ON genjutsu_recipes(owner, updated_ms);
+
+-- Final owned Genjutsu results published through ordinary Feed.
+CREATE TABLE IF NOT EXISTS genjutsu_feed_publications (
+    step_id TEXT PRIMARY KEY REFERENCES genjutsu_steps(id),
+    run_id TEXT NOT NULL REFERENCES genjutsu_runs(id),
+    recipe_id TEXT NOT NULL UNIQUE REFERENCES genjutsu_recipes(id),
+    task_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    source_binding TEXT NOT NULL,
+    created_ms BIGINT NOT NULL
+);
+
 COMMIT;
+
+-- Partner policy v2: additive snapshots and exactly-once invitation qualification.
+-- Historical payments/referrals/generations are intentionally not backfilled.
+CREATE TABLE IF NOT EXISTS partner_payment_terms (
+    order_id TEXT PRIMARY KEY,
+    level1_percent REAL NOT NULL,
+    level2_percent REAL NOT NULL,
+    level1_overrides_json TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS referral_activation_bonuses (
+    referred_id BIGINT PRIMARY KEY REFERENCES users(id),
+    referrer_id BIGINT NOT NULL REFERENCES users(id),
+    bonus_credits REAL NOT NULL,
+    after_generation_id BIGINT NOT NULL DEFAULT 0,
+    qualifying_generation_id BIGINT,
+    granted_at TIMESTAMP,
+    last_checked_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (referred_id != referrer_id)
+);
+
+-- Administrator-managed recipient percentages; no historical rates are backfilled.
+CREATE TABLE IF NOT EXISTS partner_commission_settings (
+        telegram_id BIGINT PRIMARY KEY REFERENCES users(telegram_id),
+        first_line_basis_points INTEGER NOT NULL CHECK(first_line_basis_points >= 0 AND first_line_basis_points <= 10000 AND first_line_basis_points = CAST(first_line_basis_points AS INTEGER)),
+        revision BIGINT NOT NULL CHECK(revision > 0),
+        updated_by_telegram_id BIGINT NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+CREATE TABLE IF NOT EXISTS partner_commission_audit (
+        id TEXT PRIMARY KEY,
+        actor_telegram_id BIGINT NOT NULL,
+        target_telegram_id BIGINT NOT NULL,
+        before_state TEXT NOT NULL,
+        after_state TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+CREATE INDEX IF NOT EXISTS idx_partner_commission_audit_target
+       ON partner_commission_audit(target_telegram_id, created_at);
+
+CREATE OR REPLACE FUNCTION partner_commission_audit_append_only()
+       RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN RAISE EXCEPTION 'partner commission audit is append-only'; END;
+       $$;
+DO $$ BEGIN
+       IF NOT EXISTS (SELECT 1 FROM pg_trigger
+           WHERE tgname = 'partner_commission_audit_append_only_guard'
+           AND tgrelid = 'partner_commission_audit'::regclass) THEN
+           CREATE TRIGGER partner_commission_audit_append_only_guard
+           BEFORE UPDATE OR DELETE OR TRUNCATE ON partner_commission_audit
+           FOR EACH STATEMENT EXECUTE FUNCTION partner_commission_audit_append_only();
+       END IF;
+       END $$;
+
+-- Durable referral receipts; no historical rows are enrolled.
+CREATE TABLE IF NOT EXISTS referral_notification_outbox (
+    event_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('attached', 'bonus')),
+    referred_id BIGINT NOT NULL REFERENCES users(id),
+    referrer_id BIGINT NOT NULL REFERENCES users(id),
+    telegram_id BIGINT NOT NULL,
+    snapshot TEXT NOT NULL,
+    delivery_parts TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'sending', 'failed', 'sent', 'blocked', 'terminal', 'uncertain')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    lease_until DOUBLE PRECISION,
+    attempt_token TEXT,
+    last_error TEXT,
+    telegram_message_id BIGINT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMP,
+    UNIQUE(kind, referred_id)
+);
+CREATE INDEX IF NOT EXISTS idx_referral_notification_pending
+    ON referral_notification_outbox(status, next_attempt_at);
+
+-- Durable Seedance provider fallback routes
+CREATE TABLE IF NOT EXISTS seedance_provider_routes (
+    task_id TEXT PRIMARY KEY, payload TEXT NOT NULL, phase TEXT NOT NULL,
+    request_id TEXT, result_url TEXT, failure_code TEXT, fallback_payload TEXT,
+    lease_until DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    download_attempts INTEGER NOT NULL DEFAULT 0
+);

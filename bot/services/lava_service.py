@@ -11,6 +11,14 @@ from bot.config import config
 
 logger = logging.getLogger(__name__)
 
+
+class LavaProviderUnavailable(RuntimeError):
+    """Invoice state is unknown because the provider could not be queried."""
+
+    def __init__(self, status: int | None):
+        self.status = status
+        super().__init__("Lava invoice lookup unavailable")
+
 _EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -67,6 +75,27 @@ def _lava_error_text(response: dict[str, Any]) -> str:
                 return value
     raw = response.get("raw")
     return raw if isinstance(raw, str) else ""
+
+
+def _rub_amount_from_package_context(client_utm: dict[str, Any] | None) -> float | None:
+    """Recover a Mini App dynamic Lava amount from the package pricing source."""
+
+    if not isinstance(client_utm, dict):
+        return None
+    package_id = str(client_utm.get("package_id") or "").strip()
+    if not package_id:
+        return None
+
+    from bot.services.preset_manager import preset_manager
+
+    package = preset_manager.get_package(package_id)
+    if not isinstance(package, dict):
+        return None
+    try:
+        amount = float(package.get("price_rub"))
+    except (TypeError, ValueError):
+        return None
+    return amount if amount > 0 else None
 
 
 class LavaService:
@@ -187,13 +216,15 @@ class LavaService:
         periodicity: str | None = None,
         client_utm: dict[str, Any] | None = None,
         _allow_product_fallback: bool = True,
+        _allow_amount_fallback: bool = True,
     ) -> dict[str, Any]:
         customer_email = normalize_lava_customer_email(email)
+        normalized_currency = str(currency or "RUB").strip().upper() or "RUB"
         if not customer_email:
             logger.error(
                 "Blocked Lava invoice without a real customer email: offer_id=%s currency=%s",
                 offer_id,
-                currency,
+                normalized_currency,
             )
             return {
                 "ok": False,
@@ -202,13 +233,21 @@ class LavaService:
                 "error": "Для оплаты Lava требуется реальная почта покупателя",
             }
 
+        resolved_amount = amount
+        if (
+            resolved_amount is None
+            and _allow_amount_fallback
+            and normalized_currency == "RUB"
+        ):
+            resolved_amount = _rub_amount_from_package_context(client_utm)
+
         payload: dict[str, Any] = {
             "email": customer_email,
             "offerId": offer_id,
-            "currency": currency,
+            "currency": normalized_currency,
         }
-        if amount is not None:
-            payload["amount"] = float(amount)
+        if resolved_amount is not None:
+            payload["amount"] = float(resolved_amount)
         if payment_provider:
             payload["paymentProvider"] = payment_provider
         if payment_method:
@@ -225,33 +264,74 @@ class LavaService:
             return response
 
         error_text = _lava_error_text(response)
+        if resolved_amount is not None and "not dynamic price" in error_text.lower():
+            logger.info(
+                "Retrying Lava invoice without dynamic amount: offer_id=%s currency=%s",
+                offer_id,
+                normalized_currency,
+            )
+            return await self.create_invoice(
+                email=customer_email,
+                offer_id=offer_id,
+                currency=normalized_currency,
+                amount=None,
+                payment_provider=payment_provider,
+                payment_method=payment_method,
+                buyer_language=buyer_language,
+                periodicity=periodicity,
+                client_utm=client_utm,
+                _allow_product_fallback=_allow_product_fallback,
+                _allow_amount_fallback=False,
+            )
+
         if "Product with offer id" not in error_text:
             return response
 
         resolved_offer_id = await self.resolve_offer_id_from_product_id(
             product_id=offer_id,
-            currency=currency,
+            currency=normalized_currency,
         )
-        if not resolved_offer_id or resolved_offer_id == offer_id:
+        if not resolved_offer_id:
             return response
+
+        if resolved_offer_id == offer_id:
+            logger.info(
+                "Lava catalog still contains offer_id=%s after transient invoice 404; retrying once",
+                offer_id,
+            )
+            await asyncio.sleep(0.5)
+            return await self.create_invoice(
+                email=customer_email,
+                offer_id=offer_id,
+                currency=normalized_currency,
+                amount=resolved_amount,
+                payment_provider=payment_provider,
+                payment_method=payment_method,
+                buyer_language=buyer_language,
+                periodicity=periodicity,
+                client_utm=client_utm,
+                _allow_product_fallback=False,
+                _allow_amount_fallback=False,
+            )
 
         logger.info(
             "Resolved Lava productId=%s to offerId=%s for currency=%s",
             offer_id,
             resolved_offer_id,
-            currency,
+            normalized_currency,
         )
         return await self.create_invoice(
             email=customer_email,
             offer_id=resolved_offer_id,
-            currency=currency,
-            amount=amount,
+            currency=normalized_currency,
+            amount=resolved_amount,
             payment_provider=payment_provider,
             payment_method=payment_method,
             buyer_language=buyer_language,
             periodicity=periodicity,
             client_utm=client_utm,
             _allow_product_fallback=False,
+            _allow_amount_fallback=False,
         )
 
     async def resolve_offer_id_from_product_id(
@@ -268,7 +348,11 @@ class LavaService:
         max_pages = 20
 
         for _ in range(max_pages):
-            response = await self._request("GET", next_path)
+            response = await self._request(
+                "GET",
+                next_path,
+                params={"feedVisibility": "ALL"},
+            )
             if not response.get("ok"):
                 return None
 
@@ -304,12 +388,11 @@ class LavaService:
                 data = item
             if not isinstance(data, dict):
                 continue
-            if str(data.get("id") or "").strip() != product_id:
-                continue
 
+            product_matches = str(data.get("id") or "").strip() == product_id
             offers = data.get("offers") or []
             if not isinstance(offers, list):
-                return None
+                continue
 
             for offer in offers:
                 if not isinstance(offer, dict):
@@ -317,6 +400,9 @@ class LavaService:
                 offer_id = str(offer.get("id") or "").strip()
                 if not offer_id:
                     continue
+                if not product_matches and offer_id != product_id:
+                    continue
+
                 if fallback_offer_id is None:
                     fallback_offer_id = offer_id
 
@@ -329,13 +415,19 @@ class LavaService:
                     if str(price.get("currency") or "").strip().upper() == currency:
                         return offer_id
 
-            return fallback_offer_id
+            if product_matches and fallback_offer_id:
+                return fallback_offer_id
 
-        return None
+        return fallback_offer_id
 
     async def get_invoice(self, invoice_id: str) -> dict[str, Any] | None:
         response = await self._request("GET", f"/api/v2/invoices/{invoice_id}")
         if not response.get("ok"):
+            # Only a missing identifier warrants contract/catalog discovery.
+            # Authentication, rate limits, network errors and provider outages
+            # cannot establish that an invoice is absent.
+            if response.get("status") != 404:
+                raise LavaProviderUnavailable(response.get("status"))
             return None
         return response
 
@@ -359,7 +451,6 @@ class LavaService:
         value = self._find_first(response, ("contractId", "contract_id"))
         if value:
             return str(value)
-        # Если contractId нет на верхнем уровне, пробуем внутри data / result
         for container_name in ("data", "result"):
             container = response.get(container_name)
             if isinstance(container, dict):

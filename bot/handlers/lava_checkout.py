@@ -15,6 +15,7 @@ from bot.config import config
 from bot.database import create_transaction, get_or_create_user
 from bot.handlers.payments import (
     _get_selected_promo,
+    _package_lava_foreign_offer_config,
     _package_lava_offer_config,
     _promo_bonus_for_package,
 )
@@ -25,7 +26,6 @@ from bot.payment_utils import (
     total_package_credits,
 )
 from bot.services.cryptobot_service import cryptobot_service
-from bot.services.freekassa_service import freekassa_service
 from bot.services.lava_service import lava_service
 from bot.services.preset_manager import preset_manager
 from bot.states import PaymentStates
@@ -35,10 +35,21 @@ router = Router()
 
 LAVA_CHECKOUT_SBP = "sbp"
 LAVA_CHECKOUT_CARD = "card"
+LAVA_CHECKOUT_FOREIGN = "foreign"
+LAVA_CHECKOUT_FOREIGN_CARD = "foreign_card"
+LAVA_CHECKOUT_FOREIGN_PAYPAL = "foreign_paypal"
+LAVA_CHECKOUT_FOREIGN_MODES = {
+    LAVA_CHECKOUT_FOREIGN,
+    LAVA_CHECKOUT_FOREIGN_CARD,
+    LAVA_CHECKOUT_FOREIGN_PAYPAL,
+}
 
 LAVA_RUB_SBP_PAYMENT_PROVIDER = "PAY2ME"
 LAVA_RUB_SBP_PAYMENT_METHOD = "SBP"
 LAVA_RUB_CARD_PAYMENT_METHOD = "CARD"
+LAVA_FOREIGN_CARD_PAYMENT_PROVIDER = "UNLIMIT"
+LAVA_FOREIGN_CARD_PAYMENT_METHOD = "CARD"
+LAVA_FOREIGN_PAYPAL_PAYMENT_PROVIDER = "PAYPAL"
 
 # Backward-compatible names used by existing tests and integrations.
 LAVA_RUB_PAYMENT_PROVIDER = LAVA_RUB_SBP_PAYMENT_PROVIDER
@@ -131,19 +142,35 @@ def parse_lava_checkout_callback(value: Any) -> tuple[str, str]:
     """Return checkout mode and package ID from current and legacy callbacks."""
 
     payload = str(value or "").removeprefix("buy_lava_")
-    for mode in (LAVA_CHECKOUT_SBP, LAVA_CHECKOUT_CARD):
+    for mode in (
+        LAVA_CHECKOUT_FOREIGN_PAYPAL,
+        LAVA_CHECKOUT_FOREIGN_CARD,
+        LAVA_CHECKOUT_SBP,
+        LAVA_CHECKOUT_CARD,
+        LAVA_CHECKOUT_FOREIGN,
+    ):
         prefix = f"{mode}_"
         if payload.startswith(prefix):
             return mode, payload.removeprefix(prefix)
 
-    # Old already-sent buttons used buy_lava_<package>. Keep them working without
-    # restoring the removed intermediate provider screen.
+    # Old already-sent buttons used buy_lava_<package>. They historically opened
+    # SBP, so keep them working as Lava SBP.
     return LAVA_CHECKOUT_SBP, payload
 
 
 def _lava_checkout_params(mode: str) -> tuple[str | None, str, str]:
     if mode == LAVA_CHECKOUT_CARD:
         return None, LAVA_RUB_CARD_PAYMENT_METHOD, "Картой"
+    if mode == LAVA_CHECKOUT_FOREIGN_CARD:
+        return (
+            LAVA_FOREIGN_CARD_PAYMENT_PROVIDER,
+            LAVA_FOREIGN_CARD_PAYMENT_METHOD,
+            "Резерв · зарубежная карта",
+        )
+    if mode == LAVA_CHECKOUT_FOREIGN_PAYPAL:
+        return LAVA_FOREIGN_PAYPAL_PAYMENT_PROVIDER, "", "Резерв · PayPal"
+    if mode == LAVA_CHECKOUT_FOREIGN:
+        return None, "", "Резерв · зарубежная оплата"
     return (
         LAVA_RUB_SBP_PAYMENT_PROVIDER,
         LAVA_RUB_SBP_PAYMENT_METHOD,
@@ -155,36 +182,50 @@ def _payment_options_keyboard(
     package_id: str,
     *,
     stars: bool,
-    direct_rub: bool,
+    lava_card: bool,
+    lava_sbp: bool,
+    lava_foreign: bool,
+    lava_foreign_price_usd: float | None,
     crypto: bool,
     freekassa: bool,
+    robokassa: bool = False,
 ) -> types.InlineKeyboardMarkup:
-    """Show every enabled payment method as an independent option."""
+    """Show configured Lava.top first and keep existing reserve payment methods."""
 
     builder = InlineKeyboardBuilder()
-    if freekassa:
+    # Kept for old call sites; never expose Robokassa for new purchases.
+    _ = robokassa
+    if lava_card:
         builder.button(
-            text="🇷🇺 РФ — KASSA (резерв)",
-            callback_data=f"buy_freekassa_{package_id}",
-        )
-    if direct_rub:
-        builder.button(
-            text="💳 Картой",
+            text="💳 Lava.top · карта",
             callback_data=f"buy_lava_card_{package_id}",
         )
+    if lava_sbp:
         builder.button(
-            text="⚡ СБП",
+            text="⚡ Lava.top · СБП",
             callback_data=f"buy_lava_sbp_{package_id}",
         )
-    if stars:
+    if freekassa:
         builder.button(
-            text="⭐ Stars",
-            callback_data=f"buy_stars_{package_id}",
+            text="↩️ Резерв · KASSA · карта",
+            callback_data=f"freekassa_card_{package_id}",
         )
-    if crypto:
         builder.button(
-            text="₿ Криптовалюта",
-            callback_data=f"buy_crypto_{package_id}",
+            text="↩️ Резерв · KASSA · СБП",
+            callback_data=f"freekassa_sbp_{package_id}",
+        )
+    if stars:
+        builder.button(text="⭐ Stars", callback_data=f"buy_stars_{package_id}")
+    if crypto:
+        builder.button(text="₿ Криптовалюта", callback_data=f"buy_crypto_{package_id}")
+    if lava_foreign:
+        builder.button(
+            text="🌐 Резерв · зарубежная карта",
+            callback_data=f"buy_lava_foreign_card_{package_id}",
+        )
+        builder.button(
+            text="🌐 Резерв · PayPal",
+            callback_data=f"buy_lava_foreign_paypal_{package_id}",
         )
     builder.button(text="◀️ Назад", callback_data="menu_topup")
     builder.adjust(1)
@@ -207,19 +248,34 @@ def _format_lava_error(response: dict[str, Any] | None) -> str:
     return str(error or "payment provider did not create an invoice")[:700]
 
 
-def _validate_lava_package(package_id: str) -> tuple[dict[str, Any] | None, str | None]:
+def _package_lava_checkout_offer_config(
+    package: dict[str, Any],
+    mode: str,
+) -> tuple[str, str]:
+    if mode in LAVA_CHECKOUT_FOREIGN_MODES:
+        return _package_lava_foreign_offer_config(package)
+    return _package_lava_offer_config(package)
+
+
+def _validate_lava_package(
+    package_id: str,
+    mode: str = LAVA_CHECKOUT_SBP,
+) -> tuple[dict[str, Any] | None, str | None]:
     package = preset_manager.get_package(package_id)
     if not package:
         return None, "Пакет не найден."
 
-    offer_id, currency = _package_lava_offer_config(package)
+    offer_id, currency = _package_lava_checkout_offer_config(package, mode)
     if not offer_id:
         return None, "Этот способ оплаты пока недоступен для выбранного пакета."
-    if str(currency or "").upper() != "RUB":
+    expected_currency = "USD" if mode in LAVA_CHECKOUT_FOREIGN_MODES else "RUB"
+    if str(currency or "").upper() != expected_currency:
         logger.error(
-            "Blocked non-RUB Lava checkout: package=%s currency=%s",
+            "Blocked Lava checkout with unexpected currency: package=%s mode=%s currency=%s expected=%s",
             package_id,
+            mode,
             currency,
+            expected_currency,
         )
         return None, "Этот способ оплаты пока недоступен для выбранного пакета."
     return package, None
@@ -228,6 +284,12 @@ def _validate_lava_package(package_id: str) -> tuple[dict[str, Any] | None, str 
 def _checkout_title(mode: str) -> str:
     if mode == LAVA_CHECKOUT_CARD:
         return "💳 <b>Оплата картой</b>"
+    if mode == LAVA_CHECKOUT_FOREIGN_CARD:
+        return "🌐 <b>Резерв · зарубежная карта</b>"
+    if mode == LAVA_CHECKOUT_FOREIGN_PAYPAL:
+        return "🌐 <b>Резерв · PayPal</b>"
+    if mode == LAVA_CHECKOUT_FOREIGN:
+        return "🌐 <b>Резерв · зарубежная оплата</b>"
     return "⚡ <b>Оплата по СБП</b>"
 
 
@@ -245,16 +307,39 @@ async def show_direct_payment_methods(
         return
 
     lava_offer_id, lava_currency = _package_lava_offer_config(package)
-    has_direct_rub = bool(
+    has_lava_rub = bool(
         lava_service.enabled
         and lava_offer_id
         and str(lava_currency or "").upper() == "RUB"
     )
-    has_freekassa = bool(freekassa_service.enabled)
+    has_lava_card = has_lava_rub
+    has_lava_sbp = has_lava_rub
+    lava_foreign_offer_id, lava_foreign_currency = _package_lava_foreign_offer_config(
+        package
+    )
+    has_lava_foreign = bool(
+        lava_service.enabled
+        and lava_foreign_offer_id
+        and str(lava_foreign_currency or "").upper() == "USD"
+    )
+    try:
+        lava_foreign_price_usd = float(package.get("price_usd") or 0) or None
+    except (TypeError, ValueError):
+        lava_foreign_price_usd = None
+    has_freekassa = False
     has_stars = bool(config.TELEGRAM_STARS_ENABLED)
     has_crypto = bool(cryptobot_service.enabled)
 
-    if not any((has_direct_rub, has_freekassa, has_stars, has_crypto)):
+    if not any(
+        (
+            has_lava_card,
+            has_lava_sbp,
+            has_lava_foreign,
+            has_freekassa,
+            has_stars,
+            has_crypto,
+        )
+    ):
         await callback.message.edit_text(
             "❌ Способы оплаты временно недоступны. Обратитесь в поддержку.",
             reply_markup=get_back_keyboard("menu_topup"),
@@ -289,9 +374,13 @@ async def show_direct_payment_methods(
         reply_markup=_payment_options_keyboard(
             package_id,
             stars=has_stars,
-            direct_rub=has_direct_rub,
+            lava_card=has_lava_card,
+            lava_sbp=has_lava_sbp,
+            lava_foreign=has_lava_foreign,
+            lava_foreign_price_usd=lava_foreign_price_usd,
             crypto=has_crypto,
             freekassa=has_freekassa,
+            robokassa=False,
         ),
         parse_mode="HTML",
     )
@@ -303,8 +392,9 @@ async def handle_lava_checkout_entry(
     callback: types.CallbackQuery,
     state: FSMContext,
 ) -> None:
-    """Collect the buyer email for the selected card or SBP method."""
+    """Collect buyer email for Lava Card and Lava SBP checkout."""
 
+    mode, package_id = parse_lava_checkout_callback(callback.data)
     if not lava_service.enabled:
         await callback.message.edit_text(
             "Этот способ оплаты временно недоступен. Выберите другой.",
@@ -313,8 +403,7 @@ async def handle_lava_checkout_entry(
         await callback.answer()
         return
 
-    mode, package_id = parse_lava_checkout_callback(callback.data)
-    _, error = _validate_lava_package(package_id)
+    _, error = _validate_lava_package(package_id, mode)
     if error:
         await callback.message.edit_text(
             f"{error} Выберите другой способ оплаты или напишите в поддержку.",
@@ -374,7 +463,8 @@ async def create_lava_checkout(
     state_data = await state.get_data()
     package_id = str(state_data.get("lava_checkout_package_id") or "").strip()
     mode = str(state_data.get("lava_checkout_mode") or LAVA_CHECKOUT_SBP).strip()
-    package, error = _validate_lava_package(package_id)
+
+    package, error = _validate_lava_package(package_id, mode)
     if error:
         await state.clear()
         await message.answer(
@@ -383,7 +473,7 @@ async def create_lava_checkout(
         )
         return
 
-    offer_id, _ = _package_lava_offer_config(package)
+    offer_id, lava_currency = _package_lava_checkout_offer_config(package, mode)
     payment_provider, payment_method, method_label = _lava_checkout_params(mode)
 
     promo = await _get_selected_promo(state)
@@ -395,10 +485,11 @@ async def create_lava_checkout(
     result = await lava_service.create_invoice(
         email=email,
         offer_id=offer_id,
-        currency="RUB",
+        currency=lava_currency,
         payment_provider=payment_provider,
-        payment_method=payment_method,
+        payment_method=payment_method or None,
         buyer_language="RU",
+        _allow_amount_fallback=False,
         client_utm={
             "telegram_id": str(message.from_user.id),
             "order_id": order_id,
@@ -409,8 +500,9 @@ async def create_lava_checkout(
     if not result.get("ok"):
         await state.clear()
         logger.error(
-            "Lava RUB/%s invoice creation failed: user=%s package=%s status=%s error=%s",
-            payment_method,
+            "Lava %s/%s invoice creation failed: user=%s package=%s status=%s error=%s",
+            lava_currency,
+            payment_method or mode,
             message.from_user.id,
             package_id,
             result.get("status"),
@@ -473,12 +565,16 @@ async def create_lava_checkout(
             f"+<code>{promo_bonus}</code> бананов"
         )
     bonus_text = "\n" + "\n".join(bonus_lines) if bonus_lines else ""
+    if mode == LAVA_CHECKOUT_FOREIGN and package.get("price_usd"):
+        amount_text = f"<code>${float(package['price_usd']):g}</code>"
+    else:
+        amount_text = f"<code>{package['price_rub']}</code> ₽"
 
     await message.answer(
         f"{_checkout_title(mode)}\n"
         f"• Пакет: <code>{html.escape(str(package['name']))}</code>\n"
         f"• Бананов: <code>{total_credits}</code>{bonus_text}\n"
-        f"• Сумма: <code>{package['price_rub']}</code> ₽\n"
+        f"• Сумма: {amount_text}\n"
         f"• Почта: <code>{html.escape(email)}</code>\n\n"
         "Проверьте данные и перейдите к оплате.",
         reply_markup=get_payment_confirmation_keyboard(payment_url, order_id),

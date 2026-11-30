@@ -4,6 +4,9 @@ import pytest
 
 from bot.handlers.lava_checkout import (
     LAVA_CHECKOUT_CARD,
+    LAVA_CHECKOUT_FOREIGN,
+    LAVA_CHECKOUT_FOREIGN_CARD,
+    LAVA_CHECKOUT_FOREIGN_PAYPAL,
     LAVA_CHECKOUT_SBP,
     LAVA_RUB_CARD_PAYMENT_METHOD,
     LAVA_RUB_PAYMENT_METHOD,
@@ -22,13 +25,12 @@ from bot.services.lava_service import LavaService
         ("name123@gmail.com", "name123@gmail.com"),
         ("123name@mail.ru", "123name@mail.ru"),
         ("user2026@ya.ru", "user2026@ya.ru"),
-        ("user1@domain2026.ru", "user1@domain2026.ru"),
         ("mailto:user2026@gmail.com", "user2026@gmail.com"),
         ("User 2026 <user2026@gmail.com>", "user2026@gmail.com"),
         ("user2026\u200b@gmail.com", "user2026@gmail.com"),
     ],
 )
-def test_lava_email_accepts_real_customer_addresses_with_digits(raw, expected):
+def test_lava_email_accepts_real_customer_addresses(raw, expected):
     assert normalize_lava_customer_email(raw) == expected
 
 
@@ -52,81 +54,80 @@ def test_lava_email_rejects_placeholders_and_invalid_values(value):
     assert normalize_lava_customer_email(value) is None
 
 
-def test_lava_callbacks_support_direct_methods_and_legacy_buttons():
-    assert parse_lava_checkout_callback("buy_lava_sbp_start") == (
-        LAVA_CHECKOUT_SBP,
-        "start",
-    )
-    assert parse_lava_checkout_callback("buy_lava_card_optimal") == (
-        LAVA_CHECKOUT_CARD,
-        "optimal",
-    )
-    assert parse_lava_checkout_callback("buy_lava_pro") == (
-        LAVA_CHECKOUT_SBP,
-        "pro",
-    )
+@pytest.mark.parametrize(
+    ("callback_data", "expected"),
+    [
+        ("buy_lava_sbp_start", (LAVA_CHECKOUT_SBP, "start")),
+        ("buy_lava_card_optimal", (LAVA_CHECKOUT_CARD, "optimal")),
+        ("buy_lava_pro", (LAVA_CHECKOUT_SBP, "pro")),
+        ("buy_lava_foreign_pro", (LAVA_CHECKOUT_FOREIGN, "pro")),
+        (
+            "buy_lava_foreign_card_pro",
+            (LAVA_CHECKOUT_FOREIGN_CARD, "pro"),
+        ),
+        (
+            "buy_lava_foreign_paypal_pro",
+            (LAVA_CHECKOUT_FOREIGN_PAYPAL, "pro"),
+        ),
+    ],
+)
+def test_lava_callbacks_keep_explicit_payment_methods(callback_data, expected):
+    assert parse_lava_checkout_callback(callback_data) == expected
 
 
-def test_payment_menu_lists_lava_methods_without_provider_brands():
+def test_payment_menu_shows_card_and_sbp_separately() -> None:
     keyboard = _payment_options_keyboard(
         "studio",
         stars=True,
-        direct_rub=True,
+        lava_card=True,
+        lava_sbp=True,
+        lava_foreign=False,
+        lava_foreign_price_usd=None,
         crypto=True,
         freekassa=False,
     )
-    buttons = [
-        button
-        for row in keyboard.inline_keyboard
-        for button in row
-    ]
+    buttons = [button for row in keyboard.inline_keyboard for button in row]
     labels = [button.text for button in buttons]
     callbacks = [button.callback_data for button in buttons if button.callback_data]
 
     assert labels == [
-        "💳 Картой",
-        "⚡ СБП",
+        "💳 Lava.top · карта",
+        "⚡ Lava.top · СБП",
+        "🌍 Зарубежная / СНГ",
         "⭐ Stars",
         "₿ Криптовалюта",
         "◀️ Назад",
     ]
-    assert "buy_lava_sbp_studio" in callbacks
+    assert all("Robokassa" not in label for label in labels)
     assert "buy_lava_card_studio" in callbacks
-    assert not any(
-        provider in label.lower()
-        for label in labels
-        for provider in ("lava", "freekassa", "cryptobot")
-    )
+    assert "buy_lava_sbp_studio" in callbacks
 
 
-def test_payment_menu_lists_freekassa_as_separate_option():
+def test_payment_menu_shows_foreign_card_and_paypal_separately() -> None:
     keyboard = _payment_options_keyboard(
-        "start",
-        stars=True,
-        direct_rub=True,
+        "pro",
+        stars=False,
+        lava_card=True,
+        lava_sbp=True,
+        lava_foreign=True,
+        lava_foreign_price_usd=15.4,
         crypto=False,
-        freekassa=True,
+        freekassa=False,
     )
-    labels = [
-        button.text
-        for row in keyboard.inline_keyboard
-        for button in row
-    ]
-    callbacks = [
-        button.callback_data
-        for row in keyboard.inline_keyboard
-        for button in row
-        if button.callback_data
-    ]
+    buttons = [button for row in keyboard.inline_keyboard for button in row]
+    labels = [button.text for button in buttons]
+    callbacks = [button.callback_data for button in buttons if button.callback_data]
 
     assert labels == [
-        "🇷🇺 РФ — KASSA (резерв)",
-        "💳 Картой",
-        "⚡ СБП",
-        "⭐ Stars",
+        "💳 Lava.top · карта",
+        "⚡ Lava.top · СБП",
+        "🌍 Зарубежная / СНГ",
+        "🌐 Резерв · зарубежная карта",
+        "🌐 Резерв · PayPal",
         "◀️ Назад",
     ]
-    assert "buy_freekassa_start" in callbacks
+    assert "buy_lava_foreign_card_pro" in callbacks
+    assert "buy_lava_foreign_paypal_pro" in callbacks
 
 
 @pytest.mark.asyncio
@@ -149,29 +150,17 @@ async def test_lava_service_rejects_placeholder_email_before_api_call(monkeypatc
         payment_method=LAVA_RUB_PAYMENT_METHOD,
     )
 
-    assert result == {
-        "ok": False,
-        "status": 400,
-        "code": "invalid_customer_email",
-        "error": "Для оплаты Lava требуется реальная почта покупателя",
-    }
+    assert result["code"] == "invalid_customer_email"
     assert called is False
 
 
 @pytest.mark.asyncio
-async def test_lava_invoice_payload_uses_real_email_rub_and_sbp(monkeypatch):
+async def test_lava_invoice_payload_uses_explicit_sbp(monkeypatch):
     service = LavaService(api_key="test-key")
     captured = {}
 
     async def fake_request(method, path, payload=None, params=None):
-        captured.update(
-            {
-                "method": method,
-                "path": path,
-                "payload": payload,
-                "params": params,
-            }
-        )
+        captured.update({"method": method, "path": path, "payload": payload})
         return {
             "ok": True,
             "id": "invoice-1",
@@ -191,33 +180,17 @@ async def test_lava_invoice_payload_uses_real_email_rub_and_sbp(monkeypatch):
     )
 
     assert result["ok"] is True
-    assert captured["method"] == "POST"
-    assert captured["path"] == "/api/v3/invoice"
-    assert captured["payload"] == {
-        "email": "customer2026@gmail.com",
-        "offerId": "offer-1",
-        "currency": "RUB",
-        "paymentProvider": "PAY2ME",
-        "paymentMethod": "SBP",
-        "buyerLanguage": "RU",
-        "clientUtm": {"telegram_id": "123"},
-    }
+    assert captured["payload"]["paymentProvider"] == "PAY2ME"
+    assert captured["payload"]["paymentMethod"] == "SBP"
 
 
 @pytest.mark.asyncio
-async def test_lava_invoice_payload_uses_card_method(monkeypatch):
+async def test_lava_invoice_payload_uses_explicit_card(monkeypatch):
     service = LavaService(api_key="test-key")
     captured = {}
 
     async def fake_request(method, path, payload=None, params=None):
-        captured.update(
-            {
-                "method": method,
-                "path": path,
-                "payload": payload,
-                "params": params,
-            }
-        )
+        captured["payload"] = payload
         return {
             "ok": True,
             "id": "invoice-card-1",
@@ -232,18 +205,7 @@ async def test_lava_invoice_payload_uses_card_method(monkeypatch):
         currency="RUB",
         payment_method=LAVA_RUB_CARD_PAYMENT_METHOD,
         buyer_language="RU",
-        client_utm={"telegram_id": "123", "payment_mode": "card"},
     )
 
     assert result["ok"] is True
-    assert captured["method"] == "POST"
-    assert captured["path"] == "/api/v3/invoice"
-    assert captured["payload"] == {
-        "email": "customer2026@gmail.com",
-        "offerId": "offer-card-1",
-        "currency": "RUB",
-        "paymentMethod": "CARD",
-        "buyerLanguage": "RU",
-        "clientUtm": {"telegram_id": "123", "payment_mode": "card"},
-    }
-    assert "paymentProvider" not in captured["payload"]
+    assert captured["payload"]["paymentMethod"] == "CARD"

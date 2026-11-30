@@ -15,6 +15,23 @@ LATEST_ARCHIVE="$BACKUP_DIR/bot-latest.tar.gz"
 TMP_ARCHIVE="$BACKUP_DIR/.bot-latest.tar.gz.tmp"
 PARTS_DIR="$BACKUP_DIR/telegram-parts"
 LOCK_FILE="$BACKUP_DIR/.backup.lock"
+
+# Pre-deploy snapshots already retain a restorable database file. Creating
+# bot-latest.tar.gz around that same dump wastes nearly the same space again.
+# Never disable the archive for operator/Telegram delivery by accident.
+BACKUP_RAW_ONLY="${BACKUP_RAW_ONLY:-0}"
+case "$BACKUP_RAW_ONLY" in
+    0|1) ;;
+    *) echo "BACKUP_RAW_ONLY must be 0 or 1" >&2; exit 2 ;;
+esac
+if [ "$BACKUP_RAW_ONLY" = 1 ] && [ "${SEND_BACKUP_TO_ADMINS:-1}" != 0 ]; then
+    echo "BACKUP_RAW_ONLY=1 requires SEND_BACKUP_TO_ADMINS=0" >&2
+    exit 2
+fi
+if [ "$BACKUP_RAW_ONLY" = 1 ] && { [ -e "$BACKUP_DIR/bot-latest.tar.gz" ] || [ -e "$BACKUP_DIR/.bot-latest.tar.gz.tmp" ]; }; then
+    echo "BACKUP_RAW_ONLY=1 requires a fresh backup directory without an older archive" >&2
+    exit 2
+fi
 TELEGRAM_DOCUMENT_MAX_BYTES="${TELEGRAM_DOCUMENT_MAX_BYTES:-47185920}"
 
 read_env_file_value() {
@@ -58,6 +75,40 @@ read_env_value() {
 
 mkdir -p "$BACKUP_DIR" "$PROJECT_DIR/logs"
 
+# Retry only Telegram's *explicitly rejected* flood-control responses.
+# A transport timeout leaves upload acceptance ambiguous and must NOT cause a
+# second sendDocument POST (or an accidental duplicate backup delivery).
+telegram_retry_after() {
+    python3 - "$1" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+try:
+    data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, UnicodeError, ValueError):
+    raise SystemExit(0)
+if not isinstance(data, dict) or data.get("ok") is not False:
+    raise SystemExit(0)
+code = data.get("error_code")
+description = str(data.get("description") or "")
+if code not in (400, 429):
+    raise SystemExit(0)
+if code == 400 and "too many requests" not in description.lower():
+    raise SystemExit(0)
+params = data.get("parameters")
+seconds = params.get("retry_after") if isinstance(params, dict) else None
+if not isinstance(seconds, int) or isinstance(seconds, bool):
+    match = re.search(r"retry\s+after\s+(\d+)", description, re.IGNORECASE)
+    seconds = int(match.group(1)) if match else (10 if code == 429 else None)
+# Wait at least as long as Telegram requests plus a one-second margin.
+# Larger waits are not automatically retried: operator review is safer.
+if isinstance(seconds, int) and 1 <= seconds <= 60:
+    print(seconds + 1)
+PY
+}
+
 send_document() {
     local bot_token="$1"
     local chat_id="$2"
@@ -65,18 +116,33 @@ send_document() {
     local file_name="$4"
     local caption="$5"
     local response_file="$BACKUP_DIR/.telegram-response-${chat_id}.json"
+    local curl_rc=0
+    local retry_after=""
+    local attempt=0
 
-    if curl -fsS --retry 3 --retry-delay 5 --connect-timeout 20 --max-time 600 \
-        -X POST "https://api.telegram.org/bot${bot_token}/sendDocument" \
-        -F "chat_id=${chat_id}" \
-        -F "document=@${file_path};filename=${file_name}" \
-        -F "caption=${caption}" \
-        -o "$response_file"; then
-        if grep -q '"ok":true' "$response_file"; then
+    for attempt in 1 2 3 4; do
+        : > "$response_file"
+        curl_rc=0
+        # Do not use curl --retry on a paid/side-effecting POST: only explicit
+        # Telegram 400/429 flood rejections below are safe to repeat.
+        curl --fail-with-body -sS --connect-timeout 20 --max-time 600 \
+            -X POST "https://api.telegram.org/bot${bot_token}/sendDocument" \
+            -F "chat_id=${chat_id}" \
+            -F "document=@${file_path};filename=${file_name}" \
+            -F "caption=${caption}" \
+            -o "$response_file" || curl_rc=$?
+        if [ "$curl_rc" -eq 0 ] && grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$response_file"; then
             rm -f "$response_file"
             return 0
         fi
-    fi
+        retry_after="$(telegram_retry_after "$response_file")"
+        if [ -n "$retry_after" ] && [ "$attempt" -lt 4 ]; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') telegram backup rate limited; retrying rejected upload attempt $attempt after ${retry_after}s" >&2
+            sleep "$retry_after"
+            continue
+        fi
+        break
+    done
 
     echo "$(date '+%Y-%m-%d %H:%M:%S') telegram send failed for admin $chat_id: $(head -c 500 "$response_file" 2>/dev/null || true)" >&2
     rm -f "$response_file"
@@ -123,6 +189,13 @@ archive: ${archive_size}
 sha256: ${archive_sha256}
 source: ${db_abs}"
 
+    mkdir -p "$PARTS_DIR"
+    # Part files are transient Telegram transport artifacts. The archive name
+    # contains a timestamp, so matching only the current name leaves every
+    # previous backup's chunks behind forever. The backup lock guarantees
+    # that no other invocation is using this dedicated directory.
+    find "$PARTS_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.part-*' -delete
+
     if [ "$(stat -c '%s' "$archive_path")" -le "$TELEGRAM_DOCUMENT_MAX_BYTES" ]; then
         IFS=',' read -ra admin_array <<< "$admin_ids"
         for admin_id in "${admin_array[@]}"; do
@@ -139,8 +212,6 @@ source: ${db_abs}"
             return 1
         fi
 
-        mkdir -p "$PARTS_DIR"
-        find "$PARTS_DIR" -type f -name "${archive_name}.part-*" -delete
         split -b "$TELEGRAM_DOCUMENT_MAX_BYTES" -d -a 3 "$archive_path" "$PARTS_DIR/${archive_name}.part-"
         mapfile -t part_files < <(find "$PARTS_DIR" -type f -name "${archive_name}.part-*" | sort)
         part_count="${#part_files[@]}"
@@ -165,6 +236,10 @@ sha256: ${archive_sha256}"
                 send_document "$bot_token" "$admin_id" "$part_file" "$part_name" "$caption" || failures=1
             done
         done
+
+        if [ "${#part_files[@]}" -gt 0 ]; then
+            rm -f -- "${part_files[@]}"
+        fi
     fi
 
     if [ "$valid_admins" -eq 0 ]; then
@@ -308,15 +383,21 @@ SQL
             ;;
     esac
 
-    rm -f "$TMP_ARCHIVE"
-    tar -C "$BACKUP_DIR" -czf "$TMP_ARCHIVE" "$archive_member"
-    mv -f "$TMP_ARCHIVE" "$LATEST_ARCHIVE"
+    if [ "$BACKUP_RAW_ONLY" = "1" ]; then
+        # Keep the verified raw database snapshot for explicit restore.
+        # Avoid a second ~same-size tar.gz when no archive is being sent.
+        echo "$(date '+%Y-%m-%d %H:%M:%S') pre-deploy raw backup retained: $BACKUP_DIR/$archive_member (archive intentionally omitted)"
+    else
+        rm -f "$TMP_ARCHIVE"
+        tar -C "$BACKUP_DIR" -czf "$TMP_ARCHIVE" "$archive_member"
+        mv -f "$TMP_ARCHIVE" "$LATEST_ARCHIVE"
 
-    archive_size="$(du -h "$LATEST_ARCHIVE" | awk '{print $1}')"
-    echo "$(date '+%Y-%m-%d %H:%M:%S') archive updated: $LATEST_ARCHIVE ($archive_size)"
+        archive_size="$(du -h "$LATEST_ARCHIVE" | awk '{print $1}')"
+        echo "$(date '+%Y-%m-%d %H:%M:%S') archive updated: $LATEST_ARCHIVE ($archive_size)"
 
-    if [ "${SEND_BACKUP_TO_ADMINS:-1}" = "1" ]; then
-        send_archive_to_admins "$LATEST_ARCHIVE" "$archive_name" "$created_at"
-        echo "$(date '+%Y-%m-%d %H:%M:%S') archive sent to admins"
+        if [ "${SEND_BACKUP_TO_ADMINS:-1}" = "1" ]; then
+            send_archive_to_admins "$LATEST_ARCHIVE" "$archive_name" "$created_at"
+            echo "$(date '+%Y-%m-%d %H:%M:%S') archive sent to admins"
+        fi
     fi
 ) 9>"$LOCK_FILE"
