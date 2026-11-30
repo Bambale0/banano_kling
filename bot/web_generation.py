@@ -47,6 +47,7 @@ _IMAGE_MODELS = {
     "flux_pro",
     "banana_pro",
     "banana_2",
+    "banana_2_classic",
     "seedream_5_pro",
     "seedream_55",
     "seedream_55_layers",
@@ -1023,7 +1024,7 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                 prompt, image_input=reference_urls, aspect_ratio=ratio,
                 resolution=quality or "2K", callback_url=callback or None,
             ))
-        if model == "banana_2":
+        if model in {"banana_2", "banana_2_classic"}:
             from bot.services.nano_banana_2_service import nano_banana_2_service
 
             async def persist_native_intent(provider_task_id: str) -> None:
@@ -1038,7 +1039,7 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                         raise RuntimeError("native_web_intent_not_persisted")
                     await db.commit()
 
-            if nano_banana_2_service.neironych_primary_active:
+            if model == "banana_2" and nano_banana_2_service.neironych_primary_active:
                 native = await nano_banana_2_service.submit_neironych_primary(
                     prompt, ratio, quality or "2K", reference_urls,
                     local_task_id=task_id, before_submit=persist_native_intent,
@@ -1271,7 +1272,7 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
 
 
 async def _provider_check(task_id: str, provider_task_id: str, model: str) -> tuple[str, str | list[str] | None]:
-    if model == "banana_2":
+    if model in {"banana_2", "banana_2_classic"}:
         from bot.services.nano_banana_2_service import nano_banana_2_service
         from bot.services.neironych_nano_banana_provider import native_client_id
 
