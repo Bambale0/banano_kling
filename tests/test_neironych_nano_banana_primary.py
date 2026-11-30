@@ -182,3 +182,43 @@ async def test_web_submitting_lease_recovery_does_not_resubmit_or_release(monkey
     assert update.await_args.args == ("web_123", "provider")
     submit.assert_not_awaited()
     release.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_preserves_order_of_all_fourteen_references():
+    provider = NeironychNanoBananaProvider()
+    provider.api = AsyncMock()
+    provider.api.enabled = True
+    provider.api.available_models.return_value = {"nano-banana-2.1"}
+    provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
+    refs = [f"https://cdn.example/ref-{i}.png" for i in range(14)]
+    result = await provider.submit("Test", "9:16", "2K", refs, local_task_id="fourteen")
+    assert result["provider_model"] == "nano-banana-2.1"
+    body = provider.api.generate.await_args.args[1]
+    assert body["images"] == [{"image_url": ref} for ref in refs]
+
+
+@pytest.mark.asyncio
+async def test_native_preflight_miss_never_truncates_more_than_eight_references():
+    service = NanoBanana2Service(Mock())
+    service.neironych_provider = Mock(configured=True)
+    service.neironych_provider.submit = AsyncMock(return_value=None)
+    service.neironych_primary_enabled = True
+    service.create_task = AsyncMock(return_value="legacy")
+    result = await service.generate_image("Test", "1:1", "2K",
+        [f"https://cdn.example/{i}.png" for i in range(14)], local_task_id="overflow")
+    assert result["error"] == "reference_limit_exceeded"
+    service.create_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_classic_without_native_intent_uses_legacy_route():
+    legacy = Mock(spec=[])
+    service = NanoBanana2Service(legacy)
+    service.neironych_provider = Mock(configured=True)
+    service.neironych_provider.submit = AsyncMock()
+    service.neironych_primary_enabled = True
+    service.create_task = AsyncMock(return_value="legacy")
+    result = await service.generate_image("Test", "1:1", "2K", ["https://cdn.example/ref.png"])
+    assert result["provider"] == "kie"
+    service.neironych_provider.submit.assert_not_awaited()
