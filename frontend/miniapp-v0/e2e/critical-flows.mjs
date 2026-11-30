@@ -853,13 +853,14 @@ try {
   assert.equal(paymentPayload?.provider, 'lava_sbp')
   assert.equal(paymentPayload?.customer_email, 'buyer2026@mail.ru')
 
-  await page.getByRole('button', { name: 'Картой', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: 'Картой', exact: true }).count(), 0)
+  await page.getByText('Резерв · KASSA', { exact: true }).locator('xpath=following-sibling::button[1]').click()
   await page.waitForFunction(() => (
     Array.isArray(window.__openedLinks)
       && window.__openedLinks.length >= 3
       && window.__openedLinks[2] === 'https://pay.example/e2e'
   ))
-  assert.equal(paymentPayload?.provider, 'freekassa_card')
+  assert.equal(paymentPayload?.provider, 'freekassa_sbp')
   assert.equal(paymentPayload?.customer_email, '')
   await page.getByRole('button', { name: 'Закрыть пополнение' }).click()
 
