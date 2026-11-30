@@ -130,3 +130,45 @@ def test_route_registry_uses_post_only():
     match = [r for r in app.router.routes() if r.resource.canonical == "/mini-app/api/astro/places"]
     assert len(match) == 1
     assert match[0].method == "POST"
+
+
+def test_public_signed_regular_actor_can_search_but_web_bridge_cannot(monkeypatch):
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "1")
+    monkeypatch.setattr(astro_api.config, "is_admin", lambda _: False)
+    web_bridge = {"verified": False}
+
+    async def actor(*_):
+        return 879001, {"platform": "telegram", "webstudio_session_verified": web_bridge["verified"]}
+
+    monkeypatch.setattr(miniapp, "_get_user_context", actor)
+    monkeypatch.setattr(astro_api, "search_places", lambda *args, **kwargs: [])
+    response = call({"init_data": "signed", "query": "Warsaw"})
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    web_bridge["verified"] = True
+    with pytest.raises(web.HTTPForbidden):
+        call({"init_data": "signed", "query": "Warsaw"})
+    web_bridge["verified"] = False
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "0")
+    with pytest.raises(web.HTTPForbidden):
+        call({"init_data": "signed", "query": "Warsaw"})
+
+
+def test_public_facts_per_actor_throttle(monkeypatch):
+    monkeypatch.setenv("ASTRO_PUBLIC_FACTS_ENABLED", "1")
+    monkeypatch.setattr(astro_api.config, "is_admin", lambda _: False)
+    monkeypatch.setattr(astro_api, "_PUBLIC_FACTS_RPM", 2)
+    actor_id = {"id": 879002}
+
+    async def actor(*_):
+        return actor_id["id"], {"platform": "telegram"}
+
+    monkeypatch.setattr(miniapp, "_get_user_context", actor)
+    monkeypatch.setattr(astro_api, "search_places", lambda *args, **kwargs: [])
+    payload = {"init_data": "signed", "query": "Warsaw"}
+    assert call(payload).status == 200
+    assert call(payload).status == 200
+    with pytest.raises(web.HTTPTooManyRequests):
+        call(payload)
+    actor_id["id"] = 879003
+    assert call(payload).status == 200

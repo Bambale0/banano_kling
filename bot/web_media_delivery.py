@@ -21,6 +21,10 @@ _MAX_VIDEO_BYTES = 400 * 1024 * 1024
 
 
 def _trusted_result_url(url: str) -> bool:
+    from bot.services.neironych_nano_banana_provider import trusted_native_result_url
+
+    if trusted_native_result_url(url):
+        return True
     parsed = urlsplit(str(url or ""))
     host = (parsed.hostname or "").lower().rstrip(".")
     allowed = {

@@ -198,3 +198,29 @@ def test_existing_legacy_fingerprint_job_remains_resumable_after_upgrade(tmp_pat
         assert (await jobs.status(owner_id=99, job_id=ident))["status"] == "completed"
         assert len(provider.requests) == len(plan.sections)
     asyncio.run(check())
+
+
+def test_paid_nonadmin_report_survives_disabled_new_purchase_and_provider_retry(tmp_path, monkeypatch):
+    from tests.test_astro_paid_queue import balance, create_wallet
+    from tests.test_astro_report_jobs import facts, store
+
+    monkeypatch.setenv("ASTRO_PUBLIC_REPORTS_ENABLED", "0")
+
+    async def run():
+        jobs = store(tmp_path)
+        await create_wallet(jobs)
+        ident = await jobs.enqueue(owner_id=1, plan=load_report_plan("natal"), facts=facts(),
+                                   consent=True, request_id="a"*32, price_cents=2500)
+        provider = Provider()
+        worker = AstroReportWorker(jobs=jobs, provider=provider,
+                                   checkpoints=AstroReportSqlStore(db_path=jobs.db_path),
+                                   is_admin=lambda _: False)
+        assert await worker.run_once()
+        assert await balance(jobs) == 75
+        assert (await jobs.status(owner_id=1, job_id=ident))["status"] == "queued"
+        assert await worker.run_once(now=int(time.time())+10)
+        state = await jobs.status(owner_id=1, job_id=ident)
+        assert state["status"] == "completed" and state["payment_state"] == "captured"
+        assert await balance(jobs) == 75
+        assert provider.requests.count(provider.requests[0]) == 1
+    asyncio.run(run())

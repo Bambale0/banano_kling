@@ -25,6 +25,7 @@ from .kling_service import KlingService, kling_service
 from .kie_market_service import KieMarketService, kie_market_service
 from .nano_banana_2_service import NanoBanana2Service, nano_banana_2_service
 from .nano_banana_pro_service import NanoBananaProService, nano_banana_pro_service
+from .neironych_nano_banana_provider import NeironychNanoBananaProvider
 from .nexus_image_provider import NexusImageProvider
 from .rendergrid_nano_banana_provider import RenderGridNanoBananaProvider
 from .seedream_service import SeedreamService, seedream_service
@@ -193,6 +194,13 @@ def _configure_nanobanana_routing() -> None:
 
 
 _configure_nanobanana_routing()
+
+# Native provider remains available for polling even after rollback. Legacy
+# provider instances are retained to drain accepted RenderGrid/Nexus jobs.
+nano_banana_2_service.neironych_provider = NeironychNanoBananaProvider()
+nano_banana_2_service.neironych_primary_enabled = _env_flag("NANOBANANA2_NEIRONYCH_ENABLED", True)
+if nano_banana_2_service.neironych_primary_active:
+    logger.info("Nano Banana 2.1 routing: Neironych primary, KIE pre-submission fallback")
 
 # Legacy VK/APIYI photo analysis remains available as an explicit compatibility
 # module only. Production photo/text prompt analysis is owned by Qwen 3.8 and

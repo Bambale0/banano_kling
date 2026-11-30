@@ -654,7 +654,7 @@ IMAGE_MODELS = (
     },
     {
         "id": "banana_2",
-        "label": "Nano Banana 2",
+        "label": "Nano Banana 2.1",
         "description": "Новая версия Nano Banana с улучшенной детализацией и цветопередачей",
         "cost": preset_manager.get_generation_cost("banana_2"),
         "ratios": [
@@ -3716,6 +3716,11 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             ),
             "mini_app_url": config.mini_app_url,
             "is_admin": config.is_admin(telegram_id),
+            "astro_facts_enabled": (
+                ctx.get("platform") == "telegram"
+                and not ctx.get("webstudio_session_verified")
+                and os.getenv("ASTRO_PUBLIC_FACTS_ENABLED", "0") == "1"
+            ),
             "actions": sorted(ACTIONS.keys()),
             "payment_packages": [
                 _payment_package_payload(package)

@@ -82,6 +82,9 @@ def get_main_menu_keyboard(user_credits: int = 0, telegram_id: int | None = None
         InlineKeyboardButton(text="🖼 Создать фото", callback_data="create_image_text_new"),
         InlineKeyboardButton(text="🎬 Создать видео", callback_data="create_video_new"),
     )
+    builder.row(
+        InlineKeyboardButton(text="🍌 " + get_image_model_label("banana_2"), callback_data="main_img_banana_2"),
+    )
     if config.mini_app_url:
         builder.row(
             InlineKeyboardButton(
@@ -274,7 +277,7 @@ VIDEO_MODEL_LABELS = {
 IMAGE_MODEL_LABELS = {
     "flux_pro": "GPT Image 2",
     "banana_pro": "Nano Banana Pro",
-    "banana_2": "Nano Banana 2",
+    "banana_2": "Nano Banana 2.1",
     "nano-banana-2-lite": "Nano Banana 2 Lite 🔥 НОВИНКА",
     "seedream_edit": "Seedream 4.5",
     "seedream_5_pro": "Seedream 5 Pro 🔥 НОВИНКА",
@@ -774,7 +777,7 @@ def get_image_model_selection_keyboard(
         ("seedream_5_pro", "model_seedream_5_pro", "🌟 Seedream 5 Pro 🔥 НОВИНКА", seedream_basic),
         ("seedream_55", "model_seedream_55", "✨ Seedream 5.5", seedream_55_cost),
         ("banana_pro", "model_banana_pro", "💎 Nano Banana Pro", banana_pro_cost),
-        ("banana_2", "model_banana_2", "🍌 Nano Banana 2", banana_2_cost),
+        ("banana_2", "model_banana_2", "🍌 Nano Banana 2.1", banana_2_cost),
         ("seedream_edit", "model_seedream_edit", "🖌 Seedream 4.5", preset_manager.get_generation_cost("seedream_edit")),
         ("grok_imagine_i2i", "model_grok_i2i", "🧠 Grok Imagine", preset_manager.get_generation_cost("grok_imagine_i2i")),
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),

@@ -1062,7 +1062,7 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
     )
     labels = {
         "nano-banana-pro": "Nano Banana Pro",
-        "banana_2": "Nano Banana 2",
+        "banana_2": "Nano Banana 2.1",
         "seedream_edit": "Seedream 4.5 Edit",
         "seedream_55_1k": "Seedream 5.5 — 1K",
         "seedream_55_1_5k": "Seedream 5.5 — 1.5K",

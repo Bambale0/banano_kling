@@ -1557,6 +1557,32 @@ async def _start_image_generation_task(
         except Exception:
             logger.exception("Image local task notification failed: local_task_id=%s", local_task_id)
 
+    async def persist_native_image_intent(provider_task_id: str) -> None:
+        # Keep the canonical local ID until normal queue binding; aliases make
+        # a submitted native job recoverable by the poller after process loss.
+        async with db_backend.connect() as db:
+            db.row_factory = db_backend.Row
+            row = await (await db.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=? AND user_id=? AND status='pending'",
+                (local_task_id, user.id),
+            )).fetchone()
+            if not row:
+                raise RuntimeError("native_image_intent_missing")
+            metadata = _merge_task_id_aliases(
+                json.loads(row["request_data"] or "{}"), local_task_id, provider_task_id,
+            )
+            metadata.update(
+                provider="neironych", provider_model="nano-banana-2.1",
+                provider_task_id=provider_task_id,
+            )
+            updated = await db.execute(
+                "UPDATE generation_tasks SET request_data=? WHERE task_id=? AND user_id=? AND status='pending'",
+                (json.dumps(metadata, ensure_ascii=False), local_task_id, user.id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("native_image_intent_not_persisted")
+            await db.commit()
+
     if runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
         image_callback_url = (
             config.kie_market_notification_url
@@ -1570,6 +1596,10 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=image_callback_url,
             model=_get_image_provider_model(runtime_img_service, reference_images),
+            **({
+                "local_task_id": local_task_id,
+                "before_submit": persist_native_image_intent,
+            } if runtime_img_service == "banana_2" and nano_banana_2_service.neironych_primary_active else {}),
         )
     elif runtime_img_service in {"banana_pro", "nanobanana"}:
         result = await nano_banana_pro_service.generate_image(
@@ -3532,7 +3562,13 @@ async def show_main_img_banana_pro(callback: types.CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data == "main_img_banana_2")
 async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    await _open_image_model_from_main(callback, state, model="banana_2")
+    """Start a fresh public Banana 2.1 photo flow from the main menu."""
+    await state.set_data({
+        **_default_image_flow_data(img_flow_step="upload_refs"),
+        "img_service": "banana_2",
+    })
+    await _show_image_references_screen(callback, state)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "main_img_nano_banana_2_lite")
@@ -6047,7 +6083,7 @@ async def handle_model_banana_pro(callback: types.CallbackQuery, state: FSMConte
 
 @router.callback_query(F.data == "model_banana_2")
 async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    """Выбор модели Banana 2."""
+    """Выбор модели Nano Banana 2.1."""
     await state.update_data(img_service="banana_2")
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
@@ -6478,7 +6514,7 @@ async def start_image_generation(callback: types.CallbackQuery, state: FSMContex
         model_name = "🚀 Z-Image Turbo LoRA"
         model_cost = str(preset_manager.get_generation_cost("z_image_turbo"))
     else:  # banana_2 / fallback banana family
-        model_name = "🍌 Nano Banana 2"
+        model_name = "🍌 " + get_image_model_label("banana_2")
         model_cost = str(preset_manager.get_generation_cost("banana_2"))
 
     # Шаг 1: Загрузка референсов

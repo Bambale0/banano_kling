@@ -1,3 +1,23 @@
+## 2026-11-30 — public Telegram Nano Banana 2.1 entry
+
+- Baseline: `ad2b2318842040d3c032a9056e8cc7e47769fa70`. PR #723 merged the public native route under `banana_2`. Audit confirmed the model picker still said Nano Banana 2 and `main_img_banana_2` had a handler but no main-menu button. The existing direct handler skipped optional reference selection; the standard photo FSM already supports references, ratio, quality and tariff-aware cost.
+- Add a public shortcut and use shared display label in picker and settings; initialize a fresh draft (no inherited repeat metadata), reuse the existing optional-reference -> configuration -> prompt flow. Preserve model IDs, provider/rollback flags, existing reference policy, price resolution, charge/refund and delivery. No migration or Mini App/backend API change.
+- Regression tests committed first: public/admin visibility, picker label and stable callback, quality and format controls, fresh draft and reference step. Test execution pending protected CI; no paid generation or deployed SHA verification yet. Release via protected native auto-merge only, then verify Telegram and production image SHA.
+
+## 2026-11-29 — public Nano Banana 2.1 / Neironych primary
+
+- Start from tanyapi ae40b57f9c4995131df514e41a29b5260e00a7da. Existing admin-only native adapter shipped via #720; public ID banana_2 currently routed through separate KIE/RenderGrid/Nexus paths; browser directly uses queued create_task. Do not change Pro/Lite, pricing, catalog IDs or legacy pending-task polling.
+- Verified native 2.1 model contract, provider persists single image and authenticated GET by-client-request-id issues a fresh signed /api/v1/media/results URL. No KIE-compatible image job API. Reuse native adapter; deterministic UUID from local task ID, persist provider intent before POST, no alternate paid call after POST/uncertain result. Only pre-submit unavailable/unsupported input routes to existing KIE queue. Keep prior route as environment rollback and drain legacy jobs.
+- Telegram/Mini App and native web must use common public provider selection; prefix identifies native task and binds status to original UUID. Web recovery must retain submitted ID after lease expiry rather than submit again. Archive signed result via bounded HTTPS + S3 before delivering; trust exact configured Neironych origin and signed result path only.
+- Validation: contract, route, fallback, nonce/idempotency/restart/legacy queue and delivery tests; protected CI, merge/deploy exact SHA, non-paid production checks. Actual paid smoke pending (previous tool denied; no bypass).
+
+## 2026-11-29 — isolated Neironych Nano Banana admin lab
+
+- Baseline: `978352ffb0c49ff09f3277e3270f80f060b07d84`; confirmed running production image revision matches. Both `nano-banana-2.1` and `nano-banana-pro` returned by live GET /v1/models from bot container.
+- Contract verified against Bambale0/ooo app/contracts/registry.py, catalog.json and live inference/replay source: native synchronous JSON POST /v1/images/generations or /v1/images/edits with images[{image_url}], 1K/2K/4K, 14 references, b64_json. Durable client UUID + exact same body/key for explicit recovery; GET /api/v1/generations/by-client-request-id/{UUID}. No video polling/webhook contract assumed for images.
+- Private Telegram-only lab, no user balance debit or public model/routing/tariff change. Reuse existing reference storage and bot settings persistence; no migration or credentials. Persist immutable job before paid POST, nonce rejects stale launch, no automatic POST retry or alternate provider; recover by same key; redeliver original document from replay within upstream retention. Do not log prompts, reference URLs or raw responses.
+- Verification plan: payload/routing/validation and UI/auth/idempotency tests; protected CI and native squash auto-merge; exact deploy SHA and paid smoke of both models plus delivery. Release status pending.
+
 ## 2026-11-23 — Telegram responsiveness / FSM isolation production hotfix
 
 - **Baseline:** production `tanyapi` commit `553aa50e`. Release branch: `fix/telegram-fsm-latency-no-replay-20261123`; application runtime stays on `tanyapi` until reviewed CI and exact-SHA deploy.
@@ -3631,6 +3651,19 @@ private references and browser-provided actor information fail closed.
   rerun and rollback. Validate Nginx syntax, protected PR gates, exact
   production SHA, and rerun migration dry-run/route smoke.
 
+## 2026-11-30 — Banana 2.1 pricing presentation
+
+- Baseline `ad2b2318842040d3c032a9056e8cc7e47769fa70`; #723 preserves `banana_2` and #726 covers Telegram shortcut. Independent Creator 1K/2K/4K cells and actor-based quotes already exist; ordinary prices are shared with Pro through the existing resolution editor. Old labels hid this relationship.
+- Rename catalog and both admin surfaces; explicitly disclose shared standard rates. No config, tariff values, memberships, provider, settlement, migrations or routes changed. Regression tests committed first for all Creator quality edits, price display and actor rate resolution. Protected CI and production SHA verification pending.
+
+## 2026-11-30 — WAN curated trend quote / legacy origin
+
+- Baseline `9f4fc3a7484772faaafa2a58820c25714240bd48`; production at `ad2b2318842040d3c032a9056e8cc7e47769fa70`. Logs 09:37:50–09:38:30 UTC show seven HTTP 400 quotes after successful uploads; another HTTP 400 at 10:06:04 UTC. Nginx response size 106 bytes is consistent with the missing-media error but did not by itself identify the request's exact failure.
+- Root cause proven independently: #715 migrated `wan3_prime_media.public_url` and terminal generation references, but omitted `wan3_prime_trend_recipes.recipe_json` and `slots_json`. 49 fixed slots in 89 public trends had a retired tanyapp URL with an exact owner/kind/path match in the media table under the canonical origin. Dry-run: 51 rows, 102 fields across all trend recipes; all 50 changed fixed references verified against the canonical DB row before write.
+- Production targeted remediation on the existing journaled migration helper: run `wan3-trend-origin-20261130`; both JSON columns updated in the same row transaction, 51 rows / 102 journal cells, residual dry-run 0. No balance, price, file deletion, provider or payment changes. Prior quote hashes expire because source revisions change; reopen a stale repeat. Do not roll back one column independently.
+- Production read-only quote smoke with non-admin actor and valid owned image: trend 2067 / 10.702 input seconds / 13 output / 47.5 credits, 2048 / 14.832 / 13 / 55.5, 2068 / 13.027 / 13 / 52. All 480P/adaptive/audio, empty edit text, 3/3 accepted. No provider POST, debit or delivery test.
+- Prevent recurrence: include the missing target in migration CLI; add unit and isolated PostgreSQL rollback coverage. Log safe structured quote failures with actor/request/source/model/status and fixed reason code, never prompt/auth/URLs. Protected CI and exact deployed SHA verification pending.
+
 ## 2026-11-28 — P1 Telegram latency / public feed hydration
 
 - Baseline 7cc00d6927e989e160927f50c6934dc5d3d6c5f9; production was 25af12d2.
@@ -3648,3 +3681,5 @@ private references and browser-provided actor information fail closed.
   production SHA, health, Telegram handler/queue latency and S3 traffic.
   Production had already partially recovered before the fix; avoid an
   unnecessary manual restart while the bot is receiving updates.
+
+- 2026-11-30: reconciled PR #717 against production 2e45c19864203b909eaf8b50d28e74a08d4f4b93; preserved current ledger and reapplied only the reviewed feed-card and regression-test changes. New CI and production verification pending.

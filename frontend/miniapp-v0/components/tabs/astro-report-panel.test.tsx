@@ -5,7 +5,7 @@ import { AstroReportPanel, buildAstroReportInput } from './astro-report-panel'
 
 jest.mock('../../lib/api', () => ({ getInitData: () => 'synthetic-telegram-signed' }))
 
-function MountedReport({ revision = 0 }: { revision?: number }) {
+function MountedReport({ revision = 0, paid = false }: { revision?: number; paid?: boolean }) {
   const form = useRef<HTMLFormElement>(null)
   return <>
     <form ref={form}>
@@ -14,7 +14,7 @@ function MountedReport({ revision = 0 }: { revision?: number }) {
       <input name="person-place-id" defaultValue="498817" />
       <input name="person-timezone" defaultValue="Etc/Forged" />
     </form>
-    <AstroReportPanel service="natal" formRef={form} period="" formRevision={revision} />
+    <AstroReportPanel service="natal" formRef={form} period="" formRevision={revision} paidMode={paid} priceCents={paid ? 4250 : undefined} priceLabel={paid ? "42,5 🍌" : undefined} />
   </>
 }
 
@@ -409,4 +409,34 @@ describe('Astro long-report Mini App integration', () => {
       jest.useRealTimers()
     }
   })
+})
+
+it('requires explicit paid consent and reuses the same purchase key after ambiguous transport failure', async () => {
+  const originalFetch = global.fetch
+  const posts: Array<Record<string, unknown>> = []
+  const mock = jest.fn().mockImplementation((url: string, init: RequestInit) => {
+    if (url.endsWith('/start')) {
+      posts.push(JSON.parse(String(init.body)))
+      if (posts.length === 1) return Promise.reject(new Error('connection lost'))
+      return Promise.resolve({ ok: true, status: 202, json: async () => ({ ok: true, job_id: 'a'.repeat(32), status: 'queued' }) })
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, status: 'running' }) })
+  })
+  Object.defineProperty(global, 'fetch', { configurable: true, value: mock })
+  try {
+    render(<MountedReport paid />)
+    const button = screen.getByRole('button', { name: /Купить полный ИИ-разбор/ })
+    expect(button).toBeDisabled()
+    expect(screen.getByText(/Подтверждаю оплату: 42,5/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(button)
+    await screen.findByText(/Связь прервалась/)
+    fireEvent.click(button)
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[0]).toMatchObject({ purchase_consent: true, consent: true, price_cents: 4250 })
+    expect(posts[0].request_id).toMatch(/^[0-9a-f]{32}$/)
+    expect(posts[1]).toEqual(posts[0])
+  } finally {
+    Object.defineProperty(global, 'fetch', { configurable: true, value: originalFetch })
+  }
 })

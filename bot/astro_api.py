@@ -1,10 +1,12 @@
-"""Admin-only Astro API: authenticated Telegram actor, no debits or birth-data storage."""
+"""Astro facts API: authenticated Telegram actor, no debits or birth-data storage."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
+from collections import OrderedDict, deque
 from uuid import uuid4
 
 from aiohttp import web
@@ -39,6 +41,73 @@ def assert_admin_astro_access(init_data: object, telegram_id: int, platform: str
         raise web.HTTPForbidden()
 
 
+# Local-only calculations are separately gated from paid-provider report jobs.
+# These technical admission bounds protect the shared bot process. They do
+# not limit deliberate admin report creation or change any price.
+_PUBLIC_FACTS_RPM = 30
+_PUBLIC_FACTS_MAX_ACTORS = 4096
+_FACTS_CONCURRENCY = 4
+_facts_requests: OrderedDict[int, deque[float]] = OrderedDict()
+_facts_tasks: set[asyncio.Task] = set()
+
+
+def public_astro_facts_enabled() -> bool:
+    return os.getenv("ASTRO_PUBLIC_FACTS_ENABLED", "0") == "1"
+
+
+def astro_facts_allowed(telegram_id: int, platform: str = "telegram") -> bool:
+    if platform not in ("telegram", "web"):
+        return False
+    return config.is_admin(telegram_id) or (
+        platform == "telegram" and telegram_id > 0 and public_astro_facts_enabled()
+    )
+
+
+def assert_astro_facts_access(init_data: object, telegram_id: int, platform: str) -> None:
+    """Called only after existing signature and actor-context validation."""
+    if not isinstance(init_data, str) or not init_data or init_data.startswith("vk_session:"):
+        raise web.HTTPUnauthorized()
+    if not astro_facts_allowed(telegram_id, platform):
+        raise web.HTTPForbidden()
+    if public_astro_facts_enabled() and not config.is_admin(telegram_id):
+        now = time.monotonic()
+        while _facts_requests:
+            oldest = next(iter(_facts_requests.values()))
+            if oldest and oldest[-1] > now - 60:
+                break
+            _facts_requests.popitem(last=False)
+        hits = _facts_requests.get(telegram_id)
+        if hits is None:
+            if len(_facts_requests) >= _PUBLIC_FACTS_MAX_ACTORS:
+                raise web.HTTPTooManyRequests(headers={"Retry-After": "60"})
+            hits = _facts_requests[telegram_id] = deque()
+        while hits and hits[0] <= now - 60:
+            hits.popleft()
+        if len(hits) >= _PUBLIC_FACTS_RPM:
+            raise web.HTTPTooManyRequests(headers={"Retry-After": "60"})
+        hits.append(now)
+        _facts_requests.move_to_end(telegram_id)
+
+
+async def astro_to_thread(func, /, *args, **kwargs):
+    """Bound actual running threads, even after HTTP timeout/cancellation."""
+    if not public_astro_facts_enabled():
+        return await asyncio.to_thread(func, *args, **kwargs)
+    if len(_facts_tasks) >= _FACTS_CONCURRENCY:
+        raise web.HTTPTooManyRequests(headers={"Retry-After": "3"})
+    task = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+    _facts_tasks.add(task)
+
+    def finished(completed):
+        _facts_tasks.discard(completed)
+        if not completed.cancelled():
+            # Retrieve errors even if the HTTP caller timed out first.
+            completed.exception()
+
+    task.add_done_callback(finished)
+    return await asyncio.shield(task)
+
+
 async def astro_lunar_calendar(request: web.Request) -> web.Response:
     request_id = uuid4().hex
     started = time.monotonic()
@@ -61,8 +130,9 @@ async def astro_lunar_calendar(request: web.Request) -> web.Response:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(
-            init_data, actor_id, str(ctx.get("platform") or "telegram")
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(
+            init_data, actor_id, actor_platform
         )
 
         period = body.get("period")
@@ -70,12 +140,12 @@ async def astro_lunar_calendar(request: web.Request) -> web.Response:
         parse_period(period)
         resolve_timezone(zone)
         result = await asyncio.wait_for(
-            asyncio.to_thread(build_lunar_calendar, period, zone),
+            astro_to_thread(build_lunar_calendar, period, zone),
             timeout=20.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
         logger.info(
             "astro_lunar_complete request_id=%s actor_id=%s period=%s latency_ms=%.1f",
@@ -135,10 +205,11 @@ async def astro_natal_facts(request: web.Request) -> web.Response:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(init_data, actor_id, str(ctx.get("platform") or "telegram"))
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(init_data, actor_id, actor_platform)
 
         result = await asyncio.wait_for(
-            asyncio.to_thread(
+            astro_to_thread(
                 build_natal_facts,
                 date=body.get("date"),
                 time=body.get("time"),
@@ -147,9 +218,9 @@ async def astro_natal_facts(request: web.Request) -> web.Response:
             ),
             timeout=20.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
         logger.info(
             "astro_natal_complete request_id=%s actor_id=%s time_known=%s latency_ms=%.1f",
@@ -210,18 +281,19 @@ async def astro_compatibility_facts(request: web.Request) -> web.Response:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(init_data, actor_id, str(ctx.get("platform") or "telegram"))
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(init_data, actor_id, actor_platform)
         result = await asyncio.wait_for(
-            asyncio.to_thread(
+            astro_to_thread(
                 build_compatibility_facts,
                 body.get("person_a"),
                 body.get("person_b"),
             ),
             timeout=25.0,
         )
-        # An administrator can lose access while calculation is running.
+        # An actor can lose access while calculation is running.
         # Fail closed before returning any personal astronomical facts.
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
         logger.info(
             "astro_compatibility_complete request_id=%s actor_id=%s latency_ms=%.1f",
@@ -260,7 +332,7 @@ async def astro_compatibility_facts(request: web.Request) -> web.Response:
 
 
 async def astro_search_places(request: web.Request) -> web.Response:
-    """Bounded offline city lookup, Telegram-admin only, no birth data or billing."""
+    """Bounded offline city lookup, signed Telegram actor, no birth data or billing."""
     request_id = uuid4().hex
     started = time.monotonic()
     try:
@@ -285,14 +357,15 @@ async def astro_search_places(request: web.Request) -> web.Response:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(
-            init_data, actor_id, str(ctx.get("platform") or "telegram"),
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(
+            init_data, actor_id, actor_platform,
         )
         result = await asyncio.wait_for(
-            asyncio.to_thread(search_places, body.get("query"), limit=10),
+            astro_to_thread(search_places, body.get("query"), limit=10),
             timeout=4.0,
         )
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
         logger.info(
             "astro_places_complete request_id=%s actor_id=%s results=%s latency_ms=%.1f",
@@ -357,15 +430,16 @@ async def astro_full_natal_facts(request: web.Request) -> web.Response:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(
-            init_data, actor_id, str(ctx.get("platform") or "telegram"),
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(
+            init_data, actor_id, actor_platform,
         )
 
         place_id = body.get("place_id")
         if type(place_id) is not int or not 1 <= place_id <= 2_147_483_647:
             raise AstroInputError("Выберите город из справочника.")
         # Never trust coordinates, date offsets or IANA names in client POST.
-        place = await asyncio.wait_for(asyncio.to_thread(get_place, place_id), timeout=4.0)
+        place = await asyncio.wait_for(astro_to_thread(get_place, place_id), timeout=4.0)
         profile = {
             "date": body.get("date"),
             "time": body.get("time"),
@@ -377,11 +451,11 @@ async def astro_full_natal_facts(request: web.Request) -> web.Response:
             profile["fold"] = body["fold"]
 
         chart = await asyncio.wait_for(
-            asyncio.to_thread(build_full_natal_facts, profile),
+            astro_to_thread(build_full_natal_facts, profile),
             timeout=25.0,
         )
-        # An administrator can lose access while a report is processing.
-        if not config.is_admin(actor_id):
+        # An actor can lose access while a report is processing.
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
 
         response = web.json_response(
