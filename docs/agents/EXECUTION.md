@@ -3650,3 +3650,16 @@ private references and browser-provided actor information fail closed.
   subtests passed including isolated PostgreSQL journal, terminal status,
   rerun and rollback. Validate Nginx syntax, protected PR gates, exact
   production SHA, and rerun migration dry-run/route smoke.
+
+## 2026-11-30 — Banana 2.1 pricing presentation
+
+- Baseline `ad2b2318842040d3c032a9056e8cc7e47769fa70`; #723 preserves `banana_2` and #726 covers Telegram shortcut. Independent Creator 1K/2K/4K cells and actor-based quotes already exist; ordinary prices are shared with Pro through the existing resolution editor. Old labels hid this relationship.
+- Rename catalog and both admin surfaces; explicitly disclose shared standard rates. No config, tariff values, memberships, provider, settlement, migrations or routes changed. Regression tests committed first for all Creator quality edits, price display and actor rate resolution. Protected CI and production SHA verification pending.
+
+## 2026-11-30 — WAN curated trend quote / legacy origin
+
+- Baseline `9f4fc3a7484772faaafa2a58820c25714240bd48`; production at `ad2b2318842040d3c032a9056e8cc7e47769fa70`. Logs 09:37:50–09:38:30 UTC show seven HTTP 400 quotes after successful uploads; another HTTP 400 at 10:06:04 UTC. Nginx response size 106 bytes is consistent with the missing-media error but did not by itself identify the request's exact failure.
+- Root cause proven independently: #715 migrated `wan3_prime_media.public_url` and terminal generation references, but omitted `wan3_prime_trend_recipes.recipe_json` and `slots_json`. 49 fixed slots in 89 public trends had a retired tanyapp URL with an exact owner/kind/path match in the media table under the canonical origin. Dry-run: 51 rows, 102 fields across all trend recipes; all 50 changed fixed references verified against the canonical DB row before write.
+- Production targeted remediation on the existing journaled migration helper: run `wan3-trend-origin-20261130`; both JSON columns updated in the same row transaction, 51 rows / 102 journal cells, residual dry-run 0. No balance, price, file deletion, provider or payment changes. Prior quote hashes expire because source revisions change; reopen a stale repeat. Do not roll back one column independently.
+- Production read-only quote smoke with non-admin actor and valid owned image: trend 2067 / 10.702 input seconds / 13 output / 47.5 credits, 2048 / 14.832 / 13 / 55.5, 2068 / 13.027 / 13 / 52. All 480P/adaptive/audio, empty edit text, 3/3 accepted. No provider POST, debit or delivery test.
+- Prevent recurrence: include the missing target in migration CLI; add unit and isolated PostgreSQL rollback coverage. Log safe structured quote failures with actor/request/source/model/status and fixed reason code, never prompt/auth/URLs. Protected CI and exact deployed SHA verification pending.

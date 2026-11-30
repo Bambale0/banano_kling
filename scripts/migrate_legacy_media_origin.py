@@ -41,6 +41,10 @@ TARGETS = (
     Target("trend_catalog_preview_assets", "source_key", "text", (("thumbnail_url", False),)),
     Target("trend_catalog_live_video_assets", "source_key", "text", (("preview_url", False),)),
     Target("wan3_prime_media", "id", "bigint", (("public_url", False),)),
+    # The private trend recipe and its ordered slot bindings must move together.
+    Target("wan3_prime_trend_recipes", "trend_id", "bigint", (
+        ("recipe_json", True), ("slots_json", True),
+    )),
     Target("wan3_prime_intents", "id", "bigint", (("result_url", False),)),
     Target("wan3_prime_upload_sessions", "upload_id", "text", (("completed_result", True),)),
     Target("seedance_provider_routes", "task_id", "text", (("result_url", False),)),

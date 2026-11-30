@@ -654,7 +654,7 @@ IMAGE_MODELS = (
     },
     {
         "id": "banana_2",
-        "label": "Nano Banana 2",
+        "label": "Nano Banana 2.1",
         "description": "Новая версия Nano Banana с улучшенной детализацией и цветопередачей",
         "cost": preset_manager.get_generation_cost("banana_2"),
         "ratios": [

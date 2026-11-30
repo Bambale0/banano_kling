@@ -327,3 +327,15 @@ async def test_miniapp_remix_debits_actor_price_not_source(
     assert response.status == 500  # synthetic provider failure after pricing
     debit.assert_awaited_once_with(101, expected)
     assert launch.await_args.kwargs["unit_cost"] == expected
+
+
+@pytest.mark.parametrize("quality,ordinary,creator", [
+    ("1K", 3.0, 1.0), ("2K", 4.0, 1.25), ("4K", 5.0, 1.5),
+])
+def test_banana_21_catalog_and_actor_quality_rates(creator_image_prices, quality, ordinary, creator):
+    metadata = next(model for model in miniapp.IMAGE_MODELS if model["id"] == "banana_2")
+    assert metadata["label"] == "Nano Banana 2.1"
+    assert creator_tariff_display.price_image_model_metadata(metadata, tariff="creator")["quality_costs"][quality] == creator
+    assert creator_tariff_display.price_image_model_metadata(metadata, tariff="standard")["quality_costs"][quality] == ordinary
+    assert miniapp._resolve_image_unit_cost("banana_2", quality, tariff="creator") == creator
+    assert miniapp._resolve_image_unit_cost("banana_2", quality, tariff="standard") == ordinary
