@@ -82,16 +82,16 @@ export function BalanceSheet() {
   const [vkCheckoutAttempt, setVkCheckoutAttempt] = useState<VkCheckoutAttempt | null>(null)
   const selectedPackageId = balanceRequest?.packageId
   const selectedPackage = paymentPackages.find((pkg) => pkg.id === selectedPackageId)
-  const requestedProvider = ({ lava: 'lava_card', yookassa: 'freekassa_card', freekassa: 'freekassa_card' } as Record<string, string>)[balanceRequest?.provider || ''] || balanceRequest?.provider
+  const requestedProvider = ({ lava: 'lava_card', freekassa: 'freekassa_sbp' } as Record<string, string>)[balanceRequest?.provider || ''] || balanceRequest?.provider
   const requestedProviderAvailable = selectedPackage && requestedProvider && (
     requestedProvider === 'telegram_stars'
     || requestedProvider === 'tribute' && Boolean(TRIBUTE_LINKS[selectedPackage.id])
     || ['lava_card', 'lava_sbp'].includes(requestedProvider) && Boolean(selectedPackage.lava_offer_id)
     || ['lava_foreign', 'lava_foreign_card', 'lava_foreign_paypal'].includes(requestedProvider) && Boolean(selectedPackage.lava_foreign_offer_id || selectedPackage.lava_foreign_product_id)
-    || ['freekassa_card', 'freekassa_sbp'].includes(requestedProvider) && selectedPackage.freekassa_enabled
+    || requestedProvider === 'freekassa_sbp' && selectedPackage.freekassa_enabled
     || requestedProvider === 'robokassa' && selectedPackage.robokassa_enabled
   )
-  const requestedProviderLabel = ({ telegram_stars: 'Stars', lava_card: 'Карта', lava_sbp: 'СБП', freekassa_card: 'Карта KASSA', freekassa_sbp: 'СБП KASSA', lava_foreign: 'Зарубежная карта', lava_foreign_card: 'Зарубежная карта', lava_foreign_paypal: 'PayPal', tribute: 'Зарубежная / СНГ', robokassa: 'Robokassa' } as Record<string, string>)[requestedProvider || '']
+  const requestedProviderLabel = ({ telegram_stars: 'Stars', lava_card: 'Карта', lava_sbp: 'СБП', freekassa_sbp: 'СБП KASSA', lava_foreign: 'Зарубежная карта', lava_foreign_card: 'Зарубежная карта', lava_foreign_paypal: 'PayPal', tribute: 'Зарубежная / СНГ', robokassa: 'Robokassa' } as Record<string, string>)[requestedProvider || '']
   const orderedPackages = selectedPackageId
     ? [...paymentPackages].sort((a, b) => Number(b.id === selectedPackageId) - Number(a.id === selectedPackageId))
     : paymentPackages
@@ -601,7 +601,6 @@ export function BalanceSheet() {
                     const foreignLoading = loadingPayment === `${pkg.id}:lava_foreign`
                     const foreignCardLoading = loadingPayment === `${pkg.id}:lava_foreign_card`
                     const foreignPayPalLoading = loadingPayment === `${pkg.id}:lava_foreign_paypal`
-                    const freekassaCardLoading = loadingPayment === `${pkg.id}:freekassa_card`
                     const freekassaSbpLoading = loadingPayment === `${pkg.id}:freekassa_sbp`
                     const foreignConfigured = Boolean(pkg.lava_foreign_offer_id || pkg.lava_foreign_product_id)
                     const freekassaConfigured = Boolean(pkg.freekassa_enabled)
@@ -691,23 +690,10 @@ export function BalanceSheet() {
                                 Резерв · KASSA
                               </p>
                               <Button
-                                onClick={() => handleTopup(pkg.id, 'freekassa_card')}
-                                disabled={Boolean(loadingPayment)}
-                                variant="outline"
-                                className="w-full border-border/60 bg-background/20 text-foreground hover:bg-secondary/50"
-                              >
-                                {freekassaCardLoading ? (
-                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                                ) : (
-                                  <CreditCard className="mr-2 h-4 w-4" />
-                                )}
-                                Картой
-                              </Button>
-                              <Button
                                 onClick={() => handleTopup(pkg.id, 'freekassa_sbp')}
                                 disabled={Boolean(loadingPayment)}
                                 variant="outline"
-                                className="w-full border-border/60 bg-background/20 text-foreground hover:bg-secondary/50"
+                                className="col-span-2 w-full border-border/60 bg-background/20 text-foreground hover:bg-secondary/50"
                               >
                                 {freekassaSbpLoading ? (
                                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
