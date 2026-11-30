@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from functools import wraps
 from typing import Any
+from uuid import UUID
 
 from aiohttp import web
 
@@ -136,7 +137,44 @@ async def _launch_response(actor, result):
     return payload
 
 
+_QUOTE_VALIDATION_REASONS = {
+    "Media URL must be imported or uploaded before launch": "unregistered_media",
+    "Owned media is temporarily unavailable": "media_unavailable",
+    "This media belongs to another user": "media_owner_mismatch",
+    "Media type does not match the selected field": "media_kind_mismatch",
+    "reference video duration plus output duration must be <= 30 seconds": "duration_total",
+    "combined reference video duration must be <= 15 seconds": "duration_reference_video",
+    "combined reference audio duration must be <= 15 seconds": "duration_reference_audio",
+    "edit mode requires Video1 as reference_video_urls[0]": "missing_source_video",
+}
+
+
+def _log_quote_rejection(actor, payload, recipe, exc):
+    # Only bounded, server-approved identifiers. Never log the prompt, reference
+    # URLs, authorization, exception text or any other client-controlled strings.
+    try:
+        request_id = str(UUID(str(payload.get("client_request_id") or "")))
+    except (ValueError, TypeError):
+        request_id = "-"
+    model = recipe.get("model")
+    model = model if model in ("wan_3", "wan_3_prime") else "unknown"
+
+    def source_id(key):
+        value = recipe.get(key)
+        return value if type(value) is int and 0 < value < 2**63 else "-"
+
+    logger.warning(
+        "Wan3 quote rejected: actor_id=%s request_id=%s model=%s trend_id=%s "
+        "source_feed_gen_id=%s status=%s reason=%s",
+        actor.user_id, request_id, model, source_id("trend_id"),
+        source_id("source_feed_gen_id"), exc.status,
+        _QUOTE_VALIDATION_REASONS.get(str(exc), "other_validation"),
+    )
+
+
 async def miniapp_generate_wan(request: web.Request, body: dict[str, Any] | None = None) -> web.Response:
+    actor = None
+    quote_only = False
     try:
         payload = body if body is not None else await _json_body(request)
         if not isinstance(payload, dict):
@@ -147,7 +185,8 @@ async def miniapp_generate_wan(request: web.Request, body: dict[str, Any] | None
         for flag in ('quoteOnly', 'quote_only'):
             if flag in payload and not isinstance(payload[flag], bool):
                 raise Wan3PrimeValidationError('Quote-only must be a boolean')
-        if payload.get("quoteOnly") is True or payload.get("quote_only") is True:
+        quote_only = payload.get("quoteOnly") is True or payload.get("quote_only") is True
+        if quote_only:
             quote = await lifecycle.quote(actor, recipe)
             return _json_ok(_quote_response(quote))
         idempotency_key = str(
@@ -160,6 +199,8 @@ async def miniapp_generate_wan(request: web.Request, body: dict[str, Any] | None
         result = await lifecycle.launch(actor, recipe, supplied_quote, idempotency_key)
         return _json_ok(await _launch_response(actor, result))
     except Wan3PrimeValidationError as exc:
+        if quote_only and actor is not None:
+            _log_quote_rejection(actor, payload, recipe, exc)
         return _json_error(str(exc), status=exc.status, code="validation_error")
     except Wan3PrimeLifecycleError as exc:
         return _json_error(str(exc), status=exc.status, code=exc.code)
