@@ -16,15 +16,15 @@ from bot.services.astro_report_worker import resolve_astro_job_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/astro/karma-system-pro-20261120.md"
-CONFIG = ROOT / "bot/astro_report_plans.json"
+CONFIG = ROOT / "bot/astro_report_plans_pre_20261130_legacy.json"
 ARCHIVE = ROOT / "bot/astro_report_plans_karma_v2_legacy.json"
 
 
-def test_complete_owner_karma_instruction_active_only_for_karma():
+def test_complete_owner_karma_instruction_archived_only_for_karma():
     source = SOURCE.read_text(encoding="utf-8")
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     karma = config["services"]["karma"]
-    plan = load_report_plan("karma")
+    plan = load_report_plan("karma", path=CONFIG)
 
     assert karma["service_instructions"] == source
     assert plan.version == "3.0.0-astrology-pro-karma-20261120"
@@ -75,7 +75,7 @@ def test_existing_signed_karma_v2_jobs_keep_original_template(per_generation):
 
 
 def test_new_karma_hmac_authentic_and_tampering_fails_closed():
-    plan = load_report_plan("karma")
+    plan = load_report_plan("karma", path=CONFIG)
     facts = {"schema_version": "astro.karma.facts.v1", "chart": {}}
     owner, job_id, secret = 423, "d" * 32, "karma-v3-only-hmac-test-key"
     signature = report_fingerprint(
@@ -116,7 +116,7 @@ def test_karma_generator_receives_new_full_instruction_and_17_sections():
                         (request["minimum_words"] + 1),
             }, ensure_ascii=False)
 
-    plan = load_report_plan("karma")
+    plan = load_report_plan("karma", path=CONFIG)
     provider = Provider()
     facts = {
         "schema_version": "astro.karma.facts.v1",
