@@ -1,6 +1,6 @@
 """Authenticated Astro facts for symbolic karma, year/month transits, solar return.
 
-Admin-only. The server resolves all coordinates and IANA timezones by verified
+Signed Telegram access. The server resolves all coordinates and IANA timezones by verified
 GeoNames place IDs. No birth data is logged, cached, saved, or sent to an LLM.
 """
 
@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from aiohttp import web
 
-from bot.config import config
+from bot.astro_api import astro_facts_allowed, astro_to_thread
 from bot.services.astro_chart_core import (
     AstroChartInputError,
     AstroChartUnavailable,
@@ -90,15 +90,16 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
         ):
             raise web.HTTPUnauthorized()
 
-        from bot.astro_api import assert_admin_astro_access
+        from bot.astro_api import assert_astro_facts_access
         from bot.miniapp import _get_user_context
 
         try:
             actor_id, ctx = await _get_user_context(request.app, init_data)
         except (PermissionError, ValueError):
             raise web.HTTPUnauthorized() from None
-        assert_admin_astro_access(
-            init_data, actor_id, str(ctx.get("platform") or "telegram"),
+        actor_platform = ("web" if ctx.get("webstudio_session_verified") else str(ctx.get("platform") or "telegram"))
+        assert_astro_facts_access(
+            init_data, actor_id, actor_platform,
         )
 
         # Validate IDs and period before opening expensive data resources.
@@ -111,13 +112,13 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
             return_id = _verified_place_id(body.get("return_place_id"))
 
         birth_place = await asyncio.wait_for(
-            asyncio.to_thread(get_place, birth_id), timeout=4.0,
+            astro_to_thread(get_place, birth_id), timeout=4.0,
         )
         profile = _profile(body, birth_place)
 
         if kind == "solar":
             location = await asyncio.wait_for(
-                asyncio.to_thread(get_place, return_id), timeout=4.0,
+                astro_to_thread(get_place, return_id), timeout=4.0,
             )
             location_data = {
                 "latitude": location["latitude"],
@@ -125,7 +126,7 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
                 "timezone": location["timezone"],
             }
             result = await asyncio.wait_for(
-                asyncio.to_thread(
+                astro_to_thread(
                     build_solar_return_facts,
                     profile, target_year=year, return_location=location_data,
                 ),
@@ -133,7 +134,7 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
             )
         elif kind in ("year", "month"):
             result = await asyncio.wait_for(
-                asyncio.to_thread(
+                astro_to_thread(
                     build_transit_snapshots,
                     profile, year=year, month=month,
                 ),
@@ -141,12 +142,12 @@ async def astro_extended_facts(request: web.Request, *, kind: str | None = None)
             )
         else:
             result = await asyncio.wait_for(
-                asyncio.to_thread(build_karma_indicators, profile),
+                astro_to_thread(build_karma_indicators, profile),
                 timeout=30.0,
             )
 
         # Revocation during a long calculation must never expose results.
-        if not config.is_admin(actor_id):
+        if not astro_facts_allowed(actor_id, actor_platform):
             raise web.HTTPForbidden()
 
         response = web.json_response(

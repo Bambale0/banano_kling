@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 NEXUS_POLL_INTERVAL_SECONDS = 3
 NEXUS_POLL_BATCH_SIZE = 36
 NEXUS_POLL_CONCURRENCY = 8
-MANAGED_IMAGE_PROVIDERS = frozenset({"nexus", "rendergrid"})
+MANAGED_IMAGE_PROVIDERS = frozenset({"nexus", "rendergrid", "neironych"})
 
 
 async def get_pending_provider_image_tasks(

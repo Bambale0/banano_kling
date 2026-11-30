@@ -118,7 +118,7 @@ def _patched_image_prices_keyboard() -> types.InlineKeyboardMarkup:
     buttons = [
         types.InlineKeyboardButton(
             text=(
-                "Nano Banana Pro / 2 • "
+                "Nano Banana Pro / 2.1 • "
                 f"1K {_format_cost(costs['1K'])} · "
                 f"2K {_format_cost(costs['2K'])} · "
                 f"4K {_format_cost(costs['4K'])}🍌"
@@ -212,8 +212,8 @@ async def admin_banana_quality_prices(
     await state.clear()
     costs = _quality_costs()
     await callback.message.edit_text(
-        "🍌 <b>Nano Banana Pro / Nano Banana 2</b>\n\n"
-        "Цены задаются отдельно для каждого разрешения и сразу применяются "
+        "🍌 <b>Nano Banana Pro / Nano Banana 2.1</b>\n\n"
+        "Цены общие для обеих моделей, задаются отдельно для каждого разрешения и сразу применяются "
         "к Telegram и Mini App.\n\n"
         f"• 1K → <code>{_format_cost(costs['1K'])}</code> 🍌\n"
         f"• 2K → <code>{_format_cost(costs['2K'])}</code> 🍌\n"
@@ -247,7 +247,7 @@ async def admin_banana_quality_value(
         return_to="admin_banana_quality_prices",
     )
     await callback.message.edit_text(
-        f"🍌 <b>Nano Banana — {quality}</b>\n\n"
+        f"🍌 <b>Nano Banana Pro / 2.1 — {quality}</b>\n\n"
         f"Текущая стоимость: <code>{_format_cost(current_value)}</code> 🍌\n\n"
         "Отправьте новую стоимость одним сообщением.",
         reply_markup=types.InlineKeyboardMarkup(

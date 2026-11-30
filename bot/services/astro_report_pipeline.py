@@ -254,9 +254,9 @@ def _verified_report_facts(plan: ReportPlan, facts: dict) -> dict[str, Any]:
     catalog so a prompt upgrade cannot invalidate their encrypted checkpoints.
     """
     selected = _fact_catalog(facts)
-    if plan.service_id != "lunar" or not plan.version.startswith(
-        "3.0.0-astrology-pro-lunar-"
-    ):
+    if plan.service_id != "lunar" or not plan.version.startswith((
+        "3.0.0-astrology-pro-lunar-", "4.0.0-owner-lunar-",
+    )):
         return selected
 
     place = facts.get("calendar_place")
@@ -532,6 +532,13 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
     dynamic = plan.dynamic_period
     if dynamic is None:
         return plan.sections
+
+    def with_periods(period_sections: tuple[SectionSpec, ...]) -> tuple[SectionSpec, ...]:
+        # New owner plans explicitly place the closing synthesis after all
+        # periods. Preserve the exact section order of signed historical jobs.
+        if plan.version.startswith("4.0.0-owner-"):
+            return plan.sections[:-1] + period_sections + plan.sections[-1:]
+        return plan.sections + period_sections
     period = facts.get("period")
     if not isinstance(period, str):
         raise AstroReportError("Нет проверенного периода календаря.")
@@ -543,7 +550,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
         if facts.get("periods") != expected_rows or calculated["period"] != period:
             raise AstroReportError("Солярные месяцы не соответствуют точному возвращению.")
         rows = facts["periods"]
-        return plan.sections + tuple(SectionSpec(
+        return with_periods(tuple(SectionSpec(
             id=f"solar_month_{i + 1:02d}",
             title=f"{dynamic.title_prefix} {row['start_at_local']} — {row['end_at_local']}",
             instruction=(
@@ -552,7 +559,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
                 "а не прогноз точных астрономических событий."
             ),
             min_words=dynamic.min_words,
-        ) for i, row in enumerate(rows))
+        ) for i, row in enumerate(rows)))
     if dynamic.kind == "day":
         match = re.fullmatch(r"([0-9]{4})-(0[1-9]|1[0-2])", period)
         if not match:
@@ -584,7 +591,7 @@ def _expand_period_sections(plan: ReportPlan, facts: dict) -> tuple[SectionSpec,
             ". Если нет персональных данных, не создавай фальшивый прогноз.",
             min_words=dynamic.min_words,
         ))
-    return plan.sections + tuple(expanded)
+    return with_periods(tuple(expanded))
 
 
 async def compose_report(
@@ -628,7 +635,13 @@ async def compose_report(
     fact_json = json.dumps(
         available, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
     )
-    if len(fact_json.encode("utf-8")) > 150_000:
+    # The encrypted job source accepts up to 250 KB. Do not reject an
+    # already-persisted 31-day ephemeris merely for exceeding the old 150 KB
+    # intermediate guard. KIE retains its independent 350 KB request cap.
+    fact_bytes = len(fact_json.encode("utf-8"))
+    if fact_bytes > 250_000:
+        logger.warning("astro_report_facts_too_large service=%s bytes=%s limit=250000",
+                       plan.service_id, fact_bytes)
         raise AstroReportError("Слишком большой объём исходных фактов.")
     try:
         validation_retries = int(os.getenv("ASTRO_REPORT_SECTION_VALIDATION_RETRIES", "1"))
@@ -675,7 +688,7 @@ async def compose_report(
             }
             for attempt in range(validation_retries + 1):
                 response = await provider.analyze_text(
-                    user_instruction=json.dumps(request, ensure_ascii=False),
+                    user_instruction=json.dumps(request, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
                     system_prompt=plan.system_prompt,
                     json_response=True,
                 )

@@ -1,3 +1,43 @@
+## 2026-11-30 — public Telegram Nano Banana 2.1 entry
+
+- Baseline: `ad2b2318842040d3c032a9056e8cc7e47769fa70`. PR #723 merged the public native route under `banana_2`. Audit confirmed the model picker still said Nano Banana 2 and `main_img_banana_2` had a handler but no main-menu button. The existing direct handler skipped optional reference selection; the standard photo FSM already supports references, ratio, quality and tariff-aware cost.
+- Add a public shortcut and use shared display label in picker and settings; initialize a fresh draft (no inherited repeat metadata), reuse the existing optional-reference -> configuration -> prompt flow. Preserve model IDs, provider/rollback flags, existing reference policy, price resolution, charge/refund and delivery. No migration or Mini App/backend API change.
+- Regression tests committed first: public/admin visibility, picker label and stable callback, quality and format controls, fresh draft and reference step. Test execution pending protected CI; no paid generation or deployed SHA verification yet. Release via protected native auto-merge only, then verify Telegram and production image SHA.
+
+## 2026-11-29 — public Nano Banana 2.1 / Neironych primary
+
+- Start from tanyapi ae40b57f9c4995131df514e41a29b5260e00a7da. Existing admin-only native adapter shipped via #720; public ID banana_2 currently routed through separate KIE/RenderGrid/Nexus paths; browser directly uses queued create_task. Do not change Pro/Lite, pricing, catalog IDs or legacy pending-task polling.
+- Verified native 2.1 model contract, provider persists single image and authenticated GET by-client-request-id issues a fresh signed /api/v1/media/results URL. No KIE-compatible image job API. Reuse native adapter; deterministic UUID from local task ID, persist provider intent before POST, no alternate paid call after POST/uncertain result. Only pre-submit unavailable/unsupported input routes to existing KIE queue. Keep prior route as environment rollback and drain legacy jobs.
+- Telegram/Mini App and native web must use common public provider selection; prefix identifies native task and binds status to original UUID. Web recovery must retain submitted ID after lease expiry rather than submit again. Archive signed result via bounded HTTPS + S3 before delivering; trust exact configured Neironych origin and signed result path only.
+- Validation: contract, route, fallback, nonce/idempotency/restart/legacy queue and delivery tests; protected CI, merge/deploy exact SHA, non-paid production checks. Actual paid smoke pending (previous tool denied; no bypass).
+
+## 2026-11-29 — isolated Neironych Nano Banana admin lab
+
+- Baseline: `978352ffb0c49ff09f3277e3270f80f060b07d84`; confirmed running production image revision matches. Both `nano-banana-2.1` and `nano-banana-pro` returned by live GET /v1/models from bot container.
+- Contract verified against Bambale0/ooo app/contracts/registry.py, catalog.json and live inference/replay source: native synchronous JSON POST /v1/images/generations or /v1/images/edits with images[{image_url}], 1K/2K/4K, 14 references, b64_json. Durable client UUID + exact same body/key for explicit recovery; GET /api/v1/generations/by-client-request-id/{UUID}. No video polling/webhook contract assumed for images.
+- Private Telegram-only lab, no user balance debit or public model/routing/tariff change. Reuse existing reference storage and bot settings persistence; no migration or credentials. Persist immutable job before paid POST, nonce rejects stale launch, no automatic POST retry or alternate provider; recover by same key; redeliver original document from replay within upstream retention. Do not log prompts, reference URLs or raw responses.
+- Verification plan: payload/routing/validation and UI/auth/idempotency tests; protected CI and native squash auto-merge; exact deploy SHA and paid smoke of both models plus delivery. Release status pending.
+
+## 2026-11-23 — Telegram responsiveness / FSM isolation production hotfix
+
+- **Baseline:** production `tanyapi` commit `553aa50e`. Release branch: `fix/telegram-fsm-latency-no-replay-20261123`; application runtime stays on `tanyapi` until reviewed CI and exact-SHA deploy.
+- **Incident evidence:** bot container healthy while async Telegram handlers reached 436,491 ms; webhook HTTP 200 remained under a few milliseconds. At 17:06–17:07 UTC Redis FSM storage logged timeout/fallback/recovery, with a contemporaneous burst of S3 404 misses and broadcast deliveries. Direct Redis PING subsequently fast, so one permanent Redis outage is *not* asserted. Distinguish queue wait from handler execution and external Telegram delivery.
+- **Root causes confirmed in unit reproductions:** single global `FallbackFSMStorage._operation_lock` serialized unrelated Telegram users during Redis wait; a transient failure for one `StorageKey` caused the entire FSM to use memory, hiding healthy users' Redis state. `AccessGuardMiddleware` included downstream handler calls inside access-check exception handling, so a handler that raised could run a second time (unsafe for side effects).
+- **Fix contract:** per-`StorageKey` weak locks; scoped memory fallback; single-flight deadline-bounded recovery replay serialized per key, preserving dirty data/state on timeouts; independently healthy users can continue while another user has a Redis stall. Move downstream access handler outside catch to enforce at-most-one invocation. Add configurable thresholds `TELEGRAM_WEBHOOK_QUEUE_WARN_MS` (default 1000), `TELEGRAM_HANDLER_SLOW_WARN_MS` (default 5000) and structured high-latency log fields `update_id`, `queue_wait_ms`, `handler_ms`, `in_flight`.
+- **Compatibility and risk:** no DB migration, API contract, payment/provider routing, frontend, price, or domain changes. Existing global fallback has been changed to key-specific failover; Redis outages affecting all users will now produce per-key bounded timeouts, rather than hiding other users' states. Recovery performs the same idempotent replay of state/data and is bounded by the existing timeout configuration. S3 404 and mass broadcast issues remain separately actionable; this hotfix does not assume they caused the outage.
+- **TDD:** new regression tests for failure isolation, independent progress while Redis hangs, recovery isolation and no double invocation of browser login handler reproduced three failures before the fix. Existing recovery semantics remain covered. New webhook logging regression asserts queued work is not mistaken for fast responses.
+- **Release gate:** run focused + broad regression, changed-line lint, CI exact SHA, merge PR to `tanyapi` only if checks pass. Verify Docker image SHA, health, Telegram handler/queue p95, Redis fallback warnings and no duplicate handler calls using production logs. If verification fails, rollback by the documented release procedure without replacing runtime `data/price.json`.
+
+## 2026-11-20 — Genjutsu Light Telegram repeat deep-link regression
+
+- Baseline `fd48bcbeb9c1c1dbde51f07b214455ace1c5e366`. User video `RPReplay_Final1795197907.mp4` shows tapping a Telegram channel Mini App link, reaching a generic Nano Banana photo form rather than a Genjutsu video repeat; subsequent manual Feed navigation does not open the expected saved recipe.
+- Code root cause: both the Genjutsu Feed Telegram keyboard and legacy task callback generated `feed_<id>` (preview) while labelling the button “Repeat in Genjutsu”. Mini App `app-context` handled `remix_<id>` for ordinary video only and sent Genjutsu publications to generic Feed preview instead of launching their protected recipe. For fresh WebViews, an explicit `?startapp=remix_<id>` could also lose to an older `Telegram.WebApp.initDataUnsafe.start_param` when choosing the UI navigation target; the current URL now takes priority for **navigation only**, while backend referral attribution stays on its existing signed auth boundary.
+- Contract: **view/share** links keep `feed_<id>`; explicit **repeat** links use `remix_<id>_ref_<author-code>`, fetch the viewer-authorized Feed card, and only when `model=genjutsu` and a 32-character recipe ID is present open `GenjutsuEntry` via `openGenjutsu({recipe_id})`. Missing recipe fails closed; no generic model fallback, copying secrets, or charge.
+- Privacy: copying disabled or `prompt_hidden` does not disclose the plan; the server-owned `genjutsu_recipe_id` is the only client input. Server `recipe_get/recipe_quote` enforces the existing publication and replacement policies. Unrelated image/normal video remix contracts stay unchanged.
+- Regression: `tests/test_genjutsu_feed.py` covers both Telegram repeat buttons; `frontend/miniapp-v0/e2e/bot-start-genjutsu.mjs` covers `?startapp=remix_77_ref_E2EOWNER` with a deliberately stale Telegram initDataUnsafe start parameter and prompt/reference fields hidden, asserting a Genjutsu recipe editor rather than default photo; `Mini App Browser E2E` runs this script.
+- Release: task PR to `tanyapi`, strict CI/auto-merge, exact-SHA production backend/frontend verification and no live paid generations needed. Existing `feed_<id>` links remain preview-only for backward-compatible share semantics.
+- No schema change, no admin settings or mutable business parameters changed.
+
 ## 2026-11-20 — Genjutsu Mini App header overlay (#665)
 
 - Baseline production: `8be8af25661f90656ed7b5abae6af0a0da8ccad2`. User-provided Telegram desktop screenshots show model selector and Close header floating across the Genjutsu operation tiles/tabs while scrolling.
@@ -3477,3 +3517,149 @@ private references and browser-provided actor information fail closed.
 - TDD: initial failed regression for absent pending thumbnail and absent slot-specific completion/failure telemetry. After fixes, 27 focused Jest cases passed across repeat photo fields, multi-upload and video repeat submission. Explicit four-slot Seedance fixture confirms both uploaded photos plus curated fields survive saved-reference rerenders into the final submission. TypeScript noEmit, scoped ESLint and git diff --check passed.
 - Release gate: reviewed PR to `tanyapi`, protected 4-gate CI and auto-deploy, verify exact deployed revision and a post-deploy smoke. Confirm actual affected user's WebView behavior separately; unit tests cannot substitute for device reproduction.
 - Pre-merge telemetry audit found the Mini App client-log sanitizer discarded the new slot/error fields and assigned normal upload completion to warning. Added a strict allowlist for only repeat-video image/video slot ordinals and safe error class names, with info-level successful completion and warning-level failure. Backend TDD: 2 new tests failed first; after fix all 18 client-log tests passed. Broad file Ruff reports existing unrelated legacy findings; changed lines remain free of new Ruff violations.
+
+### 2026-11-26 — Telegram original attachment downloads
+- Baseline: fresh origin/tanyapi f3b1caf31982991e7e8c20f4b92f9af697aff31a; isolated fix/telegram-original-download worktree. Existing local task and production runtime pricing preserved.
+- Acceptance: original image/video buttons and caption links lead to an attachment response with a safe filename, exact original bytes, GET/HEAD/Range support, no new large-file RAM/disk copies, existing storage access and TTL rules, and terminal TelegramEntityTooLarge fallback preserved.
+- Preflight: bot keyboards and captions currently link directly to result_url; S3 presigning lacks attachment overrides. Shared neuromixbot.com and backend tanyapi.chillcreative.ru route /api/ to aiohttp; /uploads preview behavior must remain unchanged. Existing public upload paths act as bearer capabilities; private signed Genjutsu assets use separate signature/expiry enforcement and must stay separate.
+- Production evidence: running checkout/image both match baseline; recent Wan delivery logs show confirmed delivered receipts. Read-only streamed HTTP GET on a public poster returned 200 image/jpeg with no Content-Disposition on both domains, including ?download=1. Selectel signed GET with ResponseContentDisposition and private/no-store returned 206 with attachment and Content-Range (only one byte requested). No media or bucket metadata changed.
+- Hypotheses tested: (1) delivery URLs are preview links; (2) query download flag is ignored on /uploads; (3) S3 response override compatibility. All confirmed by code and HTTP probe; direct presigned S3 attachment works on the actual bucket despite ambiguous provider compatibility documentation.
+- Reuse: current S3 client, credentials, key validation, configured 60–900s presign TTL, local FileResponse, trusted local-origin mapping, existing /api/ proxy and Telegram result keyboards. No prefactor, schema migration, configuration or pricing/provider/payment change required.
+- Implementation: 1. RED public keyboard + HTTP regressions. 2. Stable /api/media-download/<relative> route signing fresh attachment URLs on click, bounded local FileResponse fallback. 3. Reuse one trusted-origin URL helper in bot result buttons/captions and Wan size-rejection fallback. 4. Security, filename, preview, receipt/idempotency regressions. 5. Review, protected PR/CI, exact-SHA autodeploy and public HTTP/log smoke.
+- Test seams explicitly requested by user: Telegram delivery outputs and HTTP/S3 download contract. These are pre-authorized; no additional seam confirmation required. No paid generation or unsolicited user messaging needed.
+- Verification layers: HTTP/API, file integrity and local Range/HEAD, S3 signing and TTL, path/SSRF/symlink protection, TelegramEntityTooLarge and uncertain delivery, syntax/lint, protected CI/build, actual HTTP chain. DB/payment/schema/FSM creation rules unchanged; adjacent recovery regressions cover delivery receipts. Frontend bundle untouched, Mini App-originated bot messages use shared download helper.
+- Observability: log signing failures without URLs/signatures, retain existing delivery receipts/status; verify health, exact image SHA and new errors after release.
+- Rollout/rollback: ordinary task PR to tanyapi with four protected gates and native squash auto-merge; no manual deployment while CI/CD healthy. Revert PR rolls back route/link changes; no stored URLs or object mutation to undo. Device iOS/Android/desktop behavior requires actual client checks; system confirmation cannot be bypassed or promised.
+- Guidance inspected: Bambale0/skills skills/engineering/{diagnosing-bugs,tdd,code-review}/SKILL.md; Bambale0/claw .agents/skills/{backend-integration,release-hardening}/SKILL.md and registry/preflight docs; anthropics/skills skills/webapp-testing/SKILL.md (browser UI not changed). Project AGENTS.md wins over historical claw branch/global defaults. No instruction/skill registry changes in this project.
+- Progress: test file added before implementation. First execution stopped on missing local pytest; isolated test environment installing dependencies, then RED will be rerun.
+- RED/GREEN evidence: initial functional run failed all four tests (raw preview button and missing download route). After implementation, focused Windows run passed 69 cases, skipped the Linux sparse-file case and deselected the existing migration symlink case (WinError 1314). An initial combined run had 68 passes and that OS-only symlink failure; no application regression was concealed. A separate oversize/recovery run passed 21 cases using a Windows-only substitute for the unrelated Linux resource diagnostic import. Linux required CI must verify the unmodified full suite, symlinks and sparse-file case.
+- Syntax verification: compileall passed for all changed Python files. New route/storage/test-file Ruff passed. Protected tanyapi strict=true and all four required gate names verified through GitHub API. Local changed-line Ruff initially could not find its executable in PATH; rerun with isolated environment PATH before release.
+- Two-axis review against baseline completed: Spec found no actionable gap; Standards requested safe failure classification. Resolved by logging bounded exception type and HTTP method only, with regression assertions that filename/credential field are absent. Download tests rerun: 8 passed, Linux sparse-file case skipped on Windows. Changed-line Ruff rerun with PATH and Python UTF-8 configured: relevant=0, ignored_legacy=150, files=9; no decoding errors. PR #701 opened to tanyapi; required CI now running. Production release not yet verified.
+- Additional actual-bucket evidence: signed GET Range returned206 attachment/private-no-store; signed HEAD returned200 but ignored response overrides; an expired one-second probe signature returned403. Auto-merge was temporarily disabled before updating the HEAD contract. New HEAD regression first failed (307 instead of200); implementation now uses a metadata-only SDK HEAD in a worker thread and returns attachment/name/type/length itself, no media read. Missing404 and denied/transient503 remain private. Revised download tests: 11 passed, 1 Linux sparse-file skip; adjacent route/storage/Wan run before three negative HEAD cases: 44 passed, 1 skipped. Both review axes approved the incremental HEAD fix with no findings. GET remains direct S3 with existing TTL and retention.
+- Full Linux CI run45706462790: 6186 passed, 309 skipped, 100 subtests passed; one new test failed because caplog.text included the framework access logger at INFO (its request path contains the filename). Reproduced locally with -o log_level=INFO. Scoped diagnostic privacy assertions to bot.services.original_download records; classification and exclusion assertions remain intact. No runtime change or test exclusion. Full required CI will rerun for the new head.
+
+
+## 2026-11-26 — #533 / #694: FreeKassa verification safety slice (P0 prevention)
+- Baseline tanyapi b68da37d19f6048725736d0f90411c1199fcd2af, runtime healthy/restarts=0; #697 Lava and #695 notifications already merged; #700 checkout and #701 original download in baseline. Host gh auth returned 401; GitHub connector used instead. No live provider replay/DB mutation, no production checkout changes.
+- Evidence: lookup selected first unrelated row or accepted ambiguous exact matches; poll settled paid without amount/currency validation. Synthetic service seam red on baseline: 7 failed, 2 passed. Green candidate: 10 passed with mocked provider/DB and no production credentials; py_compile passed. Existing newest-first scheduling unchanged, fairness remains #533 follow-up. No migration/config/new dependencies. Missing/ambiguous provider proof remains pending; signed webhook unchanged; no evidence of actual wrong credits.
+- Changes: exact unique merchant order binding, verified amount and explicit configured currency before poll settlement; aggregate unverified_lookup/verification_failed/paid_unhandled counters. Existing atomic completion callback preserved. Rollout: dedicated branch -> required protected CI and native squash auto-merge -> exact SHA CI/deploy/health/smoke; rollback via protected revert if needed. Monitor verification_failed and reconcile pending; investigate actual provider contract if fields absent. No live finance adjustment. Full CI/deploy not yet verified.
+
+
+## 2026-11-26 — #703: explicit bounded WAN3 result repair
+- Baseline 167eb155bb4efe2b58a82853e298742e5d8c40b6; #702 production deploy retried only after exact CI success. Existing automatic result repair is bounded and intentionally escalates invalid results; unknown no-ID intents require verified canonical lineage. Do not blindly refund/re-submit 5 historical intents (344 reserve credits). This slice adds admin-only explicit confirmed retry of existing result with matching provider ID/terminal success and URL, atomic CAS rearm + audit, reset bounded retry budget, existing worker settlement and no new submit. No new schema/config, no live repair invoked. Four unknown IDs remain operator investigation. Isolated test red (missing method), green focused WAN3 tests and compile verified. Preserve prior protected release and price state; draft PR until predecessor exact production SHA verified; then all gates + exact deploy smoke. Rollback protected revert.
+
+- #705 initial CI failed changed-line Ruff RUF100 (unused BLE001 suppression in new method). Removed suppression, not the gate; added admin command confirmation regression. Local Ruff, compile and 46 focused tests passed; required CI rerun pending.
+
+
+## 2026-11-26 — #533: bounded durable FreeKassa history rotation
+- #705 released at 5a854764e8a84f45e771dc9b6aba4c2150a54f38; exact CI/deploy success, Docker/checkout/Mini App SHA match, healthy, zero restarts. Four reconciliation ticks checked=100, pending=26, unverified_lookup=74, verification_failed=0, paid_unhandled=0. Unverified does not establish payment.
+- Reproduced starvation on tracked baseline (newest-only selection omitted oldest pending under fresh arrivals). Added fresh lane 80%, historical lane 20% (minimum 1), durable keyset cursor by provider scope, bounded wrap and CAS cursor update after attempted batch. Additive metadata table in init_db and PG schema; no update of financial records during tests, no live provider calls. One-off diagnostic retains newest-only selection and does not advance scheduler. Existing exact-identity/amount/currency gates unchanged. No per-order exponential backoff in this slice; provider-contract/unverified investigation and further tuning remain open. Local isolated SQLite test suite and lint passed. Protected release requires exact SHA CI/deploy + post-release lane telemetry; rollback via protected revert, metadata table can remain harmlessly.
+
+- Pre-merge independent PostgreSQL smoke exposed a migration blocker: compatibility execute() silently skips CREATE TABLE; original cursor DDL in init_db would not create the table on existing production. #706 converted back to draft before merge. Added owned native DDL helper (SQLite fallback) and regression, isolated tests green. Native PostgreSQL keyset/CAS smoke using an independently created scratch schema confirmed cursor 2→4→6. No live DB changes. Full exact-head CI must restart; verify actual native migration and production telemetry after deploy.
+
+
+## 2026-11-26 — WAN publication media incident
+- Active ledger: [WAN trend media](EXECUTION/wan-trend-media-20261126.md).
+- Baseline/deployed 12c9183f. Four WAN cards lacked poster manifests despite
+  existing live clips; both direct WAN publishers bypass generic approval hooks.
+  Four posters recovered with existing bounded helper; original row/recipe/category/
+  generation-run snapshots unchanged. Regression and minimal prevention in progress.
+
+## 2026-11-26 — #535: known pre-dispatch exception and release sequencing
+- #706 merged SHA 098d35d5234f22c81d9ce90ccf4f7108de930c3b; exact push CI/deploy success, Docker/checkout/public Mini App match, healthy, no restarts. Native cursor migration present; first production poll 10:23:38 UTC checked=100 fresh=80 history=20 unverified_lookup=80 pending=20 verification_failed=0 paid_unhandled=0; persisted cursor=7328. Movement requires second production tick.
+- #707 fixes the reproduced pre-dispatch claim leak: unexpected recipe/reference/quote errors before entering paid dispatch finalize known failure with stable 503, allow new request ID; uncertain dispatch remains processing. Baseline red, candidate 50 tests green. Both touched files unchanged between original and new base. Merge latest verified base into task branch without rewriting history; combined 54 tests and Ruff/compile green. No live claim/credit edits. Historical unknown claims remain unresolved. Full exact-head gates and exact deployment verification required; protected revert on regression.
+## 2026-11-27 — Seedance 2.5 repeat without mandatory frames
+
+- Initial bounded release `98b4417c` was deployed and verified healthy. The user
+  then explicitly rejected any automatic enable/disable mechanism and directed
+  that paid Seedance 2.5 feed repeats permanently allow a missing frame.
+- The provider requires a first frame to accept a last frame. Reuse its valid
+  text-only or first-frame mode when frames are omitted. There is no setting,
+  timer, expiry, bootstrap flag or admin command. No database shape change.
+- The Mini App still requires complete multimodal, video-edit, identity, and
+  catalog-personalization inputs. The repeat authorizations, prompt privacy,
+  file checks for retained inputs, tariff, debit, refund and acceptance code
+  are preserved. A stored grant still needs an intact recipe definition.
+- Before the change, the typed repeat entrypoint rejected missing frames with
+  HTTP 400 in two synthetic cases. Tests cover both permanent fallback modes,
+  quote without debit, unchanged provider price and rejection refund. Verify
+  release with quote-only and financial mocks. Avoid a live paid generation in smoke.
+- Rollout through the four required `tanyapi` checks and protected squash merge.
+  After verifying the deployed SHA, confirm no expiry field is published and
+  both fallback modes remain available without settings. Inspect fallback counts
+  without logging prompt text or reference file addresses.
+- First full CI correctly exposed three stale media-validation expectations.
+  Updated them to keep multimodal media fail-closed while missing frame modes
+  fall back to text-only or first-frame. Focused frame suites: 15 passed.
+
+## 2026-11-27 — Legacy Seedance 2.5 repeat image binding
+
+- Baseline: exact current `origin/tanyapi` SHA
+  `49a5a93c5b2cd9659052fabb962763edc79dd145`; isolated branch
+  `fix/seedance25-legacy-repeat-image-binding`. No database, object-storage,
+  pricing, frontend, Seedance provider, or payment mutation is required.
+- Production evidence at 13:51 MSK: the iPhone Mini App uploaded
+  `IMG_1457.jpeg` successfully (HTTP 200), normalized it to a valid 898x1280
+  PNG, then `/mini-app/api/generate-video` returned HTTP 400 in about 40 ms.
+  No debit or provider launch occurred. A direct read-only check of that exact
+  normalized upload passed, so the user-facing file-validation message was
+  misleading rather than evidence of a damaged photo.
+- Root cause: historical generic Seedance tasks stored one photo in
+  `reference_images` with `v_type=imgtxt` and no explicit Seedance scenario.
+  The repeat contract promoted that photo to `first_frame`, even when the
+  hidden prompt explicitly bound it as `@Image1`. Seedance prompt validation
+  correctly saw zero multimodal images and stopped the request before charge.
+- Minimal fix: infer `multimodal` only for that legacy undeclared scenario when
+  the stored prompt contains an actual Seedance `@ImageN` binding. Explicit
+  modern first-frame/first-last recipes and ordinary legacy prompts without
+  image tags keep their existing frame behavior. The existing missing-tag
+  validator remains unchanged, so `@Image1 @Image2` with one uploaded photo
+  still fails before billing/provider dispatch.
+- TDD: regression first reproduced `first_frame` instead of `multimodal`; after
+  the fix, the uploaded replacement remains `reference_images[0]`, `@Image1`
+  validates, and a missing `@Image2` remains rejected. Initial focused run:
+  6 passed. A broader Windows run reached 230 passed and 12 known host-specific
+  failures involving production URL aliases/local ownership fixtures; none
+  touched the new path. Linux protected CI remains authoritative.
+- Rollout: focused repeat/reference suites, syntax/lint/diff checks, reviewed PR
+  to protected `tanyapi`, four required gates, squash auto-merge, exact-SHA
+  autodeploy, then health and non-billed live contract smoke. Do not perform a
+  paid Seedance launch merely for verification.
+
+
+## 2026-11-28 — Retire legacy tanyapp media origins
+
+- Baseline `956903a6d2dab200ac01b1bf67e95d47c7797646`; isolated branch
+  `fix/canonical-media-domain-20261128`. Current production environment already
+  uses the canonical Mini App/static/Genjutsu origin. Preserve
+  `tanyapi.chillcreative.ru` webhooks/payments and existing S3 object keys.
+- Evidence: 1,472 failed HTTP fetches of old feed URLs in 12 hours and 1,626
+  distinct missing local/S3 keys. A regression test reproduces stale origin
+  and self-fetch even when the object is absent. Separate identity from
+  durability, normalize owned feed URLs and avoid redundant own-origin HTTP
+  download; strict persistence still fails closed.
+- Explicit PostgreSQL migration allowlist, terminal-only generation inputs,
+  bounded batches, row locks, transactional rollback journal and compare/swap
+  rollback. Read-only dry-run found 174,136 affected rows / 239,931 eligible
+  field values; no rewrite of payment rows, backup/audit rows, signed
+  Genjutsu or provider hash-bound snapshots. WAN unique URL collision
+  preflight returned zero groups.
+- Legacy Nginx templates redirect to the canonical origin; retain TLS/ACME
+  and existing historical signed Genjutsu route. Do not remove DNS or change
+  storage keys. TDD: failing feed regression; 31 focused tests and 14
+  subtests passed including isolated PostgreSQL journal, terminal status,
+  rerun and rollback. Validate Nginx syntax, protected PR gates, exact
+  production SHA, and rerun migration dry-run/route smoke.
+
+## 2026-11-30 — Banana 2.1 pricing presentation
+
+- Baseline `ad2b2318842040d3c032a9056e8cc7e47769fa70`; #723 preserves `banana_2` and #726 covers Telegram shortcut. Independent Creator 1K/2K/4K cells and actor-based quotes already exist; ordinary prices are shared with Pro through the existing resolution editor. Old labels hid this relationship.
+- Rename catalog and both admin surfaces; explicitly disclose shared standard rates. No config, tariff values, memberships, provider, settlement, migrations or routes changed. Regression tests committed first for all Creator quality edits, price display and actor rate resolution. Protected CI and production SHA verification pending.
+
+## 2026-11-30 — WAN curated trend quote / legacy origin
+
+- Baseline `9f4fc3a7484772faaafa2a58820c25714240bd48`; production at `ad2b2318842040d3c032a9056e8cc7e47769fa70`. Logs 09:37:50–09:38:30 UTC show seven HTTP 400 quotes after successful uploads; another HTTP 400 at 10:06:04 UTC. Nginx response size 106 bytes is consistent with the missing-media error but did not by itself identify the request's exact failure.
+- Root cause proven independently: #715 migrated `wan3_prime_media.public_url` and terminal generation references, but omitted `wan3_prime_trend_recipes.recipe_json` and `slots_json`. 49 fixed slots in 89 public trends had a retired tanyapp URL with an exact owner/kind/path match in the media table under the canonical origin. Dry-run: 51 rows, 102 fields across all trend recipes; all 50 changed fixed references verified against the canonical DB row before write.
+- Production targeted remediation on the existing journaled migration helper: run `wan3-trend-origin-20261130`; both JSON columns updated in the same row transaction, 51 rows / 102 journal cells, residual dry-run 0. No balance, price, file deletion, provider or payment changes. Prior quote hashes expire because source revisions change; reopen a stale repeat. Do not roll back one column independently.
+- Production read-only quote smoke with non-admin actor and valid owned image: trend 2067 / 10.702 input seconds / 13 output / 47.5 credits, 2048 / 14.832 / 13 / 55.5, 2068 / 13.027 / 13 / 52. All 480P/adaptive/audio, empty edit text, 3/3 accepted. No provider POST, debit or delivery test.
+- Prevent recurrence: include the missing target in migration CLI; add unit and isolated PostgreSQL rollback coverage. Log safe structured quote failures with actor/request/source/model/status and fixed reason code, never prompt/auth/URLs. Protected CI and exact deployed SHA verification pending.

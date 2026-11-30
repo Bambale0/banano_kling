@@ -84,3 +84,39 @@ async def test_miniapp_generate_wan_quoteonly_and_launch_use_owned_lifecycle(mon
     assert launch_response.status == 200
     assert lifecycle.launch_calls == 1
     assert lifecycle.idempotency_key == "idem"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail,reason", [
+    ("Media URL must be imported or uploaded before launch", "unregistered_media"),
+    ("synthetic-private-prompt-and-https://secret.invalid/ref", "other_validation"),
+])
+async def test_quote_rejection_logs_safe_correlation_without_private_recipe(monkeypatch, caplog, detail, reason):
+    from bot.services.wan3_prime_media import Wan3PrimeValidationError
+
+    lifecycle = Lifecycle()
+
+    async def reject(actor, body):
+        raise Wan3PrimeValidationError(detail)
+
+    async def actor_from_request(request, body):
+        return Wan3PrimeActor(user_id=7, telegram_id=77, is_admin=False)
+
+    monkeypatch.setattr(lifecycle, "quote", reject)
+    monkeypatch.setattr(wan3_prime_api, "wan3_prime_lifecycle", lifecycle)
+    monkeypatch.setattr(wan3_prime_api, "_actor_from_request", actor_from_request)
+    request_id = "00000000-0000-0000-0000-000000000001"
+    with caplog.at_level("WARNING", logger="bot.wan3_prime_api"):
+        response = await wan3_prime_api.miniapp_generate_wan(Request({
+            "quoteOnly": True, "client_request_id": request_id,
+            "init_data": "SYNTHETIC_SECRET_AUTH",
+            "recipe": {"model": "wan_3", "trend_id": 2048, "prompt": "SYNTHETIC_PRIVATE_PROMPT"},
+        }))
+    assert response.status == 400
+    assert lifecycle.launch_calls == 0
+    assert f"reason={reason}" in caplog.text
+    assert "actor_id=7" in caplog.text
+    assert "trend_id=2048" in caplog.text
+    assert request_id in caplog.text
+    assert "SYNTHETIC_SECRET_AUTH" not in caplog.text
+    assert "SYNTHETIC_PRIVATE_PROMPT" not in caplog.text
+    assert "secret.invalid" not in caplog.text

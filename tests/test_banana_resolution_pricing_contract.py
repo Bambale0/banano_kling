@@ -48,3 +48,9 @@ def test_compat_is_installed_before_admin_router_is_exposed() -> None:
     assert source.index("install_banana_resolution_pricing") < source.index(
         "admin_router.include_router(admin_module.router)"
     )
+
+
+def test_admin_labels_public_banana_21_and_explains_shared_standard_rates() -> None:
+    source = _read("bot/handlers/banana_resolution_pricing_compat.py")
+    assert "Nano Banana Pro / Nano Banana 2.1" in source
+    assert "общие для обеих моделей" in source

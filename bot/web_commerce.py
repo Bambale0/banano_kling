@@ -10,7 +10,7 @@ import hashlib
 import logging
 import re
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -21,7 +21,7 @@ from bot.payment_utils import total_package_credits
 from bot.services.lava_service import LavaProviderUnavailable, lava_service
 from bot.services.preset_manager import preset_manager
 from bot.shared_accounts.schema import ensure_schema
-from bot.shared_accounts.wallet import WalletService
+from bot.shared_accounts.wallet import WalletService, format_units
 
 logger = logging.getLogger(__name__)
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -238,6 +238,22 @@ async def create_payment(request: web.Request) -> web.Response:
         else:
             await db.execute("BEGIN IMMEDIATE")
         try:
+            # Serialize final invoice authorization with Telegram linking,
+            # which holds the same shared account row lock.
+            suffix = " FOR UPDATE" if db_backend.is_postgres() else ""
+            owner = await (await db.execute(
+                "SELECT status FROM shared_accounts WHERE id=?" + suffix,
+                (account,),
+            )).fetchone()
+            linked = await (await db.execute(
+                "SELECT 1 FROM shared_account_identities "
+                "WHERE account_id=? AND platform IN ('telegram','vk') LIMIT 1",
+                (account,),
+            )).fetchone()
+            if not owner or owner[0] != "active" or linked:
+                await db.rollback()
+                return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
+                              "error": "Связывание аккаунтов изменило право на оплату."}, 409)
             existing_order = await (await db.execute(
                 """SELECT order_id FROM web_payment_orders
                    WHERE account_id=? AND request_key=?""",
@@ -302,7 +318,7 @@ async def create_payment(request: web.Request) -> web.Response:
     contract = lava_service.extract_contract_id(invoice)
     checkout_url = str(lava_service.extract_payment_url(invoice) or "")
     url = urlsplit(checkout_url)
-    if (not invoice_id or not contract or url.scheme != "https" or not url.hostname
+    if (not invoice_id or url.scheme != "https" or not url.hostname
             or url.username or url.password or len(checkout_url) > 2048):
         logger.error("Invalid web invoice binding order_id=%s", candidate)
         return _json({"ok": False, "order_id": candidate,
@@ -319,19 +335,33 @@ async def create_payment(request: web.Request) -> web.Response:
         await db.commit()
     try:
         provider_invoice = await lava_service.get_invoice(invoice_id)
-        if (not isinstance(provider_invoice, dict)
+        provider_id = (
+            lava_service.extract_invoice_id(provider_invoice)
+            if isinstance(provider_invoice, dict) else None
+        )
+        provider_contract = (
+            lava_service.extract_contract_id(provider_invoice)
+            if isinstance(provider_invoice, dict) else None
+        )
+        # The create reply may legitimately omit contractId. The
+        # independently fetched invoice must still prove its ID, RUB amount
+        # and currency before an id-only contract fallback can be stored.
+        if (not provider_id or provider_id != invoice_id
+                or (contract and provider_contract and contract != provider_contract)
                 or not _external_invoice(provider_invoice, row)):
-            logger.error("Web invoice amount not confirmed order_id=%s", candidate)
+            logger.error("Web invoice identity/amount not confirmed order_id=%s", candidate)
             return _json({"ok": False, "order_id": candidate,
-                          "error": "Провайдер не подтвердил сумму счёта."}, 503)
+                          "error": "Провайдер не подтвердил параметры счёта."}, 503)
     except LavaProviderUnavailable:
         return _json({"ok": False, "order_id": candidate,
                       "error": "Не удалось проверить сумму счёта."}, 503)
+    confirmed_contract = contract or provider_contract or invoice_id
     async with db_backend.connect() as db:
         await db.execute(
-            """UPDATE web_payment_orders SET status='pending',updated_at_epoch=?
-               WHERE order_id=? AND status='creating'""",
-            (int(time.time()), candidate),
+            """UPDATE web_payment_orders SET status='pending',contract_id=?,
+                      updated_at_epoch=?
+               WHERE order_id=? AND status='creating' AND invoice_id=?""",
+            (confirmed_contract, int(time.time()), candidate, invoice_id),
         )
         await db.commit()
     return _json(_row_public(await _get_order(candidate, account)))
@@ -375,9 +405,13 @@ async def _real_invoice_status(order) -> tuple[str, dict | None]:
     extracted_contract = lava_service.extract_contract_id(invoice)
     if not extracted_id and not extracted_contract:
         raise ValueError("Lava did not prove the invoice identity")
-    if (extracted_id and extracted_id != order[6]) or (
-        extracted_contract and extracted_contract != order[7]
-    ):
+    if ((extracted_id and extracted_id != order[6])
+            or (not extracted_id and not (order[7] and extracted_contract == order[7]))
+            or (extracted_contract and order[7] and extracted_contract != order[7]
+                and not (order[7] == order[6] and extracted_id == order[6]))):
+        # The id-only checkout initially stores invoice_id as a fallback
+        # contract. A later authenticated invoice GET may disclose the real
+        # contract ID. Such a correction is safe only with an exact ID match.
         raise ValueError("Lava invoice binding mismatch")
     if not _external_invoice(invoice, order):
         raise ValueError("Lava invoice price mismatch")
@@ -449,7 +483,20 @@ async def reconcile_pending(limit: int = 25) -> list[dict]:
     outcomes = []
     for row in rows:
         try:
-            status, _invoice = await _real_invoice_status(row)
+            status, verified_invoice = await _real_invoice_status(row)
+            # Replace only a proven invoice-ID fallback, not an explicitly
+            # provider-issued contract ID. This enables later real webhooks
+            # without recreating an invoice or touching account balances.
+            if verified_invoice and row[7] == row[6]:
+                actual_contract = lava_service.extract_contract_id(verified_invoice)
+                if actual_contract and actual_contract != row[7]:
+                    async with db_backend.connect() as db:
+                        await db.execute(
+                            """UPDATE web_payment_orders SET contract_id=?,updated_at_epoch=?
+                               WHERE order_id=? AND invoice_id=? AND contract_id=?""",
+                            (actual_contract, int(time.time()), row[0], row[6], row[7]),
+                        )
+                        await db.commit()
             if status in _SUCCESS:
                 await _settle(row)
                 action = "credited"
@@ -463,12 +510,21 @@ async def reconcile_pending(limit: int = 25) -> list[dict]:
                     await db.commit()
                 action = "failed"
             else:
-                if row[5] == "creating":
+                if row[5] == "creating" and verified_invoice is not None:
+                    # A provider-verified id-only invoice may have reached
+                    # storage before a transient detail API outage. Recover
+                    # the contract binding without creating another invoice.
+                    verified_contract = (
+                        lava_service.extract_contract_id(verified_invoice)
+                        or row[6]
+                    )
                     async with db_backend.connect() as db:
                         await db.execute(
-                            """UPDATE web_payment_orders SET status='pending',updated_at_epoch=?
-                               WHERE order_id=? AND status='creating'""",
-                            (int(time.time()), row[0]),
+                            """UPDATE web_payment_orders SET status='pending',
+                                      contract_id=COALESCE(contract_id, ?),
+                                      updated_at_epoch=?
+                               WHERE order_id=? AND status='creating' AND invoice_id=?""",
+                            (verified_contract, int(time.time()), row[0], row[6]),
                         )
                         await db.commit()
                     action = "invoice_confirmed"
@@ -484,7 +540,88 @@ async def reconcile_pending(limit: int = 25) -> list[dict]:
     return outcomes
 
 
+async def wallet_balance(request: web.Request) -> web.Response:
+    """Read-only browser-owned wallet projection; no legacy balance mixing.
+
+    Reads existing live funds even after new payment/generation flags are
+    switched off, so an incident rollback never hides customer liabilities.
+    No raw journal entries or cross-account identity metadata are returned.
+    """
+    from bot.shared_accounts.store import linked_platforms, linked_telegram_id
+    from bot.web_auth import _json, _session_account
+
+    account = await _session_account(request)
+    if not account:
+        return _json({"ok": False, "error": "session_required"}, 401)
+    platforms = await linked_platforms(account)
+    if platforms:
+        if "telegram" not in platforms:
+            return _json({
+                "ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
+                "error": "Баланс этой платформы пока не подключён к веб-кабинету.",
+            }, 409)
+        # This is a read-only projection of the EXISTING Telegram authority,
+        # not a copied opening credit in the independent shared wallet.
+        # Legacy generation, payment, refund and bonus writers keep running.
+        try:
+            telegram_id = await linked_telegram_id(account)
+            if telegram_id is None:
+                return _json({"ok": False, "code": "balance_unavailable"}, 503)
+            async with db_backend.connect() as db:
+                row = await (await db.execute(
+                    """SELECT u.credits,
+                              COALESCE(w.available_units, 0),
+                              COALESCE(w.reserved_units, 0)
+                       FROM users u LEFT JOIN shared_wallets w
+                         ON w.scope='live' AND w.account_id=?
+                       WHERE u.telegram_id=? LIMIT 1""",
+                    (account, telegram_id),
+                )).fetchone()
+            # The user may unlink or revoke their browser session while DB
+            # I/O runs. Revalidate BEFORE returning financial information.
+            if await _session_account(request) != account:
+                return _json({"ok": False, "error": "session_required"}, 401)
+            if await linked_telegram_id(account) != telegram_id:
+                return _json({"ok": False, "code": "identity_changed"}, 403)
+            if not row:
+                return _json({"ok": False, "code": "balance_unavailable"}, 503)
+            raw = Decimal(str(row[0]))
+            if (not raw.is_finite() or raw < 0
+                    or raw > Decimal("922337203685477.5807")):
+                return _json({"ok": False, "code": "balance_unavailable"}, 503)
+            # Four places are presentation-only. Never overwrite, import or
+            # round users.credits; legacy float residue requires cutover audit.
+            shown = raw.quantize(Decimal("0.0001"), rounding=ROUND_HALF_EVEN)
+        except (InvalidOperation, ValueError, TypeError):
+            return _json({"ok": False, "code": "balance_unavailable"}, 503)
+        except Exception:
+            logger.exception("web_linked_legacy_balance_read_failed")
+            return _json({"ok": False, "code": "balance_unavailable"}, 503)
+        # Money from a formerly independent website account may survive a
+        # verified account link. Never silently hide it, add it to Telegram's
+        # spendable funds or create a second opening credit.
+        web_available, web_reserved = int(row[1]), int(row[2])
+        held_web_balance = (
+            {"available": format_units(web_available),
+             "reserved": format_units(web_reserved)}
+            if web_available or web_reserved else None
+        )
+        return _json({
+            "ok": True, "scope": "telegram_legacy",
+            "balance": {"available": f"{shown:.4f}", "reserved": None, "revision": None},
+            "precision_review": raw != shown,
+            "held_web_balance": held_web_balance,
+        })
+    try:
+        snapshot = await WalletService("live").snapshot(account)
+    except Exception:
+        logger.exception("web_wallet_balance_read_failed")
+        return _json({"ok": False, "error": "wallet_unavailable"}, 503)
+    return _json({"ok": True, "scope": "web_live", "balance": snapshot["balance"]})
+
+
 def register_routes(app: web.Application, prefix: str) -> None:
+    app.router.add_get(prefix + "/web-payments/balance", wallet_balance)
     app.router.add_get(prefix + "/web-payments/packages", list_packages)
     app.router.add_post(prefix + "/web-payments/create", create_payment)
     app.router.add_get(prefix + "/web-payments/status", payment_status)

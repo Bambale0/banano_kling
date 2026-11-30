@@ -353,7 +353,9 @@ async def test_genjutsu_creator_editor_rejects_fractional_step_rate(editor):
     "model,quality,value",
     [
         ("nano-banana-pro", "4K", "1.5"),
+        ("banana_2", "1K", "1.1"),
         ("banana_2", "2K", "1.25"),
+        ("banana_2", "4K", "1.5"),
         ("seedream_5_pro", "high", "2.25"),
         ("seedream_55", "2K", "1.75"),
     ],
@@ -366,7 +368,8 @@ async def test_creator_editor_supports_image_model_prices(
     await click(state, cb, "prices")
     text = cb.message.edit_text.await_args.args[0]
     assert "Nano Banana Pro" in text
-    assert "Nano Banana 2" in text
+    for banana_quality in ("1K", "2K", "4K"):
+        assert f"Nano Banana 2.1 · {banana_quality}" in text
     assert "Seedream 5 Pro" in text
     await click(state, cb, "rate", model, quality)
     await admin.creator_tariff_message(message(value), state)
@@ -405,3 +408,25 @@ async def test_seedream55_reference_creator_invalid_price_is_rejected(editor):
     await click(state, cb, "rate", "seedream_55", "ref")
     await admin.creator_tariff_message(message("0"), state)
     assert not writes
+
+@pytest.mark.asyncio
+async def test_creator_genjutsu_shortcut_shows_light_and_legacy(editor):
+    state, cb, writes, before = editor
+    await admin.open_creator_tariff(cb, state)
+    home = cb.message.edit_text.await_args.args[0]
+    assert 'Тариф креатора' in home
+    await click(state, cb, 'genjutsu_prices')
+    section = cb.message.edit_text.await_args.args[0]
+    assert 'Genjutsu · Motion Transfer' in section
+    assert 'Genjutsu Light · Motion Transfer' in section
+    assert 'Genjutsu Light · Object Swap' in section
+    assert 'Seedance 2.0' not in section
+    await click(state, cb, 'rate', 'genjutsu/object_swap_light', '1080p')
+    submitted = message('3')
+    await admin.creator_tariff_message(submitted, state)
+    assert len(writes) == 1
+    assert writes[0]['creator_tariff']['genjutsu']['prices']['object_swap_light']['1080p'] == 3
+    assert {k: v for k, v in writes[0].items() if k != 'creator_tariff'} == before
+    after_save = submitted.answer.await_args.args[0]
+    assert 'Genjutsu Light · Object Swap' in after_save
+    assert 'Seedance 2.0' not in after_save

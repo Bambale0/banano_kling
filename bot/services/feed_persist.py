@@ -495,6 +495,65 @@ def _remove_new_feed_files(urls: list[str]) -> None:
             logger.exception("Feed persist: failed to remove orphaned file %s", path)
 
 
+def _canonical_feed_upload_candidate(url: str) -> tuple[str, str] | None:
+    """Resolve a trusted feed URL to its canonical identity, not its availability."""
+    from bot.services.media_storage import public_upload_url
+
+    try:
+        parsed = urlparse(str(url or "").strip())
+        canonical = urlparse(public_upload_url("feed/__existing_probe__.jpg"))
+        allowed_hosts = {
+            canonical.hostname,
+            "tanyapp.chillcreative.ru",
+            "tanyapp.xn--e1aikcel5c5a.online",
+        }
+        if (
+            parsed.scheme != canonical.scheme
+            or parsed.hostname not in allowed_hosts
+            or parsed.username
+            or parsed.password
+            or parsed.port not in {None, 443}
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+        ):
+            return None
+        prefix = canonical.path.rsplit("/", 1)[0] + "/"
+        if not parsed.path.startswith(prefix) or parsed.path == prefix:
+            return None
+        relative = "feed/" + parsed.path[len(prefix):]
+        # Reject traversal, empty segments and URL-encoded path disguises
+        # before checking the canonical object key.
+        if (
+            "%" in relative
+            or "\\\\" in relative
+            or any(part in {"", ".", ".."} for part in relative.split("/"))
+        ):
+            return None
+        # public_upload_url validates relative paths (including '..'). Do
+        # not trust an arbitrary escaped/noncanonical URL with the same prefix.
+        if urlparse(public_upload_url(relative)).path != parsed.path:
+            return None
+        return relative, public_upload_url(relative)
+    except (ValueError, OSError):
+        return None
+
+
+
+def canonical_existing_feed_upload(url: str) -> str | None:
+    """Only verified existing feed objects qualify as durable."""
+    from bot.services.media_storage import upload_exists
+
+    candidate = _canonical_feed_upload_candidate(url)
+    if candidate is None:
+        return None
+    relative, canonical = candidate
+    try:
+        return canonical if upload_exists(relative) else None
+    except (ValueError, OSError):
+        return None
+
+
 def _is_external_http_url(url: str) -> bool:
     try:
         parsed = urlparse(str(url or ""))
@@ -524,11 +583,29 @@ async def persist_feed_result_urls(
     persisted: list[str] = []
     created_urls: list[str] = []
     for url in result_urls:
-        local = _copy_local_upload_to_feed(url)
+        # A verified existing feed object is already durable. Avoid copying
+        # it to another UUID and repeatedly filling S3 on maintenance runs.
+        # HEAD is synchronous; isolate it from the Telegram event loop.
+        canonical_url = await asyncio.to_thread(canonical_existing_feed_upload, url)
+        if canonical_url:
+            persisted.append(canonical_url)
+            continue
+        candidate = _canonical_feed_upload_candidate(url)
+        # Old and current public feed URLs address the same storage key. Do not
+        # download our own missing object over HTTP or retain a retired origin.
+        # A local copy can still recover it; require_local must fail closed.
+        source = candidate[1] if candidate else url
+        local = await asyncio.to_thread(_copy_local_upload_to_feed, source)
         if local:
             persisted.append(local)
-            if local != url:
+            if local != source:
                 created_urls.append(local)
+            continue
+        if candidate:
+            if require_local:
+                _remove_new_feed_files(created_urls)
+                return []
+            persisted.append(source)
             continue
 
         host = _feed_result_host(url)

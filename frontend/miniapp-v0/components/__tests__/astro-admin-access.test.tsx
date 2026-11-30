@@ -65,3 +65,20 @@ describe('Astro administrator-only preview', () => {
     expect(effectiveTabId(3, ordinary)).toBe(3)
   })
 })
+
+
+it('opens the Astro tab for a live regular viewer only when the server grants facts access', () => {
+  const viewer = { mode: 'live' as const, user: { isAdmin: false, astroFactsEnabled: true } }
+  expect(isAstroVisible(viewer)).toBe(true)
+  expect(effectiveTabId(ASTRO_TAB_ID, viewer)).toBe(ASTRO_TAB_ID)
+  expect(isAstroVisible({ ...viewer, mode: 'locked' })).toBe(false)
+})
+
+
+it('preserves Motion in the public navigation and opens Astro independently', () => {
+  const onTabChange = jest.fn()
+  render(<AppTabBar activeTab={0} onTabChange={onTabChange} isVk={false} astroVisible astroPublic />)
+  expect(screen.getByRole('button', { name: 'Motion' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Астро' }))
+  expect(onTabChange).toHaveBeenCalledWith(ASTRO_TAB_ID)
+})

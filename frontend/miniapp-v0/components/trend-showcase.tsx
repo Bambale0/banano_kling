@@ -39,19 +39,27 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
   const [documentVisible, setDocumentVisible] = useState(true)
   const [posterFailed, setPosterFailed] = useState(false)
   const [originalFailed, setOriginalFailed] = useState(false)
+  // Browsers can render a black <video> surface over a perfectly valid poster
+  // while the compact preview redirects to S3, stalls or is autoplay-blocked.
+  const [videoPlaying, setVideoPlaying] = useState(false)
   const video = isVideoPreview(trend)
   const poster = trend.preview_poster_url ? normalizeMiniAppMediaUrl(trend.preview_poster_url) : ''
   // Public JPGs are streamed by our own origin. Do not use signed S3 hosts:
   // some browser networks never complete requests to that endpoint.
   const activePoster = poster && !posterFailed ? poster : ''
   const preview = trend.preview_url ? normalizeMiniAppMediaUrl(trend.preview_url) : ''
-  // Only compact, pre-encoded preview MP4s may autoplay in a scrolling grid.
-  // A large original video is fetched only when the user explicitly opens it.
-  const canAutoPlay = video && Boolean(poster) && /\/uploads\/trend-previews\//.test(preview)
+  // Only a compact, pre-encoded MP4 may autoplay in the grid.
+  // Keep preview_url as the full original for the detail dialog and repeats.
+  const livePreview = trend.preview_video_url
+    ? normalizeMiniAppMediaUrl(trend.preview_video_url)
+    : (/\/uploads\/trend-previews\//.test(preview) ? preview : '')
+  const canAutoPlay = video && Boolean(poster) && Boolean(livePreview)
+    && /\/uploads\/trend-previews\//.test(livePreview)
 
   useEffect(() => {
     setPosterFailed(false)
     setOriginalFailed(false)
+    setVideoPlaying(false)
   }, [poster, preview])
 
   useEffect(() => {
@@ -128,14 +136,17 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
       {canAutoPlay && !failed ? (
         <video
           ref={ref}
-          src={visible ? videoPreviewFrameUrl(preview) : undefined}
+          src={visible ? videoPreviewFrameUrl(livePreview) : undefined}
           poster={activePoster || undefined}
           muted
           loop
           playsInline
           preload={visible ? 'metadata' : 'none'}
-          onError={() => setFailed(true)}
-          className="relative h-full w-full object-cover"
+          onPlaying={() => setVideoPlaying(true)}
+          onPause={() => setVideoPlaying(false)}
+          onEmptied={() => setVideoPlaying(false)}
+          onError={() => { setFailed(true); setVideoPlaying(false) }}
+          className={'relative h-full w-full object-cover ' + (videoPlaying && visible && documentVisible ? 'opacity-100' : 'opacity-0')}
           aria-hidden="true"
         />
       ) : null}

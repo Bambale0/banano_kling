@@ -502,6 +502,17 @@ def derive_description(prompt_text: str) -> str:
     return (text[:197] + "...") if len(text) > 200 else text
 
 
+async def _ensure_freekassa_reconcile_schema(db: db_backend.Connection) -> None:
+    """Install scheduler metadata on existing PostgreSQL and SQLite databases."""
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor (
+            scope TEXT PRIMARY KEY,
+            last_transaction_id BIGINT NOT NULL
+        )
+    """)
+
+
 async def _ensure_vk_feed_likes_schema(db: db_backend.Connection) -> None:
     """Ensure VK-owned feed reactions exist on both SQLite and PostgreSQL.
 
@@ -1029,6 +1040,8 @@ async def init_db():
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
         """)
+
+        await _ensure_freekassa_reconcile_schema(db)
 
         for statement in (
             "ALTER TABLE transactions ADD COLUMN promo_code_id INTEGER",
@@ -7119,7 +7132,24 @@ async def approve_prompt(prompt_id: int) -> Optional[dict[str, Any]]:
                 (row["source_generation_id"], row["author_id"]),
             )
         await db.commit()
-    return await get_prompt_by_id(prompt_id)
+    approved = await get_prompt_by_id(prompt_id)
+    if approved:
+        # Publish success should include a stable public JPG when possible.
+        # Thumbnail creation is bounded and cannot roll back the approval.
+        from bot.services.trend_catalog_publish_thumbnail import (
+            ensure_published_trend_poster,
+        )
+
+        await ensure_published_trend_poster(approved)
+        # A full source is preserved; conversion of a muted grid loop must not
+        # hold up approval. The startup worker reconciles pending videos after
+        # restarts or temporary S3 errors.
+        from bot.services.trend_catalog_live_video import (
+            schedule_published_live_preview,
+        )
+
+        schedule_published_live_preview(approved)
+    return approved
 
 
 async def reject_prompt(prompt_id: int, reject_reason: str = "") -> Optional[dict[str, Any]]:

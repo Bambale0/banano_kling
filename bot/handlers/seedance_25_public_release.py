@@ -1397,7 +1397,8 @@ def install_seedance_25_public_release() -> None:
             item for item in list(payload.get("video_models") or [])
             if not (isinstance(item, dict) and str(item.get("id")) == MODEL_KEY)
         ]
-        models.append(_public_model_meta(tariff=getattr(request, "_creator_tariff", "standard")))
+        model = _public_model_meta(tariff=getattr(request, "_creator_tariff", "standard"))
+        models.append(model)
         payload["video_models"] = models
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
