@@ -53,10 +53,11 @@ def test_direct_bot_checkout_hides_robokassa_even_when_provider_is_enabled():
         button.callback_data for row in markup.inline_keyboard for button in row
         if button.callback_data
     ]
-    assert callbacks[:4] == [
+    assert callbacks[:3] == [
         "buy_lava_card_pro", "buy_lava_sbp_pro",
-        "freekassa_card_pro", "freekassa_sbp_pro",
+        "freekassa_sbp_pro",
     ]
+    assert "freekassa_card_pro" not in callbacks
     assert "buy_robokassa_pro" not in callbacks
 
 
