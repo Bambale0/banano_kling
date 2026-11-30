@@ -777,7 +777,7 @@ def get_image_model_selection_keyboard(
         ("seedream_5_pro", "model_seedream_5_pro", "🌟 Seedream 5 Pro 🔥 НОВИНКА", seedream_basic),
         ("seedream_55", "model_seedream_55", "✨ Seedream 5.5", seedream_55_cost),
         ("banana_pro", "model_banana_pro", "💎 Nano Banana Pro", banana_pro_cost),
-        ("banana_2", "model_banana_2", "🍌 " + get_image_model_label("banana_2"), banana_2_cost),
+        ("banana_2", "model_banana_2", "🍌 Nano Banana 2.1", banana_2_cost),
         ("seedream_edit", "model_seedream_edit", "🖌 Seedream 4.5", preset_manager.get_generation_cost("seedream_edit")),
         ("grok_imagine_i2i", "model_grok_i2i", "🧠 Grok Imagine", preset_manager.get_generation_cost("grok_imagine_i2i")),
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),
