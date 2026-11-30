@@ -41,17 +41,16 @@ def test_live_text_bot_keyboard_places_lava_first_then_kassa_then_foreign() -> N
     markup = _decorate_text_payment_options(base, "optimal")
     labels = _button_texts(markup)
 
-    assert labels[:6] == [
+    assert labels[:5] == [
         "💳 Lava.top · карта",
         "⚡ Lava.top · СБП",
-        "↩️ Резерв · KASSA · карта",
         "↩️ Резерв · KASSA · СБП",
         "🌍 Зарубежная / СНГ",
         "⭐ Stars",
     ]
     assert all("Robokassa" not in label for label in labels)
     assert labels.index("⚡ Lava.top · СБП") < labels.index(
-        "↩️ Резерв · KASSA · карта"
+        "↩️ Резерв · KASSA · СБП"
     )
     assert labels.index("⭐ Stars") < labels.index("₿ Криптовалюта")
     assert labels.index("🌍 Зарубежная / СНГ") < labels.index("⭐ Stars")
@@ -66,7 +65,6 @@ def test_live_text_bot_keyboard_places_lava_first_then_kassa_then_foreign() -> N
 def test_reserve2_decorator_matches_production_flat_menu_order() -> None:
     base = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="↩️ Резерв · KASSA · карта", callback_data="freekassa_card_optimal")],
             [InlineKeyboardButton(text="↩️ Резерв · KASSA · СБП", callback_data="freekassa_sbp_optimal")],
             [InlineKeyboardButton(text="↩️ Резерв · карта (Lava)", callback_data="buy_lava_card_optimal")],
             [InlineKeyboardButton(text="↩️ Резерв · СБП (Lava)", callback_data="buy_lava_sbp_optimal")],
