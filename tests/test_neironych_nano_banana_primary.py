@@ -222,3 +222,18 @@ async def test_classic_without_native_intent_uses_legacy_route():
     result = await service.generate_image("Test", "1:1", "2K", ["https://cdn.example/ref.png"])
     assert result["provider"] == "kie"
     service.neironych_provider.submit.assert_not_awaited()
+
+
+def test_catalog_and_preparation_keep_classic_separate_from_native():
+    from bot import miniapp
+    from bot.handlers.generation import _get_max_image_references, _prepare_banana_reference_images
+    from bot.creator_tariff import image_quality_rates
+
+    models = {model["id"]: model for model in miniapp.IMAGE_MODELS}
+    assert models["banana_2"]["label"] == "Nano Banana 2.1"
+    assert models["banana_2_classic"]["label"] == "Nano Banana 2"
+    assert models["banana_2"]["max_references"] == _get_max_image_references("banana_2") == 14
+    assert models["banana_2_classic"]["max_references"] == _get_max_image_references("banana_2_classic") == 8
+    refs = [f"https://cdn.example/ref-{i}.png" for i in range(14)]
+    assert _prepare_banana_reference_images("banana_2", refs) == refs
+    assert image_quality_rates("banana_2") == image_quality_rates("banana_2_classic")
