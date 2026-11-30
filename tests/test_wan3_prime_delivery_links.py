@@ -111,6 +111,24 @@ async def test_normal_video_still_delivered_inline():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("width,height", [(480, 854), (1280, 720), (720, 720)])
+async def test_video_uses_actual_dimensions(width, height):
+    bot = _bot()
+    outcome = await deliver_wan_result(bot, _record(result_width=width, result_height=height))
+    assert outcome.status == "delivered"
+    assert bot.send_video.await_args.kwargs["width"] == width
+    assert bot.send_video.await_args.kwargs["height"] == height
+
+
+@pytest.mark.asyncio
+async def test_missing_or_invalid_dimensions_do_not_invent_ratio():
+    bot = _bot()
+    await deliver_wan_result(bot, _record(result_width=480, result_height=None))
+    assert "width" not in bot.send_video.await_args.kwargs
+    assert "height" not in bot.send_video.await_args.kwargs
+
+
+@pytest.mark.asyncio
 async def test_ambiguous_network_failure_never_sends_duplicate_link():
     bot = _bot(video_error=TimeoutError("lost response after sending"))
 
