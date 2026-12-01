@@ -23,7 +23,6 @@ from bot.partner_commission_settings import (
     get_partner_commission_setting,
     set_partner_commission_percent,
 )
-
 from bot.partner_level2_settings import get_level2_setting, set_level2_percent
 
 logger = logging.getLogger(__name__)
