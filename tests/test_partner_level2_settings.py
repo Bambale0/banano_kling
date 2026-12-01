@@ -5,7 +5,10 @@ import pytest
 
 from bot import database
 from bot import db as db_backend
-from bot.partner_commission_settings import PartnerCommissionConflict, PartnerCommissionError
+from bot.partner_commission_settings import (
+    PartnerCommissionConflict,
+    PartnerCommissionError,
+)
 from bot.partner_level2_settings import get_level2_setting, set_level2_percent
 
 ADMIN = 999999999
