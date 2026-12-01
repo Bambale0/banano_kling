@@ -82,10 +82,6 @@ def get_main_menu_keyboard(user_credits: int = 0, telegram_id: int | None = None
         InlineKeyboardButton(text="🖼 Создать фото", callback_data="create_image_text_new"),
         InlineKeyboardButton(text="🎬 Создать видео", callback_data="create_video_new"),
     )
-    builder.row(
-        InlineKeyboardButton(text="🍌 " + get_image_model_label("banana_2"), callback_data="main_img_banana_2"),
-        InlineKeyboardButton(text="🍌 " + get_image_model_label("banana_2_classic"), callback_data="main_img_banana_2_classic"),
-    )
     if config.mini_app_url:
         builder.row(
             InlineKeyboardButton(
