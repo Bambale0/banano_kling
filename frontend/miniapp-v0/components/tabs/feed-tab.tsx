@@ -828,7 +828,7 @@ export function FeedTab() {
                   <div className="space-y-2.5 px-2.5 pb-3 pt-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-foreground">{item.model}</p>
+                        <p className="truncate text-xs font-semibold text-foreground">{modelTabs.find((entry) => entry.id === item.model)?.label || item.model}</p>
                         <button
                           type="button"
                           className={cn(
