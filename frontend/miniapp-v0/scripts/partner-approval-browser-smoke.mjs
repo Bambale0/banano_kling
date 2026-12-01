@@ -2,8 +2,11 @@ import { chromium } from 'playwright'
 
 const baseUrl = process.env.PARTNER_BROWSER_URL || 'http://127.0.0.1:4173/mini-app/'
 const referralLink = 'https://t.me/example_bot?start=ref_BROWSERTEST'
+const expectedWebReferral = new URL('/login?web=1&ref=BROWSERTEST', baseUrl).toString()
 let partnerStatus = 'partner'
 let firstLinePercent = 30
+let secondLinePercent = 7
+let hasBranchOverrides = false
 let applyCalls = 0
 let overviewCalls = 0
 
@@ -76,7 +79,8 @@ try {
           ok: true,
           is_partner: true,
           percent: firstLinePercent,
-          level2_percent: 7,
+          level2_percent: secondLinePercent,
+          level2_has_branch_overrides: hasBranchOverrides,
           referrals_count: 12,
           balance_rub: 345.5,
           prompt_repeat_balance_rub: 0,
@@ -116,7 +120,7 @@ try {
   await page.getByRole('button', { name: /Партнёрам/i }).click()
 
   await page.getByText('Ваш партнёрский кабинет', { exact: true }).waitFor()
-  await page.getByText(referralLink, { exact: true }).waitFor()
+  await page.getByText(expectedWebReferral, { exact: true }).waitFor()
   await page.getByRole('button', { name: /Скопировать ссылку/i }).waitFor()
   await page.getByText(/1 уровня: 30%/).waitFor()
   assert((await page.getByRole('button', { name: /Активировать ссылку|Подать заявку/i }).count()) === 0, 'Obsolete activation UI is still visible')
@@ -124,7 +128,7 @@ try {
   for (const historicalStatus of ['pending', 'rejected', 'available']) {
     partnerStatus = historicalStatus
     await page.getByRole('button', { name: 'Обновить', exact: true }).click()
-    await page.getByText(referralLink, { exact: true }).waitFor()
+    await page.getByText(expectedWebReferral, { exact: true }).waitFor()
     await page.waitForFunction(() => !document.querySelector('button[disabled] .animate-spin'))
   }
   for (const assignedPercent of [40, 0]) {
@@ -133,6 +137,12 @@ try {
     await page.getByText(new RegExp(`1 уровня: ${assignedPercent}%`)).waitFor()
   }
   await page.getByText(/2 уровня: 7%/).waitFor()
+  secondLinePercent = 0
+  hasBranchOverrides = true
+  await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+  await page.getByText(/2 уровня: 0%/).waitFor()
+  await page.getByText('Для отдельных реферальных веток действуют индивидуальные ставки.', { exact: true }).waitFor()
+  assert((await page.getByText(referralLink, { exact: true }).count()) === 0, 'Legacy Telegram referral URL leaked into web cabinet')
   for (const width of [320, 390, 430]) {
     await page.setViewportSize({ width, height: 900 })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `Partner cabinet overflows at ${width}px`)
