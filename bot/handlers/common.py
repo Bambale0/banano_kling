@@ -4326,8 +4326,7 @@ async def render_partner_program(target, user_id: int):
         "• После оплат рефералов начисляется денежное вознаграждение\n\n"
         "<b>2 уровень:</b>\n"
         f"Ваш реферал привёл ещё рефералов. С их покупок начисляется вознаграждение по вашей ставке — <code>{stats['level2_percent']}%</code>.\n"
-        + ("Для отдельных реферальных веток действуют индивидуальные ставки.\n\n" if stats.get("level2_has_branch_overrides") else "\n")
-        + ""
+        f"{'Для отдельных реферальных веток действуют индивидуальные ставки.' if stats.get('level2_has_branch_overrides') else ''}\n\n"
         f"• Вывод доступен после достижения минимальной суммы <code>{config.PARTNER_MIN_WITHDRAWAL_RUB:g}₽</code>\n"
         f"• Новый пользователь получает 🍌 <code>{stats['new_user_bonus']}</code> бананов при регистрации\n"
         f"• За реферала вам начисляется 🍌 <code>{stats['inviter_bonus']}</code> банана после его первой генерации, принятой сервисом в работу\n\n"
