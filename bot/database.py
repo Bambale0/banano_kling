@@ -7899,6 +7899,31 @@ def _author_display_name(row: db_backend.Row) -> str:
     return f"user_{row['user_id']}"
 
 
+def resolve_feed_model(model: Any, preset_id: Any, request_data: dict[str, Any]) -> str:
+    """Keep the original provider identity of legacy Banana 2 publications."""
+    raw_model = str(model or preset_id or "")
+    if raw_model == "banana_2" and request_data.get("provider_model") == "nano-banana-2":
+        return "banana_2_classic"
+    return raw_model
+
+
+def feed_model_sql(*, postgres: bool | None = None) -> str:
+    """Same identity as resolve_feed_model, evaluated before pagination (gt alias)."""
+    if postgres is None:
+        postgres = db_backend.is_postgres()
+    safe_json = "CASE WHEN json_valid(gt.request_data) THEN gt.request_data ELSE '{}' END"
+    provider = (
+        f"(({safe_json})::jsonb ->> 'provider_model')"
+        if postgres
+        else f"json_extract({safe_json}, '$.provider_model')"
+    )
+    raw_model = "COALESCE(NULLIF(gt.model, ''), gt.preset_id)"
+    return (
+        f"CASE WHEN {raw_model} = 'banana_2' AND {provider} = 'nano-banana-2' "
+        f"THEN 'banana_2_classic' ELSE {raw_model} END"
+    )
+
+
 def _generation_row_to_card(
     row: db_backend.Row,
     *,
@@ -7974,7 +7999,7 @@ def _generation_row_to_card(
         "id": row["id"],
         "user_id": row["user_id"],
         "task_id": row["task_id"],
-        "model": row["model"] or row["preset_id"],
+        "model": resolve_feed_model(row["model"], row["preset_id"], request_data),
         "gen_type": row["type"],
         "result_url": feed_urls[0] if feed_urls else "",
         "preview_url": preview_url,
@@ -8090,7 +8115,7 @@ async def get_feed_generations(
     if model_values:
         placeholders = ",".join("?" for _ in model_values)
         where.append(
-            f"COALESCE(NULLIF(gt.model, ''), gt.preset_id) IN ({placeholders})"
+            f"{feed_model_sql()} IN ({placeholders})"
         )
 
     async with db_backend.connect(DATABASE_PATH) as db:
