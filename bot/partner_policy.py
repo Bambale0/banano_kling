@@ -88,6 +88,10 @@ async def init_partner_policy_tables(db) -> None:
 
     await ensure_partner_commission_schema(db)
 
+    from bot.partner_level2_settings import ensure_level2_schema
+
+    await ensure_level2_schema(db)
+
 
 async def record_pending_invite_bonus(db, referrer_id: int, referred_id: int, bonus: float) -> None:
     """Called only in the transaction that creates a new referral attachment."""
