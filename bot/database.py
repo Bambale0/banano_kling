@@ -8112,11 +8112,21 @@ async def get_feed_generations(
     if source == "top_day":
         where.append("gt.created_at >= datetime('now', '-1 day')")
     model_values = [str(model).strip() for model in (models or ()) if str(model).strip()]
+    model_params: list[Any] = []
     if model_values:
-        placeholders = ",".join("?" for _ in model_values)
-        where.append(
-            f"{feed_model_sql()} IN ({placeholders})"
-        )
+        # Keep the existing indexed raw model filter. Only the two Banana
+        # variants need additional classification by historical provider metadata.
+        raw_models = list(dict.fromkeys([
+            *model_values,
+            *(["banana_2"] if "banana_2_classic" in model_values else []),
+        ]))
+        raw_placeholders = ",".join("?" for _ in raw_models)
+        where.append(f"COALESCE(NULLIF(gt.model, ''), gt.preset_id) IN ({raw_placeholders})")
+        model_params.extend(raw_models)
+        if {"banana_2", "banana_2_classic"}.intersection(model_values):
+            placeholders = ",".join("?" for _ in model_values)
+            where.append(f"{feed_model_sql()} IN ({placeholders})")
+            model_params.extend(model_values)
 
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -8166,7 +8176,7 @@ async def get_feed_generations(
                 COALESCE(ranked.feed_published_at, ranked.created_at) DESC
                 {"LIMIT ? OFFSET ?" if limit else ""}
             """
-        params: list[Any] = [*model_values, *([limit, offset] if limit else [])]
+        params: list[Any] = [*model_params, *([limit, offset] if limit else [])]
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
 
