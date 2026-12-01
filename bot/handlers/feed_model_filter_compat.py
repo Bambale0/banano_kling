@@ -196,9 +196,9 @@ async def _published_model_ids() -> list[str]:
         async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
             db.row_factory = db_backend.Row
             cursor = await db.execute(
-                """
-                SELECT DISTINCT COALESCE(NULLIF(model, ''), preset_id) AS model_id
-                FROM generation_tasks
+                f"""
+                SELECT DISTINCT {database.feed_model_sql()} AS model_id
+                FROM generation_tasks gt
                 WHERE type IN ('image', 'video')
                   AND status = 'completed'
                   AND result_url IS NOT NULL

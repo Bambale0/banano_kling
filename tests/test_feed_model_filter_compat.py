@@ -175,3 +175,42 @@ async def test_model_picker_acknowledges_callback_before_database_lookup(monkeyp
     await select_feed_model(Callback())
 
     assert events == ["answer", "database", "edit"]
+
+
+def test_legacy_banana_publication_identity_uses_provider_model() -> None:
+    from bot import database
+
+    assert database.resolve_feed_model("banana_2", None, {"provider_model": "nano-banana-2"}) == "banana_2_classic"
+    assert database.resolve_feed_model("banana_2", None, {"provider_model": "nano-banana-2.1"}) == "banana_2"
+    assert database.resolve_feed_model("banana_2_classic", None, {}) == "banana_2_classic"
+    assert database.resolve_feed_model("banana_pro", None, {"provider_model": "nano-banana-2"}) == "banana_pro"
+    assert database.resolve_feed_model("banana_2", None, {}) == "banana_2"
+    assert database.resolve_feed_model("", "banana_2", {"provider_model": "nano-banana-2"}) == "banana_2_classic"
+
+
+def test_banana_feed_sql_separates_before_limit_and_preserves_invalid_json() -> None:
+    import sqlite3
+
+    from bot import database
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("CREATE TABLE generation_tasks (id INTEGER, model TEXT, preset_id TEXT, request_data TEXT)")
+        conn.executemany("INSERT INTO generation_tasks VALUES (?, ?, ?, ?)", [
+            (1, "banana_2", None, '{"provider_model":"nano-banana-2"}'),
+            (2, "banana_2", None, '{"provider_model":"nano-banana-2.1"}'),
+            (3, "banana_2_classic", None, '{}'),
+            (4, "banana_2", None, 'invalid'),
+            (5, "", "banana_2", '{"provider_model":"nano-banana-2"}'),
+            (6, "banana_pro", None, '{"provider_model":"nano-banana-2"}'),
+        ])
+        identity = database.feed_model_sql(postgres=False)
+        def select(model: str, offset: int = 0):
+            return conn.execute(
+                f"SELECT gt.id FROM generation_tasks gt WHERE {identity} = ? ORDER BY gt.id LIMIT 2 OFFSET ?",
+                (model, offset),
+            ).fetchall()
+
+        assert select("banana_2_classic") == [(1,), (3,)]
+        assert select("banana_2_classic", 2) == [(5,)]
+        assert select("banana_2") == [(2,), (4,)]
+        assert select("banana_pro") == [(6,)]
