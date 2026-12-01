@@ -17,6 +17,12 @@ from bot.partner_commission_settings import (
     effective_first_level_percent,
     snapshot_first_line_overrides,
 )
+from bot.partner_level2_settings import (
+    effective_level2_percent,
+    frozen_level2_percent,
+    has_level2_branch_overrides,
+    snapshot_level2_overrides,
+)
 from bot.partner_policy import (
     LEGACY_LEVEL1_PERCENT,
     LEGACY_LEVEL2_PERCENT,
@@ -2442,7 +2448,11 @@ async def complete_payment_atomic(
                 ref1_revenue = float(ref1_row["partner_total_revenue_rub"] or 0) if ref1_row else 0.0
                 ref1_tier = get_partner_tier_by_total(ref1_revenue)
                 terms_cursor = await db.execute(
-                    "SELECT level1_percent, level2_percent, level1_overrides_json FROM partner_payment_terms WHERE order_id = ?",
+                    """SELECT t.level1_percent, t.level2_percent, t.level1_overrides_json,
+                              l2.overrides_json AS level2_overrides_json
+                       FROM partner_payment_terms t
+                       LEFT JOIN partner_l2_payment_terms l2 ON l2.order_id = t.order_id
+                       WHERE t.order_id = ?""",
                     (order_id,),
                 )
                 terms = await terms_cursor.fetchone()
@@ -2493,7 +2503,6 @@ async def complete_payment_atomic(
                         )
                 if ref1_row and ref1_row["referred_by"] and not ref1_is_admin:
                     ref2_id = int(ref1_row["referred_by"])
-                    level2_bonus = round(base_value * payment_level2_percent / 100.0, 2)
                     ref2_cursor = await db.execute(
                         "SELECT telegram_id, partner_total_revenue_rub, partner_tier FROM users WHERE id = ?",
                         (ref2_id,),
@@ -2502,6 +2511,11 @@ async def complete_payment_atomic(
                     ref2_revenue = float(ref2_row["partner_total_revenue_rub"] or 0) if ref2_row else 0.0
                     ref2_tier = get_partner_tier_by_total(ref2_revenue)
                     ref2_telegram_id = int(ref2_row["telegram_id"]) if ref2_row and ref2_row["telegram_id"] else None
+                    payment_level2_percent = frozen_level2_percent(
+                        terms["level2_overrides_json"] if terms else None,
+                        payment_level2_percent, ref2_telegram_id, int(ref1_row["telegram_id"] or 0),
+                    )
+                    level2_bonus = round(base_value * payment_level2_percent / 100.0, 2)
 
                     await db.execute(
                         "UPDATE users SET partner_total_revenue_rub = partner_total_revenue_rub + ?, "
@@ -2601,7 +2615,7 @@ async def credit_referral_commission(
     """Начисляет партнёру 1 уровня и 2 уровня с каждой оплаты.
 
     По актуальным условиям 1 уровень получает персональную ставку получателя,
-    а 2 уровень — фиксированные 7% без tier-based надбавок.
+    а 2 уровень — индивидуальную ставку получателя или конкретной ветки.
     """
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -2666,6 +2680,10 @@ async def credit_referral_commission(
                 (ref2_id,),
             )
             ref2_row = await ref2_cursor.fetchone()
+            level2_percent = await effective_level2_percent(
+                db, int(ref2_row["telegram_id"]) if ref2_row and ref2_row["telegram_id"] else None,
+                int(ref1_row["telegram_id"] or 0), default=level2_percent,
+            )
             level2_bonus = round(base_value * level2_percent / 100.0, 2)
             ref2_tier = get_partner_tier_by_total(0.0)
             await db.execute(
@@ -2893,7 +2911,8 @@ async def get_partner_overview(telegram_id: int) -> dict:
             "withdrawn_rub": round(target_user.partner_withdrawn_rub or 0, 2),
             "tier": tier,
             "percent": percent,
-            "level2_percent": get_partner_policy().level2_percent,
+            "level2_percent": await effective_level2_percent(db, telegram_id),
+            "level2_has_branch_overrides": await has_level2_branch_overrides(db, telegram_id),
             "repeat_reward_rub": get_partner_policy().repeat_reward_rub,
             "inviter_bonus": PARTNER_INVITER_BONUS,
             "new_user_bonus": PARTNER_NEW_USER_BONUS,
@@ -3668,7 +3687,8 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                 pc2.amount_rub AS recorded_level2_amount,
                 terms.level1_percent AS frozen_level1_percent,
                 terms.level2_percent AS frozen_level2_percent,
-                terms.level1_overrides_json AS frozen_level1_overrides
+                terms.level1_overrides_json AS frozen_level1_overrides,
+                l2_terms.overrides_json AS frozen_level2_overrides
             FROM transactions t
             JOIN users payer ON payer.id = t.user_id
             JOIN users l1 ON l1.id = payer.referred_by
@@ -3678,6 +3698,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             LEFT JOIN partner_commissions pc2
                 ON pc2.transaction_id = t.id AND pc2.referrer_id = l2.id AND pc2.level = 2
             LEFT JOIN partner_payment_terms terms ON terms.order_id = t.order_id
+            LEFT JOIN partner_l2_payment_terms l2_terms ON l2_terms.order_id = t.order_id
             WHERE t.status = 'completed'
             ORDER BY datetime(t.created_at) DESC, t.id DESC
             LIMIT ?
@@ -3697,6 +3718,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             frozen_level1_percent = row.pop("frozen_level1_percent")
             frozen_level2_percent = row.pop("frozen_level2_percent")
             frozen_overrides = row.pop("frozen_level1_overrides")
+            frozen_l2_overrides = row.pop("frozen_level2_overrides")
 
             # The ledger is authoritative, including a recorded zero amount.
             # Missing ledger rows use the invoice snapshot or historical terms,
@@ -3730,6 +3752,10 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                     float(frozen_level2_percent)
                     if frozen_level2_percent is not None
                     else LEGACY_LEVEL2_PERCENT
+                )
+                level2_percent = frozen_level2_percent(
+                    frozen_l2_overrides, level2_percent,
+                    int(row["level2_partner_telegram_id"]), int(row["level1_partner_telegram_id"] or 0),
                 )
                 level2_commission = round(amount_rub * level2_percent / 100, 2)
                 level2_source = "frozen_terms" if frozen_level2_percent is not None else "legacy_terms"
@@ -5323,6 +5349,11 @@ async def create_transaction(
             await db.execute(
                 "INSERT INTO partner_payment_terms (order_id, level1_percent, level2_percent, level1_overrides_json) VALUES (?, ?, ?, ?)",
                 (order_id, policy.level1_percent, policy.level2_percent, json.dumps(overrides, sort_keys=True)),
+            )
+            l2_overrides = await snapshot_level2_overrides(db, user_id)
+            await db.execute(
+                "INSERT INTO partner_l2_payment_terms (order_id, overrides_json) VALUES (?, ?)",
+                (order_id, l2_overrides),
             )
             await db.commit()
             return True
