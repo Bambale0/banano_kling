@@ -2610,13 +2610,15 @@ async def credit_referral_commission(
     transaction_credits: int,
     transaction_amount_rub: Optional[float] = None,
     bonus_percent: int = PARTNER_LEVEL1_PERCENT,
-    level2_percent: int = PARTNER_LEVEL2_PERCENT,
+    level2_percent: float | None = None,
 ) -> dict:
     """Начисляет партнёру 1 уровня и 2 уровня с каждой оплаты.
 
     По актуальным условиям 1 уровень получает персональную ставку получателя,
     а 2 уровень — индивидуальную ставку получателя или конкретной ветки.
     """
+    if level2_percent is None:
+        level2_percent = get_partner_policy().level2_percent
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
         cursor = await db.execute(
