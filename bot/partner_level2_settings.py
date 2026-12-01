@@ -116,6 +116,7 @@ async def set_level2_percent(
     expected_revision: int,
     scope: str = "recipient",
     expected_recipient_telegram_id: int | None = None,
+    expected_fallback_percent: float | None = None,
 ) -> dict:
     _telegram_id(actor_id)
     if not config.is_admin(actor_id):
@@ -146,6 +147,8 @@ async def set_level2_percent(
             before = await _read_setting(db, telegram_id, scope)
             if before is None or before["recipient_telegram_id"] != recipient:
                 raise PartnerCommissionConflict("Referral branch changed; reload before saving")
+            if expected_fallback_percent is not None and before["fallback_percent"] != expected_fallback_percent:
+                raise PartnerCommissionConflict("Inherited percentage changed; reload before saving")
             if before["revision"] != expected_revision:
                 raise PartnerCommissionConflict("Percentage changed; reload before saving")
             if before["override_percent"] == value:
