@@ -1469,16 +1469,18 @@ def test_get_payment_provider_keyboard():
     assert kb.inline_keyboard
 
 
-def test_public_banana_21_shortcut_and_photo_picker(monkeypatch):
+def test_banana_models_only_in_photo_picker(monkeypatch):
     monkeypatch.setattr("bot.config.config.ADMIN_IDS_STR", "111")
     for user_id in (111, 222):
         buttons = [
             btn for row in get_main_menu_keyboard(10, telegram_id=user_id).inline_keyboard
             for btn in row
         ]
-        shortcut = [btn for btn in buttons if btn.callback_data == "main_img_banana_2"]
-        assert len(shortcut) == 1
-        assert shortcut[0].text == "🍌 Nano Banana 2.1"
+        callbacks = {btn.callback_data for btn in buttons}
+        assert "main_img_banana_2" not in callbacks
+        assert "main_img_banana_2_classic" not in callbacks
+        assert "create_image_text_new" in callbacks
+        assert "create_video_new" in callbacks
 
     buttons = [
         btn for row in get_image_model_selection_keyboard("banana_2").inline_keyboard
