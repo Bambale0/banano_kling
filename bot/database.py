@@ -3718,7 +3718,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             recorded_level2_percent = row.pop("recorded_level2_percent")
             recorded_level2_amount = row.pop("recorded_level2_amount")
             frozen_level1_percent = row.pop("frozen_level1_percent")
-            frozen_level2_percent = row.pop("frozen_level2_percent")
+            frozen_level2_base_percent = row.pop("frozen_level2_percent")
             frozen_overrides = row.pop("frozen_level1_overrides")
             frozen_l2_overrides = row.pop("frozen_level2_overrides")
 
@@ -3751,8 +3751,8 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                 int(row["level1_partner_telegram_id"])
             ):
                 level2_percent = (
-                    float(frozen_level2_percent)
-                    if frozen_level2_percent is not None
+                    float(frozen_level2_base_percent)
+                    if frozen_level2_base_percent is not None
                     else LEGACY_LEVEL2_PERCENT
                 )
                 level2_percent = frozen_level2_percent(
@@ -3760,7 +3760,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                     int(row["level2_partner_telegram_id"]), int(row["level1_partner_telegram_id"] or 0),
                 )
                 level2_commission = round(amount_rub * level2_percent / 100, 2)
-                level2_source = "frozen_terms" if frozen_level2_percent is not None else "legacy_terms"
+                level2_source = "frozen_terms" if frozen_level2_base_percent is not None else "legacy_terms"
             else:
                 level2_percent = 0.0
                 level2_commission = 0.0
