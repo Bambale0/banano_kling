@@ -1,4 +1,4 @@
-"""Admin-only first-line partner percentages with expiring FSM confirmation."""
+"""Admin-only first/second-line partner rates with expiring FSM confirmation."""
 from __future__ import annotations
 
 import asyncio
@@ -23,6 +23,7 @@ from bot.partner_commission_settings import (
     get_partner_commission_setting,
     set_partner_commission_percent,
 )
+from bot.partner_level2_settings import get_level2_setting, set_level2_percent
 
 logger = logging.getLogger(__name__)
 router = Router(name="partner_rate_admin")
@@ -60,9 +61,20 @@ def _percent(value):
 
 
 def _snapshot(setting):
-    return {key: setting[key] for key in (
-        "telegram_id", "effective_percent", "override_percent", "revision", "source",
-    )}
+    keys = ("telegram_id", "effective_percent", "override_percent", "revision", "source")
+    if "scope" in setting:
+        keys += ("scope", "recipient_telegram_id", "branch_telegram_id", "fallback_percent")
+    return {key: setting[key] for key in keys}
+
+
+def _scope(snapshot):
+    return (snapshot or {}).get("scope", "first")
+
+
+async def _load_setting(target, scope):
+    if scope == "first":
+        return await get_partner_commission_setting(target)
+    return await get_level2_setting(target, scope=scope)
 
 
 async def _authorized(event):
@@ -118,10 +130,10 @@ def _back(token):
 async def _home(event, state, notice=""):
     token = await _screen(event, state)
     text = (
-        "🤝 <b>Проценты партнёров · первая линия</b>\n\n"
-        "Базовая ставка — 30%. Индивидуальная ставка назначается по Telegram ID.\n"
-        "40% назначается только вручную, без автоматического повышения.\n"
-        "0% отключает только начисления первой линии. Вторая линия и награда за повторы независимы.\n"
+        "🤝 <b>Проценты партнёров · первая и вторая линии</b>\n\n"
+        "Индивидуальные ставки назначаются по Telegram ID.\n"
+        "Первый уровень, второй уровень получателя и отдельная ветка настраиваются независимо.\n"
+        "0% отключает начисления только в выбранном контуре. Награда за повторы не меняется.\n"
         "Новая ставка действует для будущих счетов; уже созданные счета и начисления сохраняются."
     )
     if notice:
@@ -132,12 +144,16 @@ async def _home(event, state, notice=""):
     ])
 
 
-async def _view(event, state, target, notice=""):
-    setting = await get_partner_commission_setting(target)
+async def _view(event, state, target, notice="", *, scope="first"):
+    setting = await _load_setting(target, scope)
     if setting is None:
+        if scope == "branch":
+            return await _view(event, state, target, "У этого партнёра нет вышестоящего получателя второй линии.")
         return await _home(event, state, "Пользователь не найден. Сначала он должен открыть бота или Mini App.")
     token = await _screen(event, state, partner_rate_snapshot=_snapshot(setting))
     name = setting.get("username") or setting.get("first_name") or "—"
+    if scope != "first":
+        return await _present_level2(event, setting, token, name, notice)
     source = {
         "admin": "назначена администратором",
         "configuration": "индивидуальная настройка конфигурации",
@@ -155,6 +171,41 @@ async def _view(event, state, target, notice=""):
     await _present(event, text, [
         [_button(f"{value}%", _cb("quick", token, value)) for value in (0, 30, 40)],
         [_button("✏️ Другой процент", _cb("custom", token))],
+        [_button("2️⃣ Вторая линия · этот получатель", _cb("scope", token, "recipient"))],
+        [_button("🌿 Вторая линия · эта ветка", _cb("scope", token, "branch"))],
+        [_button("🔄 Обновить", _cb("view", token))],
+        _back(token),
+    ])
+
+
+async def _present_level2(event, setting, token, name, notice):
+    branch = setting["scope"] == "branch"
+    target = setting["telegram_id"]
+    recipient = setting["recipient_telegram_id"]
+    override = setting["override_percent"]
+    source = "индивидуальная ставка" if override is not None else (
+        "ставка получателя" if branch else "общая ставка"
+    )
+    text = (
+        f"👤 <b>{html.escape(str(name))}</b>\nTelegram ID: <code>{target}</code>\n\n"
+        + ("🌿 <b>Вторая линия · отдельная ветка</b>\n" if branch else "2️⃣ <b>Вторая линия · получатель</b>\n")
+        + f"Получатель L2: <code>{recipient}</code>\n"
+        + f"Ставка: <b>{_percent(setting['effective_percent'])}</b>\n"
+        + f"Источник: {source}\n"
+        + f"Ставка без исключения: {_percent(setting['fallback_percent'])}\n\n"
+        + (f"Только за покупки рефералов партнёра <code>{target}</code>. Другие ветки не меняются.\n"
+           if branch else "Для всех веток этого получателя, кроме веток с отдельным исключением.\n")
+        + "0% отключает начисления в выбранном контуре. Сброс возвращает наследуемую ставку.\n"
+        + "Первая линия, повторы и уже созданные счета не меняются."
+    )
+    if notice:
+        text += "\n\n" + html.escape(notice)
+    await _present(event, text, [
+        [_button("0%", _cb("quick", token, 0)), _button("↩️ Сбросить ставку", _cb("reset", token))],
+        [_button("✏️ Другой процент", _cb("custom", token))],
+        [_button("1️⃣ Первая линия", _cb("scope", token, "first"))],
+        [_button("🌿 Отдельная ветка" if not branch else "2️⃣ Этот получатель",
+                 _cb("scope", token, "branch" if not branch else "recipient"))],
         [_button("🔄 Обновить", _cb("view", token))],
         _back(token),
     ])
@@ -164,9 +215,10 @@ async def _current_or_refresh(event, state, snapshot):
     if not isinstance(snapshot, dict) or "telegram_id" not in snapshot:
         raise ValueError("Откройте карточку партнёра заново.")
     target = snapshot["telegram_id"]
-    current = await get_partner_commission_setting(target)
+    scope = _scope(snapshot)
+    current = await _load_setting(target, scope)
     if current is None or _snapshot(current) != snapshot:
-        await _view(event, state, target, "Ставка уже изменилась. Проверьте её и выберите процент заново.")
+        await _view(event, state, target, "Ставка уже изменилась. Проверьте её и выберите процент заново.", scope=scope)
         return False
     return True
 
@@ -179,6 +231,24 @@ async def _confirmation(event, state, snapshot, percent):
         partner_rate_pending={"percent": percent, "snapshot": snapshot},
     )
     await state.set_state(PartnerRateAdminStates.confirmation)
+    if _scope(snapshot) != "first":
+        scope = _scope(snapshot)
+        recipient = snapshot["recipient_telegram_id"]
+        target = snapshot["telegram_id"]
+        effective = snapshot["fallback_percent"] if percent is None else percent
+        await _present(event, (
+            f"Изменить ставку <b>второй линии</b> получателя <code>{recipient}</code>?\n"
+            + (f"Только ветка партнёра <code>{target}</code>.\n" if scope == "branch"
+               else "Все ветки получателя без отдельных исключений.\n")
+            + f"Сейчас: <b>{_percent(snapshot['effective_percent'])}</b>\n"
+            + f"Новая ставка: <b>{_percent(effective)}</b>"
+            + (" (сброс к наследуемой ставке)" if percent is None else "")
+            + "\n\nТолько будущие счета. Первая линия, повторы и предыдущие начисления не меняются."
+        ), [
+            [_button("✅ Подтвердить", _cb("confirm", token))],
+            [_button("❌ Отмена", _cb("cancel", token))],
+        ])
+        return
     await _present(event, (
         f"Назначить ставку первой линии для Telegram ID <code>{snapshot['telegram_id']}</code>?\n\n"
         f"Сейчас: <b>{_percent(snapshot['effective_percent'])}</b>\n"
@@ -212,17 +282,24 @@ async def _handle_callback(callback, state, data, parts):
         prompt = await _present(callback, "Введите Telegram ID существующего пользователя (только цифры):", [_back(token)], fresh=True)
         return await state.update_data(partner_rate_prompt_id=getattr(prompt, "message_id", 0))
     if action in {"view", "cancel"} and not args and snapshot:
-        return await _view(callback, state, snapshot["telegram_id"])
-    if action == "quick" and len(args) == 1 and args[0] in {"0", "30", "40"}:
+        return await _view(callback, state, snapshot["telegram_id"], scope=_scope(snapshot))
+    if action == "scope" and snapshot and len(args) == 1 and args[0] in {"first", "recipient", "branch"}:
+        return await _view(callback, state, snapshot["telegram_id"], scope=args[0])
+    if action == "quick" and snapshot and len(args) == 1 and args[0] in (
+        {"0", "30", "40"} if _scope(snapshot) == "first" else {"0"}
+    ):
         return await _confirmation(callback, state, snapshot, float(args[0]))
+    if action == "reset" and not args and snapshot and _scope(snapshot) != "first":
+        return await _confirmation(callback, state, snapshot, None)
     if action == "custom" and not args:
         if not await _current_or_refresh(callback, state, snapshot):
             return
         token = await _screen(callback, state, partner_rate_snapshot=snapshot)
         await state.set_state(PartnerRateAdminStates.percent)
+        line = "первой" if _scope(snapshot) == "first" else "второй"
         prompt = await _present(callback, (
-            "Введите процент первой линии от 0 до 100, максимум 2 знака после запятой.\n"
-            "0 отключает только первую линию. После ввода потребуется подтверждение."
+            f"Введите процент {line} линии от 0 до 100, максимум 2 знака после запятой.\n"
+            "0 отключает начисления в выбранном контуре. После ввода потребуется подтверждение."
         ), [[_button("❌ Отмена", _cb("cancel", token))]], fresh=True)
         return await state.update_data(partner_rate_prompt_id=getattr(prompt, "message_id", 0))
     if action == "confirm" and not args:
@@ -237,15 +314,24 @@ async def _handle_callback(callback, state, data, parts):
             return
         if _expired(data):
             raise ValueError("Время подтверждения истекло. Откройте проценты партнёров заново.")
+        scope = _scope(snapshot)
         try:
-            result = await set_partner_commission_percent(
-                callback.from_user.id, snapshot["telegram_id"], pending["percent"],
-                expected_revision=snapshot["revision"],
-            )
+            if scope == "first":
+                result = await set_partner_commission_percent(
+                    callback.from_user.id, snapshot["telegram_id"], pending["percent"],
+                    expected_revision=snapshot["revision"],
+                )
+            else:
+                result = await set_level2_percent(
+                    callback.from_user.id, snapshot["telegram_id"], pending["percent"],
+                    expected_revision=snapshot["revision"], scope=scope,
+                    expected_recipient_telegram_id=snapshot["recipient_telegram_id"],
+                    expected_fallback_percent=snapshot["fallback_percent"],
+                )
         except PartnerCommissionConflict:
-            return await _view(callback, state, snapshot["telegram_id"], "Ставка уже изменилась. Проверьте её и выберите процент заново.")
-        notice = "Ставка сохранена." if result["changed"] else "Эта индивидуальная ставка уже назначена."
-        return await _view(callback, state, snapshot["telegram_id"], notice)
+            return await _view(callback, state, snapshot["telegram_id"], "Ставка уже изменилась. Проверьте её и выберите процент заново.", scope=scope)
+        notice = "Ставка сохранена." if result["changed"] else "Настройка уже действует."
+        return await _view(callback, state, snapshot["telegram_id"], notice, scope=scope)
     raise ValueError("Кнопка устарела. Откройте проценты партнёров заново.")
 
 

@@ -6460,6 +6460,7 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
                 "is_partner": bool(stats.get("is_partner")),
                 "percent": stats["percent"],
                 "level2_percent": stats["level2_percent"],
+                "level2_has_branch_overrides": bool(stats.get("level2_has_branch_overrides")),
                 "referrals_count": int(stats.get("referrals_count", 0) or 0),
                 "balance_rub": float(stats.get("balance_rub", 0) or 0),
                 "prompt_repeat_balance_rub": float(

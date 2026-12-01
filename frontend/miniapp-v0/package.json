@@ -91,6 +91,7 @@
     "picomatch": "file:vendor/picomatch"
   },
   "overrides": {
+    "cross-spawn": "7.1.0",
     "nanoid": "5.1.16",
     "postcss": "^8.5.25",
     "sharp": "^0.35.5",

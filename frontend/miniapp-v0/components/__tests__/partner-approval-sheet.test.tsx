@@ -90,6 +90,16 @@ describe('PartnerApprovalSheet', () => {
     expect(screen.getByText(/2 уровня: 7%/)).toBeTruthy()
   })
 
+  it('displays an explicit zero L2 rate and branch exceptions from the server', async () => {
+    mockedFetchPartnerOverview.mockResolvedValue({
+      ...overview(), level2_percent: 0, level2_has_branch_overrides: true,
+    })
+    render(<PartnerApprovalSheet />)
+    expect(await screen.findByText(/2 уровня: 0%/)).toBeTruthy()
+    expect(screen.getByText('Для отдельных реферальных веток действуют индивидуальные ставки.')).toBeTruthy()
+    expect(screen.queryByText(/2 уровня: 7%/)).toBeNull()
+  })
+
   it('shows an error and retries without offering activation', async () => {
     mockedFetchPartnerOverview.mockRejectedValueOnce(new Error('Telegram auth failed')).mockResolvedValueOnce(overview())
     render(<PartnerApprovalSheet />)

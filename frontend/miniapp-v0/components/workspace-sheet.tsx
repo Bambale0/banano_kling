@@ -643,6 +643,9 @@ function PartnersPanel() {
   const [isLoading, setIsLoading] = useState(false)
   const [partner, setPartner] = useState<{
     is_partner: boolean
+    percent?: number
+    level2_percent?: number
+    level2_has_branch_overrides?: boolean
     referrals_count: number
     balance_rub: number
     referral_link: string
@@ -703,6 +706,18 @@ function PartnersPanel() {
           </p>
         </div>
       </div>
+
+      {typeof partner?.percent === 'number' && (
+        <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4 text-sm">
+          <p>Ваш процент с покупок рефералов 1 уровня: {partner.percent}%</p>
+          {typeof partner.level2_percent === 'number' && (
+            <p className="mt-1 text-muted-foreground">С покупок рефералов 2 уровня: {partner.level2_percent}%</p>
+          )}
+          {partner.level2_has_branch_overrides && (
+            <p className="mt-1 text-muted-foreground">Для отдельных реферальных веток действуют индивидуальные ставки.</p>
+          )}
+        </div>
+      )}
 
       <div className="rounded-[1.5rem] border border-gold/20 bg-gold/10 p-4">
         <div className="flex items-center justify-between gap-3">

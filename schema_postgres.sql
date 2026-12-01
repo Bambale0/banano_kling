@@ -756,6 +756,21 @@ DO $$ BEGIN
        END IF;
        END $$;
 
+-- Second-line recipient/branch overrides and immutable invoice snapshots.
+CREATE TABLE IF NOT EXISTS partner_l2_commission_settings (
+        recipient_telegram_id BIGINT NOT NULL REFERENCES users(telegram_id),
+        branch_telegram_id BIGINT NOT NULL DEFAULT 0 CHECK(branch_telegram_id >= 0),
+        basis_points INTEGER CHECK(basis_points >= 0 AND basis_points <= 10000 AND basis_points = CAST(basis_points AS INTEGER)),
+        revision BIGINT NOT NULL CHECK(revision > 0),
+        updated_by_telegram_id BIGINT NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(recipient_telegram_id, branch_telegram_id)
+    );
+CREATE TABLE IF NOT EXISTS partner_l2_payment_terms (
+        order_id TEXT PRIMARY KEY REFERENCES partner_payment_terms(order_id),
+        overrides_json TEXT NOT NULL
+    );
+
 -- Durable referral receipts; no historical rows are enrolled.
 CREATE TABLE IF NOT EXISTS referral_notification_outbox (
     event_key TEXT PRIMARY KEY,

@@ -9,6 +9,7 @@ on:
       - 'bot/referral_notifications.py'
       - 'tests/test_referral_notifications_postgres.py'
       - 'bot/partner_commission_settings.py'
+      - 'bot/partner_level2_settings.py'
       - 'bot/database.py'
       - 'schema_postgres.sql'
       - 'tests/test_partner_policy_postgres.py'

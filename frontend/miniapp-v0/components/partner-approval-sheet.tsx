@@ -144,6 +144,9 @@ function PartnerCabinet({
           {typeof partner.level2_percent === 'number' && (
             <p className="mt-1 text-muted-foreground">С покупок рефералов 2 уровня: {partner.level2_percent}%</p>
           )}
+          {partner.level2_has_branch_overrides && (
+            <p className="mt-1 text-muted-foreground">Для отдельных реферальных веток действуют индивидуальные ставки.</p>
+          )}
         </div>
       )}
 
