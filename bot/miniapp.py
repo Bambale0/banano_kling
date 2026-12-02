@@ -2263,10 +2263,9 @@ async def _fetch_recent_tasks(
     db_ms = (time.monotonic() - query_started) * 1000
     media_started = time.monotonic()
 
-    # Owner-scoped history does not probe or hydrate remote uploads. Resolve
-    # the small, bounded page in one worker dispatch rather than competing for
-    # a shared executor slot for every row. Preserve order and keep the
-    # synchronous resolver off the event loop.
+    # This resolver performs only local string/JSON/TTL checks with remote
+    # probing disabled. Normal bounded pages need no shared executor slot.
+    # Oversized legacy payloads still use a worker to bound event-loop work.
     def resolve_media_page() -> list[list[str]]:
         return [
             resolve_public_generation_result_urls(
@@ -2277,7 +2276,15 @@ async def _fetch_recent_tasks(
             for row in rows
         ]
 
-    resolved_media = await asyncio.to_thread(resolve_media_page) if rows else []
+    bounded_page = len(rows) <= 9 and all(
+        value is None or (isinstance(value, str) and len(value) <= 4096)
+        for row in rows
+        for value in (row["result_url"], row["result_urls"])
+    )
+    resolved_media = (
+        resolve_media_page() if bounded_page
+        else await asyncio.to_thread(resolve_media_page)
+    )
     media_ms = (time.monotonic() - media_started) * 1000
     tasks: list[dict[str, Any]] = []
     for row, result_urls in zip(rows, resolved_media):
