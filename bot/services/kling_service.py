@@ -132,10 +132,14 @@ class KlingService:
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as response:
-                    text = await response.text()
-                    data = json.loads(text)
                     if response.status >= 400:
-                        logger.error("Kie.ai GET error %s: %s", response.status, sanitize_provider_log_payload(data))
+                        logger.error("Kie.ai GET HTTP error: status=%s", response.status)
+                        return None
+                    text = await response.text()
+                    try:
+                        data = json.loads(text)
+                    except json.JSONDecodeError:
+                        logger.error("Kie.ai GET invalid JSON: status=%s", response.status)
                         return None
                     return data if isinstance(data, dict) else None
         except Exception as exc:  # noqa: BLE001 - provider boundary returns sanitized failure
@@ -217,6 +221,9 @@ class KlingService:
         if not data:
             return None
         task_data = data.get("data") or {}
+        if not isinstance(task_data, dict):
+            logger.error("Kie.ai status invalid data structure")
+            return None
         return {
             "data": {
                 "task_id": task_id,

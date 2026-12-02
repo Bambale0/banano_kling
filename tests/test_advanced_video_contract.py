@@ -143,3 +143,61 @@ async def test_motion_v30_routes_to_kling_30(monkeypatch):
     )
     assert captured["payload"]["model"] == "kling-3.0/motion-control"
     assert captured["payload"]["input"]["mode"] == "1080p"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "http_status,body,expected_log",
+    [
+        (503, "<html>synthetic-private-body</html>", "Kie.ai GET HTTP error: status=503"),
+        (200, "<html>synthetic-private-body</html>", "Kie.ai GET invalid JSON: status=200"),
+        (200, '{"code":200,"data":["synthetic-private-body"]}', "Kie.ai status invalid data structure"),
+        (200, '{"code":200,"data":{"state":"success","resultUrl":"https://example.test/video.mp4"}}', None),
+    ],
+)
+async def test_kling_status_boundary_preserves_http_error_and_rejects_malformed_data(
+    monkeypatch, caplog, http_status, body, expected_log
+):
+    import importlib
+
+    module = importlib.import_module("bot.services.kling_service")
+    calls = []
+
+    class Response:
+        status = http_status
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self):
+            return body
+
+    class Session:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs["params"]))
+            return Response()
+
+    monkeypatch.setattr(module.aiohttp, "ClientSession", Session)
+    service = KlingService(kie_key="synthetic-key")
+    result = await service.get_task_status("synthetic-task")
+
+    assert len(calls) == 1
+    assert calls[0][1] == {"taskId": "synthetic-task"}
+    if expected_log:
+        assert result is None
+        assert expected_log in caplog.text
+        assert "synthetic-private-body" not in caplog.text
+    else:
+        assert result["data"]["status"] == "success"
+        assert result["data"]["output"] == "https://example.test/video.mp4"
