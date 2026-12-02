@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useEffectEvent, useRef, type ReactNode } from 'react'
 import type { AppState, BootstrapResponse, FeedDeepLink, FeedItem, PromptItem, PromptPreset, SavedReference, ScenarioType, Task, TaskDetail, UploadedFile, VideoPromptPreset, WorkspacePanel } from './types'
 import { mockAppState, mockImageModels, mockVideoModels } from './mock-data'
 import { bootstrapApp, fetchFeedItem, fetchPromptDetail, fetchTaskDetail, getInitData, getStartParamFallback, hasTelegramInitData, waitForTelegramInitData } from './api'
@@ -8,6 +8,7 @@ import { genjutsuRecipeStartParam, parseMiniAppStartParam, startParamFromLocatio
 import { isVideoTrendItem, isWanTrendItem, resolveTrendSettings } from './trend-settings'
 import { genjutsuCall, openGenjutsu } from './genjutsu-api'
 import { hydrateSeedance25IdentityPreset } from './seedance25-repeat'
+import { getPendingVideoTaskIds } from './video-repeat-pending'
 import { ASTRO_TAB_ID, isAstroVisible } from './astro-access'
 import { WebPaymentHandoff } from '@/components/web-payment-handoff'
 
@@ -695,17 +696,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refreshTasks()
   }, [refreshTasks])
 
+  const hasPendingResults = useEffectEvent(() =>
+    state.recentTasks.some(task => task.status === 'pending') || getPendingVideoTaskIds().length > 0
+  )
+
   useEffect(() => {
     if (state.mode !== 'live') return
+    const controller = new AbortController()
     let syncing = false
+    let lastSyncStarted = performance.now()
 
-    const syncResults = async () => {
+    const syncResults = async (intervalTick = false) => {
       if (syncing || document.visibilityState !== 'visible' || !getInitData()) return
+      const now = performance.now()
+      if (intervalTick && now - lastSyncStarted < 30_000 && !hasPendingResults()) return
+      lastSyncStarted = now
       syncing = true
       try {
         const accessRevision = chatAccessRevision.current
-        const data = await bootstrapApp()
-        applyBootstrap(data, accessRevision)
+        const data = await bootstrapApp(controller.signal)
+        if (!controller.signal.aborted) applyBootstrap(data, accessRevision)
       } catch {
         // Keep the last confirmed state; the next tick or focus event retries.
       } finally {
@@ -718,8 +728,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('focus', onVisible)
     document.addEventListener('visibilitychange', onVisible)
-    const timer = window.setInterval(() => void syncResults(), 5_000)
+    const timer = window.setInterval(() => void syncResults(true), 5_000)
     return () => {
+      controller.abort()
       window.removeEventListener('focus', onVisible)
       document.removeEventListener('visibilitychange', onVisible)
       window.clearInterval(timer)

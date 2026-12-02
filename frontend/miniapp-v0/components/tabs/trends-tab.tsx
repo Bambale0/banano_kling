@@ -7,6 +7,7 @@ import type { PromptItem, TrendGenerationSettings, TrendUserField } from '@/lib/
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { deactivatePrompt, fetchPromptLink, fetchPrompts, sendMiniAppClientLog, submitPrompt, uploadFile } from '@/lib/api'
+import { MediaUploadError } from '@/lib/media-upload-error'
 import { publishSeedanceTrendUpload } from '@/lib/seedance-trend-admin-api'
 import { SeedanceTrendUploadReferences, emptySeedanceUploadReferences, type SeedanceUploadReference } from '@/components/seedance-trend-upload-references'
 import { Wan3TrendDraftEditor, type Wan3TrendDraft } from '@/components/wan3-trend-draft-editor'
@@ -131,6 +132,7 @@ export function TrendsTab() {
   const [items, setItems] = useState<PromptItem[]>([])
   const [catalog, setCatalog] = useState<ShowcaseCategory[] | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
   const catalogRequestRef = useRef(0)
   const [categoryManagerOpen, setCategoryManagerOpen] = useState(false)
   const [newTrendCategories, setNewTrendCategories] = useState<number[]>([])
@@ -199,13 +201,13 @@ export function TrendsTab() {
 
   const refreshCatalog = useCallback(async (forceRefresh = false) => {
     const request = ++catalogRequestRef.current
+    setCatalogError(null)
     if (!isLive) {
       setCatalog([])
       setCatalogLoading(false)
       return
     }
     setCatalogLoading(true)
-    setError(null)
     try {
       const loaded = await fetchTrendCatalog(6, forceRefresh)
       if (request !== catalogRequestRef.current) return
@@ -226,7 +228,7 @@ export function TrendsTab() {
         // Timeout, auth and network failures must stop the spinner.
         // Keep previous cards, if any, and expose an explicit retry.
         setCatalog((current) => current ?? [])
-        setError(e instanceof Error ? e.message : 'Не удалось загрузить тренды.')
+        setCatalogError(e instanceof Error ? e.message : 'Не удалось загрузить тренды.')
       }
     } finally {
       if (request === catalogRequestRef.current) setCatalogLoading(false)
@@ -444,10 +446,10 @@ export function TrendsTab() {
       file,
     )
       .then((uploaded) => uploaded.url)
-      .catch(() => {
+      .catch((failure) => {
         if (previewUploadAttemptRef.current === attemptId) {
           setPreviewUrl((current) => current === localPreviewUrl ? '' : current)
-          setError('Не удалось загрузить превью. Повторите загрузку файла.')
+          setError(failure instanceof MediaUploadError ? failure.message : 'Не удалось загрузить превью. Повторите загрузку файла.')
         }
         return null
       })
@@ -1348,18 +1350,22 @@ export function TrendsTab() {
 
       {error ? (
         <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          <span>{error}</span>
-          {!catalogLoading && catalog !== null && catalog.length === 0 ? (
-            <Button type="button" variant="secondary" size="sm"
-              className="mt-3" onClick={() => { void refreshCatalog() }}>
-              Повторить загрузку трендов
-            </Button>
-          ) : null}
+          {error}
+        </div>
+      ) : null}
+
+      {catalogError ? (
+        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          <p>{catalogError}</p>
+          <Button type="button" variant="secondary" size="sm"
+            className="mt-3" onClick={() => { void refreshCatalog() }}>
+            Повторить загрузку трендов
+          </Button>
         </div>
       ) : null}
 
       {catalog !== null ? (
-        <TrendShowcase
+        (catalog.length > 0 || !catalogError) && <TrendShowcase
           isAdmin={isAdmin}
           refreshVersion={contentRefreshVersion}
           categories={catalog.filter((cat) => cat.is_visible)}

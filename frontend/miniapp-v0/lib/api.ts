@@ -3,6 +3,7 @@
 import { forgetPendingPublication } from './feed-events'
 import { containsAccountLink } from './account-launch-security'
 import { startParamFromLocation } from './start-params'
+import { MediaUploadError } from './media-upload-error'
 import { getPendingVideoRepeat, getPendingVideoTaskIds, isVideoStatusPending, markVideoRepeatPending, reconcilePendingVideoDetail, reconcilePendingVideoRepeats } from './video-repeat-pending'
 
 import type {
@@ -622,13 +623,17 @@ function parseUploadJson(text: string, status: number): {
   filename: string
   reference?: SavedReference | null
 } {
+  if (status === 413) throw new MediaUploadError('Файл слишком большой для загрузки.')
   let data: unknown
   try {
     data = JSON.parse(text)
   } catch {
-    throw new Error('Не удалось загрузить данные. Обновите mini app и попробуйте снова.')
+    throw new MediaUploadError('Не удалось получить ответ о загрузке. Повторите попытку.')
   }
 
+  if (!data || typeof data !== 'object') {
+    throw new MediaUploadError('Не удалось получить ответ о загрузке. Повторите попытку.')
+  }
   const payload = data as {
     ok?: boolean
     error?: string
@@ -638,7 +643,10 @@ function parseUploadJson(text: string, status: number): {
     reference?: SavedReference | null
   }
   if (status < 200 || status >= 300 || payload.ok === false) {
-    throw new Error(payload.error || 'Не удалось выполнить действие')
+    if (status >= 400 && status < 500 && typeof payload.error === 'string' && payload.error) {
+      throw new MediaUploadError(payload.error)
+    }
+    throw new MediaUploadError('Не удалось загрузить файл. Повторите попытку.')
   }
   if (!payload.url || !payload.kind || !payload.filename) {
     throw new Error('Не удалось загрузить данные. Обновите mini app и попробуйте снова.')
@@ -652,6 +660,8 @@ function parseUploadJson(text: string, status: number): {
     reference: payload.reference || null,
   }
 }
+
+class UploadTransportError extends MediaUploadError {}
 
 function uploadFileWithXhr(
   formData: FormData,
@@ -689,7 +699,7 @@ function uploadFileWithXhr(
         duration_ms: Date.now() - startedAt,
         message: 'XMLHttpRequest network error',
       })
-      reject(new Error('Сеть оборвала загрузку. Проверьте соединение и повторите.'))
+      reject(new UploadTransportError('Сеть оборвала загрузку. Проверьте соединение и повторите.'))
     }
     xhr.ontimeout = () => {
       sendMiniAppClientLog('upload-network-error', {
@@ -697,7 +707,7 @@ function uploadFileWithXhr(
         duration_ms: Date.now() - startedAt,
         message: 'XMLHttpRequest timeout',
       })
-      reject(new Error('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.'))
+      reject(new MediaUploadError('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.'))
     }
     xhr.onabort = () => {
       sendMiniAppClientLog('upload-network-error', {
@@ -705,7 +715,7 @@ function uploadFileWithXhr(
         duration_ms: Date.now() - startedAt,
         message: 'XMLHttpRequest aborted',
       })
-      reject(new Error('Загрузка была отменена. Повторите попытку.'))
+      reject(new MediaUploadError('Загрузка была отменена. Повторите попытку.'))
     }
     xhr.send(formData)
   })
@@ -781,7 +791,7 @@ async function uploadFileAsJson(
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = globalThis.setTimeout(() => {
       // Settle even if a WebView transport fails to honor AbortSignal.
-      reject(new Error('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.'))
+      reject(new MediaUploadError('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.'))
       controller.abort()
     }, Math.max(1, MEDIA_UPLOAD_TIMEOUT_MS - (Date.now() - startedAt)))
   })
@@ -871,7 +881,10 @@ export async function uploadFile(
     let data: Awaited<ReturnType<typeof uploadFileWithXhr>>
     try {
       data = await uploadFileWithXhr(formData, uploadLogPayload, startedAt)
-    } catch (_error) {
+    } catch (error) {
+      if (!(error instanceof UploadTransportError) || normalizedFile.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
+        throw error
+      }
       data = await uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
     }
     return {
@@ -905,7 +918,7 @@ export async function uploadFile(
       message: error instanceof Error ? error.message : String(error),
     })
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.')
+      throw new MediaUploadError('Загрузка не завершилась за 15 минут. Проверьте сеть и повторите.')
     }
     throw error
   } finally {
