@@ -1364,7 +1364,11 @@ export function TrendsTab() {
         </div>
       ) : null}
 
-      {catalog !== null ? (
+      {(catalogLoading && !catalog?.length) || (catalog === null && loading) ? (
+        <div role="status" aria-label="Загружаем тренды" className="flex justify-center py-12 text-muted-foreground">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+      ) : catalog !== null ? (
         (catalog.length > 0 || !catalogError) && <TrendShowcase
           isAdmin={isAdmin}
           refreshVersion={contentRefreshVersion}
@@ -1375,10 +1379,6 @@ export function TrendsTab() {
           onRemove={isAdmin ? (trend) => { void handleRemove(trend) } : undefined}
           removingId={removingId}
         />
-      ) : loading || catalogLoading ? (
-        <div className="flex justify-center py-12 text-muted-foreground">
-          <Loader2 className="h-6 w-6 animate-spin" />
-        </div>
       ) : items.length ? (
         <div className="space-y-7">
           {renderTrendGrid(photoTrends, '🖼 Фото-тренды', false)}

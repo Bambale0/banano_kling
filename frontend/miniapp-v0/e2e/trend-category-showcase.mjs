@@ -36,6 +36,8 @@ let privatePrompt = "Use @Image1 in a garden"
 let contentRevision = "v1"
 let legacyPromptRequests = 0
 let catalogRequests = 0
+let releaseCatalogRetry
+const catalogRetry = new Promise(resolve => { releaseCatalogRetry = resolve })
 let bootstrapRequests = 0
 let videoUploads = 0
 let recentTasks = []
@@ -95,6 +97,7 @@ try {
       }else if(url.pathname.endsWith('/trends/catalog')){
         catalogRequests += 1
         if (catalogRequests === 1) return route.abort('failed')
+        if (catalogRequests === 2) await catalogRetry
         body={ok:true,categories:[category,reels]}
       }else if(url.pathname.endsWith('/trends/category')){
         const p=route.request().postDataJSON()
@@ -144,6 +147,9 @@ try {
   assert.equal(await page.locator('.animate-spin').count(),0,
     'A rejected catalog must not leave an infinite loading spinner')
   await page.getByRole('button',{name:'Повторить загрузку трендов'}).click()
+  await page.getByRole('status',{name:'Загружаем тренды'}).waitFor()
+  assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0)
+  releaseCatalogRetry()
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
   assert.equal(catalogRequests,2)
   assert.equal(legacyPromptRequests, 0, 'A successful catalog must not download and convert legacy grids')
@@ -285,6 +291,7 @@ try {
   assert.deepEqual(errors,[])
   console.log('PASS: mobile user/admin counter policy, pagination, preview, role change, categories, repeat and audited history')
 }finally{
+  releaseCatalogRetry()
   if(browser)await browser.close()
   server.kill('SIGTERM')
 }
