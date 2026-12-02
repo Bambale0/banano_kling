@@ -1,0 +1,17 @@
+name: Deploy — Tanya production reliable
+
+# Register dispatch on the default branch only. The protected tanyapi ref
+# provides the actual exact-SHA deploy workflow. This stub never deploys.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  reject-legacy-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject deploy from default-branch registration stub
+        run: |
+          echo '::error::Select refs/heads/tanyapi with verified production CI'
+          exit 1

@@ -5,16 +5,53 @@ on:
     branches: [tanyapi, main]
   pull_request:
     branches: [tanyapi, main]
+  # Register the recovery entry point on the default branch. The selected
+  # tanyapi ref supplies its own protected production CI implementation.
+  workflow_dispatch:
 
 env:
   BOT_TOKEN: ${{ secrets.BOT_TOKEN || 'test:fake-bot-token-for-ci' }}
   PYTHONPATH: ${{ github.workspace }}
 
 jobs:
-  lint:
+  reject-legacy-manual-dispatch:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Reject manual execution of legacy CI
+        run: |
+          echo '::error::Select the protected tanyapi branch for production recovery'
+          exit 1
+
+  lint:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      run_live: ${{ steps.live_scope.outputs.run_live }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect registration-only main push
+        id: live_scope
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Preserve legacy live checks for application changes. The two
+          # registration files alone need no paid provider or payment smoke.
+          run_live=true
+          if [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            changed="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")"
+            if [ -n "$changed" ] && ! grep -Evq '^\.github/workflows/(ci\.yml|deploy-production-reliable\.yml)$' <<< "$changed"; then
+              run_live=false
+            fi
+          fi
+          echo "run_live=$run_live" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -72,7 +109,7 @@ jobs:
   test-live:
     runs-on: ubuntu-latest
     needs: lint
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.lint.outputs.run_live == 'true'
     steps:
       - uses: actions/checkout@v4
 
