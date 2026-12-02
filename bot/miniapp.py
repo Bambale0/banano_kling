@@ -2244,22 +2244,21 @@ async def _fetch_recent_tasks(
     db_ms = (time.monotonic() - query_started) * 1000
     media_started = time.monotonic()
 
-    # Bootstrap must not wait on synchronous S3 HEAD per recent task. Return
-    # owner-scoped stored URLs and defer remote existence checks to media reads.
-    # The bounded worker fanout preserves stable ordering and keeps formatting
-    # off the event loop; financial and privacy policy are unchanged.
-    media_limiter = asyncio.Semaphore(4)
-
-    async def resolve_media(row_data: dict[str, Any]) -> list[str]:
-        async with media_limiter:
-            return await asyncio.to_thread(
-                resolve_public_generation_result_urls,
-                row_data,
+    # Owner-scoped history does not probe or hydrate remote uploads. Resolve
+    # the small, bounded page in one worker dispatch rather than competing for
+    # a shared executor slot for every row. Preserve order and keep the
+    # synchronous resolver off the event loop.
+    def resolve_media_page() -> list[list[str]]:
+        return [
+            resolve_public_generation_result_urls(
+                dict(row),
                 hydrate_local_uploads=False,
                 skip_remote_upload_probe=True,
             )
+            for row in rows
+        ]
 
-    resolved_media = await asyncio.gather(*(resolve_media(dict(row)) for row in rows))
+    resolved_media = await asyncio.to_thread(resolve_media_page) if rows else []
     media_ms = (time.monotonic() - media_started) * 1000
     tasks: list[dict[str, Any]] = []
     for row, result_urls in zip(rows, resolved_media):
