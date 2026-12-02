@@ -3694,6 +3694,14 @@ private references and browser-provided actor information fail closed.
 
 - 2026-11-30: reconciled PR #717 against production 2e45c19864203b909eaf8b50d28e74a08d4f4b93; preserved current ledger and reapplied only the reviewed feed-card and regression-test changes. New CI and production verification pending.
 
+## 2026-12-02 — FreeKassa manual currency verification (#533)
+
+- Baseline `87ff3f7084f5145cd68a6f8cfa9a91a57159234f`; branch `fix/freekassa-manual-currency-20261202`.
+- Manual check used configured currency as default for missing provider evidence, unlike the fail-closed poller. Explicit currency is required before settlement. No changes to Lava.Top, other providers, DB, checkout creation, or historical balances.
+- Seam: Telegram manual FreeKassa check; missing/empty/foreign currency must not reach completion; explicit matching RUB can proceed. Mini App unchanged; existing poller already requires explicit currency.
+- Isolated synthetic tests: RED 2 failed and 2 passed; GREEN 19 passed (manual-currency and reconcile-identity suites). `git diff --check` passed. Skills: diagnosing-bugs, tdd; review against existing poller semantics. CI and production SHA pending.
+- Duplicate external checkout attempts and old pending orders remain separate investigation, not resolved by this patch.
+
 ## 2026-12-02 — Mini App history worker dispatch budget (#534)
 
 - Baseline tanyapi `87ff3f7084f5145cd68a6f8cfa9a91a57159234f`; branch `fix/miniapp-history-worker-batch-20261202`.

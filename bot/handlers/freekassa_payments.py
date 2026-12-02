@@ -503,7 +503,7 @@ async def check_freekassa_payment(callback: types.CallbackQuery):
             "Сумма платежа не совпала. Напишите в поддержку.", show_alert=True
         )
         return
-    currency = str(payment.get("currency") or freekassa_service.currency).upper()
+    currency = str(payment.get("currency") or "").strip().upper()
     if currency != freekassa_service.currency:
         await callback.answer(
             "Валюта платежа не совпала. Напишите в поддержку.", show_alert=True
