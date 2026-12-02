@@ -390,14 +390,13 @@ async def _save_reference_image_from_message(
 
 
 @router.message(CommandStart(), StateFilter("*"))
-async def cmd_start_interrupt(message: types.Message, state: FSMContext):
-    """/start interrupts any active FSM state and redirects to main menu handler"""
+async def cmd_start_interrupt(
+    message: types.Message, state: FSMContext, private_chat_evidence_recorded_for: int | None = None,
+):
+    """Delegate FSM clearing and auth-link preservation to the canonical handler."""
     from bot.handlers.common import cmd_start as _cmd_start
 
-    current_state = await state.get_state()
-    if current_state is not None:
-        await state.clear()
-    await _cmd_start(message, state)
+    await _cmd_start(message, state, private_chat_evidence_recorded_for=private_chat_evidence_recorded_for)
 
 
 SENSITIVE_FASHION_KEYWORDS = {

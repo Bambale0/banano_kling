@@ -697,6 +697,8 @@ class AccessGuardMiddleware(BaseMiddleware):
         if not user:
             return await handler(event, data)
 
+        data.pop("private_chat_evidence_recorded_for", None)
+
         # Any verified incoming private message/callback proves the owner has
         # opened this bot, even if access policy rejects the requested action.
         # Create through the normal one-time user path before marking proof so
@@ -711,7 +713,8 @@ class AccessGuardMiddleware(BaseMiddleware):
                 from bot.database import get_or_create_user, mark_telegram_chat_available
 
                 await get_or_create_user(user.id, initial_telegram_chat_state="available")
-                await mark_telegram_chat_available(user.id)
+                if await mark_telegram_chat_available(user.id):
+                    data["private_chat_evidence_recorded_for"] = user.id
             except Exception:
                 logger.exception("Unable to record incoming private-chat evidence")
 

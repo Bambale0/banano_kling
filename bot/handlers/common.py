@@ -3802,7 +3802,9 @@ async def telegram_browser_auth_decision(callback: types.CallbackQuery):
 
 
 @router.message(CommandStart())
-async def cmd_start(message: types.Message, state: FSMContext):
+async def cmd_start(
+    message: types.Message, state: FSMContext, private_chat_evidence_recorded_for: int | None = None,
+):
     """Обработчик команды /start"""
     # Извлекаем аргументы deep linking
     args = message.text.split()[1:] if message.text and len(message.text.split()) > 1 else []
@@ -3822,7 +3824,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
         from bot.telegram_browser_approval import send_confirmation
 
         await get_or_create_user(message.from_user.id)
-        await mark_telegram_chat_available(message.from_user.id)
+        if private_chat_evidence_recorded_for != message.from_user.id:
+            await mark_telegram_chat_available(message.from_user.id)
         await _sync_telegram_profile(message.from_user)
         await send_confirmation(message, args[0][5:])
         return
@@ -3837,7 +3840,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
 
     # Создаём или получаем пользователя (referred_by=NULL для новых)
     user = await get_or_create_user(message.from_user.id)
-    await mark_telegram_chat_available(message.from_user.id)
+    if private_chat_evidence_recorded_for != message.from_user.id:
+        await mark_telegram_chat_available(message.from_user.id)
     await _sync_telegram_profile(message.from_user)
 
     # Пытаемся привязать реферала через единый сервис (если есть код и пользователь новый/без привязки)

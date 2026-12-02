@@ -45,6 +45,11 @@ async def test_recent_history_media_resolution_does_not_block_bot_event_loop(mon
     import threading
 
     owner, _ = await seed_tasks(monkeypatch, count=1)
+    # The oversized legacy payload uses the worker fallback.
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE generation_tasks SET result_urls = ? WHERE task_id = ?",
+                         (json.dumps(["https://example.test/" + "a" * 33000]), "history-00"))
+        await db.commit()
     loop = asyncio.get_running_loop()
     callback_delays: list[float] = []
 
@@ -167,7 +172,7 @@ async def test_deleted_cursor_restarts_safely_and_private_recipe_stays_hidden(mo
     assert private["prompt_hidden"] is True and private["prompt_preview"] == ""
 
 @pytest.mark.asyncio
-async def test_recent_history_dispatches_one_worker_per_page(monkeypatch):
+async def test_recent_history_normal_page_does_not_wait_for_shared_executor(monkeypatch):
     import asyncio
 
     owner, _ = await seed_tasks(monkeypatch, count=8)
@@ -184,4 +189,33 @@ async def test_recent_history_dispatches_one_worker_per_page(monkeypatch):
     assert [row["task_id"] for row in history] == [
         f"history-{i:02}" for i in reversed(range(8))
     ]
-    assert len(dispatches) == 1
+    assert len(dispatches) == 0
+
+@pytest.mark.asyncio
+async def test_recent_history_normal_page_preserves_urls_without_io(monkeypatch):
+    from bot.services import media_input_utils
+
+    owner, _ = await seed_tasks(monkeypatch, count=1)
+    local = "https://tanyapp.chillcreative.ru/uploads/fixture.jpg"
+    external = "https://example.test/fixture.jpg"
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute(
+            "UPDATE generation_tasks SET result_url = ?, result_urls = ?, status = ? WHERE task_id = ?",
+            (local, json.dumps([local, external, "data:image/png;base64,fixture"]), "completed", "history-00"),
+        )
+        await db.commit()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("bounded owner history must not perform media I/O")
+
+    async def forbidden_worker(*args, **kwargs):
+        raise AssertionError("bounded owner history must not enter shared executor")
+
+    monkeypatch.setattr(media_input_utils, "resolve_local_upload_path", forbidden)
+    monkeypatch.setattr(media_input_utils, "local_upload_presence_without_download", forbidden)
+    monkeypatch.setattr(miniapp.asyncio, "to_thread", forbidden_worker)
+    history = await miniapp._fetch_recent_tasks(owner.telegram_id, limit=1)
+    assert len(history) == 1
+    assert history[0]["result_url"] == local
+    assert history[0]["result_urls"] == [local, external]
+    assert history[0]["media_unavailable"] is False
