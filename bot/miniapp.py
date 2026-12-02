@@ -486,9 +486,9 @@ def _miniapp_bool(value: Any, *, default: bool, field_label: str) -> bool:
     raise ValueError(f"{field_label} должен быть true или false")
 
 
-def _saved_reference_payload(reference: SavedReference) -> dict[str, Any]:
+def _saved_reference_payload(reference: SavedReference, *, normalize_image: bool = True) -> dict[str, Any]:
     file_url = reference.file_url
-    if reference.kind == "image":
+    if normalize_image and reference.kind == "image":
         from bot.services.media_input_utils import image_source_to_provider_safe_png_url
 
         file_url = image_source_to_provider_safe_png_url(file_url)
@@ -503,6 +503,25 @@ def _saved_reference_payload(reference: SavedReference) -> dict[str, Any]:
         "created_at": reference.created_at.isoformat() if reference.created_at else None,
         "last_used_at": reference.last_used_at.isoformat() if reference.last_used_at else None,
     }
+
+
+def _bootstrap_saved_reference_payload(reference: SavedReference) -> dict[str, Any]:
+    # The storage service already persisted these canonical PNGs. Bootstrap
+    # only displays an owner-scoped shortcut; do not download/re-upload it.
+    # Legacy and noncanonical references keep the existing normalization path.
+    if getattr(reference, "kind", None) == "image" and reference.content_type == "image/png":
+        from bot.services.media_input_utils import reference_source_identity
+        from bot.services.media_storage import is_s3_enabled, public_upload_url
+
+        try:
+            kind, path = reference_source_identity(reference.file_url)
+            if kind == "local" and path.endswith(".png") and is_s3_enabled():
+                relative = path.removeprefix("static/uploads/")
+                if reference.file_url == public_upload_url(relative):
+                    return _saved_reference_payload(reference, normalize_image=False)
+        except (ValueError, TypeError):
+            pass
+    return _saved_reference_payload(reference)
 
 
 def _payment_package_payload(package: dict[str, Any]) -> dict[str, Any]:
@@ -3766,7 +3785,7 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             "recent_tasks": recent_tasks,
             "saved_references": measured_sync(
                 "saved_reference_payloads",
-                lambda items: [_saved_reference_payload(item) for item in items],
+                lambda items: [_bootstrap_saved_reference_payload(item) for item in items],
                 await measured(
                     "saved_references", list_saved_references(telegram_id, limit=24)
                 ),
