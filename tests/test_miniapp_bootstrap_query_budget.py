@@ -200,3 +200,45 @@ async def test_bootstrap_logs_sync_reference_and_catalog_stages_without_private_
     assert "unaccounted_ms=" in log
     assert private_url not in log
     assert "synthetic-secret-init" not in log
+
+@pytest.mark.asyncio
+async def test_bootstrap_displays_canonical_png_without_storage_normalization(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from bot import model_catalog_service
+    from bot.services import media_input_utils, media_storage
+
+    user = SimpleNamespace(id=137, credits=10, referral_code="", channel_url=None)
+    base = "https://tanyapi.chillcreative.ru/uploads/"
+    png = base + "refs/image/123/202612/canonical.png"
+    legacy = base + "refs/image/123/202612/legacy.jpg"
+    external = "https://example.test/refs/external.png"
+    references = [
+        database.SavedReference(1, 137, "image", png, "a", content_type="image/png"),
+        database.SavedReference(2, 137, "image", legacy, "b", content_type="image/jpeg"),
+        database.SavedReference(3, 137, "image", external, "c", content_type="image/png"),
+    ]
+    monkeypatch.setattr(media_storage, "is_s3_enabled", lambda: True)
+    monkeypatch.setattr(media_storage, "public_upload_url", lambda path: base + path)
+    normalize = Mock(side_effect=lambda url: url)
+    monkeypatch.setattr(media_input_utils, "image_source_to_provider_safe_png_url", normalize)
+    monkeypatch.setattr(miniapp, "_miniapp_payload", AsyncMock(return_value={"init_data": "fixture"}))
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(123, {"user": user, "payload": {"user": {}}})))
+    monkeypatch.setattr(miniapp.creator_tariff_display, "get_actor_tariff", AsyncMock(return_value="standard"))
+    monkeypatch.setattr(miniapp, "_cached_bot_me", AsyncMock(return_value=SimpleNamespace(username="fixture_bot")))
+    monkeypatch.setattr(miniapp, "_fetch_recent_tasks", AsyncMock(return_value=[]))
+    monkeypatch.setattr(miniapp, "get_miniapp_prompt_repeat_snapshot", AsyncMock(return_value={}))
+    monkeypatch.setattr(miniapp, "can_attempt_telegram_delivery", AsyncMock(return_value=True))
+    monkeypatch.setattr(miniapp, "needs_telegram_bot_start", AsyncMock(return_value=False))
+    read_refs = AsyncMock(return_value=references)
+    monkeypatch.setattr(miniapp, "list_saved_references", read_refs)
+    monkeypatch.setattr(miniapp, "get_and_clear_miniapp_notifications", AsyncMock(return_value=[]))
+    monkeypatch.setattr(miniapp.preset_manager, "get_packages", list)
+    monkeypatch.setattr(model_catalog_service, "native_model_metadata", lambda **_: {"image_models": [], "video_models": []})
+
+    response = await miniapp.miniapp_bootstrap(SimpleNamespace(app={}))
+    assert response.status == 200
+    assert [r["url"] for r in json.loads(response.text)["saved_references"]] == [png, legacy, external]
+    read_refs.assert_awaited_once_with(123, limit=24)
+    assert [call.args[0] for call in normalize.call_args_list] == [legacy, external]
