@@ -165,3 +165,23 @@ async def test_deleted_cursor_restarts_safely_and_private_recipe_stays_hidden(mo
     assert len({row["task_id"] for row in seen}) == 18
     private = next(row for row in seen if row["task_id"] == "history-00")
     assert private["prompt_hidden"] is True and private["prompt_preview"] == ""
+
+@pytest.mark.asyncio
+async def test_recent_history_dispatches_one_worker_per_page(monkeypatch):
+    import asyncio
+
+    owner, _ = await seed_tasks(monkeypatch, count=8)
+    original_to_thread = asyncio.to_thread
+    dispatches = []
+
+    async def counted_to_thread(func, /, *args, **kwargs):
+        dispatches.append(func)
+        return await original_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(miniapp.asyncio, "to_thread", counted_to_thread)
+    history = await miniapp._fetch_recent_tasks(owner.telegram_id, limit=8)
+
+    assert [row["task_id"] for row in history] == [
+        f"history-{i:02}" for i in reversed(range(8))
+    ]
+    assert len(dispatches) == 1
