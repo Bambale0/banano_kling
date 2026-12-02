@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import time
+from weakref import WeakValueDictionary
 
 from aiohttp import web
 
@@ -29,7 +30,7 @@ class TrendCatalogReadCache:
             raise ValueError("Invalid trends catalog cache TTL")
         self.ttl_seconds = ttl_seconds
         self._entries: dict[tuple[bool, str, int], tuple[float, list]] = {}
-        self._lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[tuple[bool, str, int], asyncio.Lock] = WeakValueDictionary()
         self._revision = 0
 
     def invalidate(self) -> None:
@@ -43,7 +44,8 @@ class TrendCatalogReadCache:
         cached = self._entries.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1]
-        async with self._lock:
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
             cached = self._entries.get(key)
             if cached and cached[0] > time.monotonic():
                 return cached[1]

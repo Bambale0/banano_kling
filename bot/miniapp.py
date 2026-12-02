@@ -4045,7 +4045,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
             if category_id and not saved_reference:
                 return web.json_response({"ok": False, "error": "Не удалось сохранить в категорию. Повторите загрузку."}, status=409)
         if not public_url:
-            public_url = _save_uploaded_file_lazy(bytes(raw), extension)
+            public_url = await asyncio.to_thread(_save_uploaded_file_lazy, bytes(raw), extension)
         if not public_url:
             return web.json_response(
                 {"ok": False, "error": "Не удалось сохранить файл"}, status=500

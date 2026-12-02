@@ -36,6 +36,11 @@ let privatePrompt = "Use @Image1 in a garden"
 let contentRevision = "v1"
 let legacyPromptRequests = 0
 let catalogRequests = 0
+let releaseCatalogRetry
+const catalogRetry = new Promise(resolve => { releaseCatalogRetry = resolve })
+let bootstrapRequests = 0
+let videoUploads = 0
+let recentTasks = []
 let adminMode = false
 const category = {
   id: 101, title:'День рождения', emoji:'🧁', sort_order:0, revision:3,
@@ -77,14 +82,22 @@ try {
     if(url.pathname.includes('/mini-app/api/')){
       let body={ok:true}
       if(url.pathname.endsWith('/bootstrap')){
+        bootstrapRequests += 1
         body={ok:true, telegram_id:1601, first_name:'QA', credits:220, is_admin:adminMode,
           telegram_chat_available:true, telegram_bot_start_required:false, bot_username:'qa_bot',
           mini_app_url:base+'/mini-app/', image_models:[{id:'banana_pro',label:'Nano Banana Pro',ratios:['1:1'], qualities:['2K'], max_references:8,costs:{}}],
           video_models:[{id:'seedance_2_5',label:'Seedance 2.5', supports:['imgtxt'], ratios:['9:16'],durations:[10],costs:{}}],
-          recent_tasks:[], saved_references:[], actions:[], payment_packages:[]}
+          recent_tasks:recentTasks, saved_references:[], actions:[], payment_packages:[]}
+      }else if(url.pathname.endsWith('/upload')){
+        videoUploads += 1
+        if (videoUploads === 1) {
+          return route.fulfill({ status:400, json:{ok:false,error:'Формат файла не распознан'} })
+        }
+        body={ok:true, filename:'motion.mp4', kind:'video', url:'/uploads/motion.mp4'}
       }else if(url.pathname.endsWith('/trends/catalog')){
         catalogRequests += 1
         if (catalogRequests === 1) return route.abort('failed')
+        if (catalogRequests === 2) await catalogRetry
         body={ok:true,categories:[category,reels]}
       }else if(url.pathname.endsWith('/trends/category')){
         const p=route.request().postDataJSON()
@@ -129,9 +142,14 @@ try {
   await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'networkidle'})
   // A failed catalog transport must release the spinner and permit retry.
   await page.getByRole('button',{name:'Повторить загрузку трендов'}).waitFor()
+  assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0,
+    'An unavailable catalog must not imply the catalog is empty')
   assert.equal(await page.locator('.animate-spin').count(),0,
     'A rejected catalog must not leave an infinite loading spinner')
   await page.getByRole('button',{name:'Повторить загрузку трендов'}).click()
+  await page.getByRole('status',{name:'Загружаем тренды'}).waitFor()
+  assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0)
+  releaseCatalogRetry()
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
   assert.equal(catalogRequests,2)
   assert.equal(legacyPromptRequests, 0, 'A successful catalog must not download and convert legacy grids')
@@ -201,6 +219,17 @@ try {
   await page.reload({waitUntil:'networkidle'})
   await page.getByRole('button',{name:'Категории',exact:true}).waitFor()
   assert.match(await page.getByRole('button',{name:'Открыть тренд Свечи с возрастом'}).innerText(),/328 повторов/)
+  await page.getByRole('button',{name:'Добавить',exact:true}).click()
+  await page.getByRole('button',{name:'Промо-видео',exact:true}).click()
+  const previewUpload = page.getByLabel('Preview тренда', { exact:true })
+  const fixture = {name:'motion.mp4', mimeType:'video/mp4', buffer:readFileSync('e2e/fixtures/seedance25-source.mp4')}
+  await previewUpload.setInputFiles(fixture)
+  await page.getByText('Формат файла не распознан',{exact:true}).waitFor()
+  assert.equal(videoUploads,1)
+  await previewUpload.setInputFiles(fixture)
+  await page.locator('video[src="/uploads/motion.mp4"]').waitFor()
+  assert.equal(videoUploads,2)
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click()
   await page.getByRole('button',{name:'Открыть тренд Свечи с возрастом'}).click()
   const adminPreview = page.getByRole('dialog')
   await adminPreview.getByText('✅ Успешных повторов: 328').waitFor()
@@ -242,9 +271,27 @@ try {
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
   assert.equal(await page.getByLabel(/Успешных повторов/).count(),0, 'Role change must hide cached statistics')
   assert.equal(privateContentRequests,contentReadsBeforeViewer)
+  const idleRequests = bootstrapRequests
+  await new Promise(resolve => setTimeout(resolve, 6_000))
+  await page.waitForLoadState('networkidle')
+  assert.equal(bootstrapRequests, idleRequests, 'Idle catalog must not reload the full app every five seconds')
+
+  recentTasks = [{
+    task_id:'pending-video', type:'video', model:'seedance_2_5', model_label:'Seedance 2.5',
+    aspect_ratio:'9:16', status:'pending', created_at:'2026-12-02T17:00:00Z', prompt_preview:'Fixture', cost:14,
+  }]
+  const focusRefresh = page.waitForResponse(response => response.url().endsWith('/bootstrap'))
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await focusRefresh
+  await page.waitForLoadState('networkidle')
+  const activeRequests = bootstrapRequests
+  await new Promise(resolve => setTimeout(resolve, 6_000))
+  await page.waitForLoadState('networkidle')
+  assert.equal(bootstrapRequests, activeRequests + 1, 'Pending video status must still refresh every five seconds')
   assert.deepEqual(errors,[])
   console.log('PASS: mobile user/admin counter policy, pagination, preview, role change, categories, repeat and audited history')
 }finally{
+  releaseCatalogRetry()
   if(browser)await browser.close()
   server.kill('SIGTERM')
 }

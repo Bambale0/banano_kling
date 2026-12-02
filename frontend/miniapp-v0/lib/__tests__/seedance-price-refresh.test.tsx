@@ -56,10 +56,14 @@ test('focus refresh applies edited ordinary prices and affordability without res
   expect(within(summary).getByText('60', { exact: true })).toBeInTheDocument()
 })
 
-test('visible five-second refresh picks up new ordinary prices', async () => {
+test('the idle refresh picks up new ordinary prices without fetching every five seconds', async () => {
   jest.useFakeTimers()
   const { summary } = await mount()
   bootstrap.mockResolvedValue(payload(30))
   await act(async () => jest.advanceTimersByTime(5_000))
+  expect(bootstrap).toHaveBeenCalledTimes(1)
+  expect(within(summary).getByText('50', { exact: true })).toBeInTheDocument()
+  await act(async () => jest.advanceTimersByTime(25_000))
+  expect(bootstrap).toHaveBeenCalledTimes(2)
   expect(within(summary).getByText('60', { exact: true })).toBeInTheDocument()
 })

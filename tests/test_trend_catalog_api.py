@@ -439,3 +439,35 @@ async def test_admin_refresh_bypasses_hot_catalog_but_viewer_cannot_invalidate(
         })
         assert response.status == 200
     assert calls == 3
+
+
+@pytest.mark.asyncio
+async def test_slow_catalog_variant_does_not_block_another(catalog_client, monkeypatch):
+    import asyncio
+
+    from bot import trend_catalog
+
+    admin_started = asyncio.Event()
+    release_admin = asyncio.Event()
+
+    async def build(*, is_admin, **kwargs):
+        if is_admin:
+            admin_started.set()
+            await release_admin.wait()
+        return []
+
+    monkeypatch.setattr(trend_catalog, "list_catalog", build)
+    path = "/mini-app/api/trends/catalog"
+    admin = asyncio.create_task(catalog_client.post(
+        path, json={"init_data": signed_init_data(999999999)},
+    ))
+    try:
+        await asyncio.wait_for(admin_started.wait(), timeout=2)
+        viewer = await asyncio.wait_for(catalog_client.post(
+            path, json={"init_data": signed_init_data(8311005)},
+        ), timeout=1)
+        assert viewer.status == 200
+        assert await viewer.json() == {"ok": True, "categories": []}
+    finally:
+        release_admin.set()
+        assert (await asyncio.wait_for(admin, timeout=2)).status == 200
