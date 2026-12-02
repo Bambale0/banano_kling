@@ -459,3 +459,47 @@ async def test_referral_consent_start_preserves_attribution_and_is_idempotent(mo
     assert await database.needs_telegram_bot_start(visitor.telegram_id) is False
     assert await database.can_attempt_telegram_delivery(visitor.telegram_id) is True
     assert message.answer.await_count == 2
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_start_reuses_only_successful_private_update_evidence(monkeypatch, recorded):
+    from bot.handlers import common
+
+    user = await database.get_or_create_user(881011, initial_telegram_chat_state="never_started")
+    event = message(user.telegram_id).model_copy(update={"text": "/start"})
+    original_mark = database.mark_telegram_chat_available
+    middleware_mark = AsyncMock(side_effect=original_mark if recorded else RuntimeError("fixture failure"))
+    handler_mark = AsyncMock(side_effect=original_mark)
+    monkeypatch.setattr(database, "mark_telegram_chat_available", middleware_mark)
+    monkeypatch.setattr(common, "mark_telegram_chat_available", handler_mark)
+    monkeypatch.setattr(common, "_sync_telegram_profile", AsyncMock())
+    outgoing = SimpleNamespace(text="/start", from_user=event.from_user, bot=SimpleNamespace(), answer=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock())
+
+    async def handler(_event, data):
+        await common.cmd_start(outgoing, state, **{
+            k: v for k, v in data.items() if k == "private_chat_evidence_recorded_for"
+        })
+
+    await guard_with_mocked_boundaries(monkeypatch)(handler, event, {})
+    middleware_mark.assert_awaited_once_with(user.telegram_id)
+    assert handler_mark.await_count == (0 if recorded else 1)
+    assert await chat_state(user.telegram_id) == "available"
+    outgoing.answer.assert_awaited_once()
+    state.clear.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_start_interrupt_clears_active_fsm_once(monkeypatch):
+    from bot.handlers import common, generation
+
+    user = await database.get_or_create_user(881012)
+    monkeypatch.setattr(common, "_sync_telegram_profile", AsyncMock())
+    outgoing = SimpleNamespace(
+        text="/start", from_user=message(user.telegram_id).from_user,
+        bot=SimpleNamespace(), answer=AsyncMock(),
+    )
+    state = SimpleNamespace(clear=AsyncMock(), get_state=AsyncMock(return_value="generation:prompt"))
+    await generation.cmd_start_interrupt(outgoing, state)
+    state.clear.assert_awaited_once()
+    outgoing.answer.assert_awaited_once()
