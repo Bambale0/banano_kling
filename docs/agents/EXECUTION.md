@@ -3710,3 +3710,10 @@ private references and browser-provided actor information fail closed.
 - No changes to authentication, pagination, prompt privacy, TTL, media policy, provider routing, billing, Lava.Top or other channels. No remote calls in tests. No production DB write.
 - Isolated RED reproduced 8 vs 1 dispatches; GREEN 27 passed across task history, media HEAD, recent task timing and bootstrap query budget; git diff --check passed.
 - Skills: diagnosing-bugs/TDD; preserve existing off-loop and privacy regressions. Review actual p50/p95 and queue timing after required CI, merge and exact production SHA verification.
+
+## 2026-12-02 — Kling/Kie read-only status response boundary
+
+- Baseline tanyapi `8ce9d857411c5c6dffb5e8adf46a366581e17ea5`; six-hour audit found repeated Kie GET JSON decoding errors. Exact upstream status for historical responses is unknown. Reproduced HTML 503, HTML 200 and non-object nested data using synthetic responses.
+- Classify HTTP errors before JSON decode, report status without raw body, reject non-object task data; retain None on ambiguous status. No POST retry, financial mutation, provider routing or Lava.Top changes.
+- Skills: diagnosing-bugs/TDD; first test harness imported a singleton instead of module, corrected before RED. RED 3 failed/1 passed; GREEN 65 tests across advanced video contract, Kling aliases and Seedance fallback; git diff --check passed.
+- Stage independently while exact production release of #738/#739 is in flight; hold merge until that deployment is verified, then normal required gates and production SHA/health/log verification.
