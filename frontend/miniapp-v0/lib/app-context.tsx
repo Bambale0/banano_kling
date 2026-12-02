@@ -8,6 +8,17 @@ import { genjutsuRecipeStartParam, parseMiniAppStartParam, startParamFromLocatio
 import { isVideoTrendItem, isWanTrendItem, resolveTrendSettings } from './trend-settings'
 import { genjutsuCall, openGenjutsu } from './genjutsu-api'
 import { hydrateSeedance25IdentityPreset } from './seedance25-repeat'
+import { ASTRO_TAB_ID, isAstroVisible } from './astro-access'
+import { WebPaymentHandoff } from '@/components/web-payment-handoff'
+
+export interface BalanceRequest {
+  nativeStars?: boolean
+  provider?: string
+  promoCode?: string
+  packageId?: string
+  requiredCredits?: number
+  reason?: 'video-repeat'
+}
 
 interface AppContextType {
   state: AppState
@@ -15,6 +26,7 @@ interface AppContextType {
   taskDetail: TaskDetail | null
   isTaskDetailOpen: boolean
   isBalanceOpen: boolean
+  balanceRequest: BalanceRequest | null
   activeWorkspace: WorkspacePanel | null
   feedDeepLink: FeedDeepLink | null
   promptPreset: PromptPreset | null
@@ -26,12 +38,13 @@ interface AppContextType {
   openProfile: (referralCode?: string | null) => void
   selectTask: (task: Task | null) => void
   closeTaskDetail: () => void
-  openBalance: () => void
+  openBalance: (request?: BalanceRequest) => void
   closeBalance: () => void
   openWorkspace: (panel: WorkspacePanel) => void
   closeWorkspace: () => void
   consumeFeedDeepLink: () => void
   refreshTasks: () => Promise<void>
+  refreshBalance: () => Promise<void>
   refreshTelegramChatAccess: (signal: AbortSignal) => Promise<boolean>
   setCredits: (amount: number) => void
   addTask: (task: Task) => void
@@ -164,6 +177,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null)
   const [isTaskDetailOpen, setIsTaskDetailOpen] = useState(false)
   const [isBalanceOpen, setIsBalanceOpen] = useState(false)
+  const [balanceRequest, setBalanceRequest] = useState<BalanceRequest | null>(null)
   const [activeWorkspace, setActiveWorkspace] = useState<WorkspacePanel | null>(null)
   const [feedDeepLink, setFeedDeepLink] = useState<FeedDeepLink | null>(null)
   const [promptPreset, setPromptPreset] = useState<PromptPreset | null>(null)
@@ -212,6 +226,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const applyBootstrap = useCallback((data: BootstrapResponse, accessRevision: number) => {
+    if (data.is_admin !== true && data.astro_facts_enabled !== true) {
+      setActiveTabState(current => current === ASTRO_TAB_ID ? 0 : current)
+    }
     setSelectedTask((current) => {
       if (!current) return current
       const fresh = data.recent_tasks.find((task) => task.task_id === current.task_id)
@@ -239,6 +256,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         promptRepeatBalanceRub: data.prompt_repeat_balance_rub || 0,
         promptRepeatTotalRub: data.prompt_repeat_total_rub || 0,
         botUsername: data.bot_username || '',
+        supportContact: data.support_contact || '',
         telegramChatAvailable: accessRevision === chatAccessRevision.current
           ? data.telegram_chat_available ?? prev.user.telegramChatAvailable
           : prev.user.telegramChatAvailable,
@@ -247,13 +265,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : prev.user.telegramBotStartRequired,
         credits: data.credits,
         isAdmin: data.is_admin,
+        astroFactsEnabled: data.astro_facts_enabled === true,
       },
       imageModels: normalizeImageModels(data.image_models),
       videoModels: normalizeVideoModels(data.video_models),
       recentTasks: data.recent_tasks,
       savedReferences: (data.saved_references || []).map(toUploadedReference),
-      paymentPackages:
-        data.payment_packages?.length ? data.payment_packages : mockAppState.paymentPackages,
+      paymentPackages: data.payment_packages ?? [],
       lastSync: new Date(),
     }))
   }, [])
@@ -282,10 +300,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       recentTasks: prev.mode === 'live' ? prev.recentTasks : [],
       savedReferences: prev.mode === 'live' ? prev.savedReferences : [],
-      paymentPackages:
-        prev.mode === 'live' && prev.paymentPackages.length
-          ? prev.paymentPackages
-          : mockAppState.paymentPackages,
+      // Never show demo prices in an authenticated session after a failed refresh.
+      paymentPackages: prev.mode === 'live' ? prev.paymentPackages : [],
       lastSync: prev.mode === 'live' ? prev.lastSync : null,
     }))
   }, [])
@@ -324,13 +340,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 300)
   }, [applyTaskDetail])
 
-  const openBalance = useCallback(() => {
+  const openBalance = useCallback((request?: BalanceRequest) => {
     cancelStartNavigation()
+    setBalanceRequest(request ?? null)
     setIsBalanceOpen(true)
   }, [cancelStartNavigation])
 
+  const paymentIntentConsumed = useRef(false)
+  useEffect(() => {
+    if (state.mode !== 'live' || paymentIntentConsumed.current) return
+    const query = new URLSearchParams(window.location.search)
+    const start = new URLSearchParams(getInitData()).get('start_param') || getStartParamFallback()
+    const intent = query.get('intent') || start
+    if (!['topup', 'balance', 'wallet', 'payment', 'stars'].includes(intent || '')) return
+    paymentIntentConsumed.current = true
+    const required = Number(query.get('required_credits'))
+    openBalance({ packageId: query.get('package_id') || undefined,
+      provider: query.get('provider') || undefined, promoCode: query.get('promo_code') || undefined,
+      nativeStars: intent === 'stars',
+      requiredCredits: Number.isFinite(required) && required > 0 ? required : undefined })
+    // Keep intent until authentication/bootstrap succeeds; never create a charge automatically.
+    for (const key of ['intent', 'package_id', 'provider', 'required_credits', 'promo_code']) query.delete(key)
+    window.history.replaceState(null, '', window.location.pathname + (query.size ? `?${query}` : '') + window.location.hash)
+  }, [state.mode, openBalance])
+
   const closeBalance = useCallback(() => {
     setIsBalanceOpen(false)
+    setBalanceRequest(null)
   }, [])
 
   const openWorkspace = useCallback((panel: WorkspacePanel) => {
@@ -347,13 +383,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const setActiveTab = useCallback((tab: number) => {
+    if (tab === ASTRO_TAB_ID && !isAstroVisible(state)) return
     cancelStartNavigation()
     setFeedDeepLink(null)
     if (tab === 7) {
       setViewedProfileCode(null)
     }
     setActiveTabState(tab)
-  }, [cancelStartNavigation])
+  }, [cancelStartNavigation, state.mode, state.user.isAdmin, state.user.astroFactsEnabled])
 
   const openProfile = useCallback((referralCode?: string | null) => {
     cancelStartNavigation()
@@ -374,6 +411,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }))
     return available
   }, [])
+
+  // Keep the composer and reference selections mounted while reconciling a
+  // successful checkout: refreshTasks() intentionally sets global isLoading.
+  const refreshBalance = useCallback(async () => {
+    if (!getInitData()) throw new Error('Откройте Mini App из Telegram, чтобы обновить баланс.')
+    // An access grant may complete while this request is in flight.
+    const accessRevision = chatAccessRevision.current
+    const data = await bootstrapApp()
+    applyBootstrap(data, accessRevision)
+  }, [applyBootstrap])
 
   const refreshTasks = useCallback(async () => {
     setState(prev => ({ ...prev, isLoading: true, error: null }))
@@ -445,7 +492,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // launch snapshot; otherwise an old recipe link can resurrect its form.
     const startParam = historyLocation
       ? startParamFromLocation(historyLocation.search, historyLocation.hash)
-      : getStartParamFallback()
+      // The explicit current URL is this WebView's navigation request.
+      // Telegram's immutable initDataUnsafe.start_param can still describe an
+      // older launch, and must not redirect a new remix link into Photo/Trends.
+      // This preference is for navigation only: backend attribution/auth still
+      // use signed initData and keep their existing trust boundary.
+      : (startParamFromLocation(window.location.search, window.location.hash) || getStartParamFallback())
     const rawStartParam = genjutsuRecipeStartParam(startParam, historyLocation?.search ?? window.location.search) || startParam
     if (!rawStartParam || handledStartParamRef.current === rawStartParam) return
 
@@ -482,6 +534,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return
           }
           if (!item?.id) throw new Error('Публикация недоступна. Обновите ссылку.')
+          // Telegram's "Repeat in Genjutsu" button must launch the saved
+          // server-side recipe. Never convert a private Genjutsu publication
+          // to a generic video repeat: that loses its protected inputs/model.
+          if (startTarget.kind === 'remix' && item.model === 'genjutsu') {
+            const recipeId = String(item.genjutsu_recipe_id || '')
+            if (!/^[a-f0-9]{32}$/.test(recipeId)) {
+              throw new Error('Для этой публикации повтор Genjutsu недоступен.')
+            }
+            openGenjutsu({ recipe_id: recipeId })
+            return
+          }
           if (startTarget.kind === 'remix' && item.model !== 'genjutsu' && !item.genjutsu_recipe_id) {
             await applyFeedRemix(item, isCurrent)
             return
@@ -708,6 +771,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         taskDetail,
         isTaskDetailOpen,
         isBalanceOpen,
+        balanceRequest,
         activeWorkspace,
         feedDeepLink,
         promptPreset,
@@ -725,6 +789,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         closeWorkspace,
         consumeFeedDeepLink,
         refreshTasks,
+        refreshBalance,
         refreshTelegramChatAccess,
         setCredits,
         addTask,
@@ -737,6 +802,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      <WebPaymentHandoff />
     </AppContext.Provider>
   )
 }
@@ -747,4 +813,10 @@ export function useApp() {
     throw new Error('useApp must be used within AppProvider')
   }
   return context
+}
+
+// Standalone generator forms are also rendered by isolated Jest/preview mounts.
+// Optional access avoids binding their static cost rendering to the global app shell.
+export function useOptionalApp() {
+  return useContext(AppContext)
 }

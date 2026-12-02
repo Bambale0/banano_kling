@@ -39,18 +39,27 @@ MODEL_LABELS = {
     "seedance_2": "Seedance 2.0", "seedance_2_5": "Seedance 2.5",
     "wan_3": "Wan 3.0", "wan_3_prime": "Wan 3.0 Prime",
     "nano-banana-pro": "Nano Banana Pro",
-    "banana_2": "Nano Banana 2",
+    "banana_2": "Nano Banana 2.1",
     "seedream_5_pro": "Seedream 5 Pro",
+    "seedream_55": "Seedream 5.5",
     "genjutsu/motion_transfer": "Genjutsu · Motion Transfer",
     "genjutsu/object_swap": "Genjutsu · Object Swap",
     "genjutsu/restyle": "Genjutsu · Restyle",
+    "genjutsu/motion_transfer_light": "Genjutsu Light · Motion Transfer",
+    "genjutsu/object_swap_light": "Genjutsu Light · Object Swap",
 }
 
 
 def _editable_qualities(status):
+    image_qualities = {
+        model: list(qualities)
+        for model, qualities in status.get("image_qualities", {}).items()
+    }
+    if "seedream_55" in image_qualities:
+        image_qualities["seedream_55"].append("ref")
     return {
         **status['required_qualities'],
-        **status.get('image_qualities', {}),
+        **image_qualities,
         **{
             f'genjutsu/{operation}': qualities
             for operation, qualities in GENJUTSU_QUALITIES.items()
@@ -65,6 +74,12 @@ def _is_image_model(model: str) -> bool:
 def _rate_help(model):
     if model.startswith('genjutsu/'):
         return 'Целое число от 1 до 10000. Ставка шага умножается на его длительность и число вариантов.'
+    if model == "seedream_55":
+        return (
+            "Цена за одно выходное изображение или один входной референс в 🍌. "
+            "В режиме слоёв резервируется выбранный максимум изображений; "
+            "неиспользованная часть возвращается. Незаданные ставки — обычные."
+        )
     if _is_image_model(model):
         return 'Положительная цена в 🍌 за одно изображение. Незаданные качества используют обычную цену.'
     if model in {'wan_3', 'wan_3_prime'}:
@@ -172,6 +187,7 @@ async def _home(event, state, notice=""):
     await _present(event, text, [
         [_button("👤 Найти пользователя по ID", _cb("lookup", token))],
         [_button("💰 Цены креатора", _cb("prices", token))],
+        [_button("🎬 Genjutsu · цены Creator", _cb("genjutsu_prices", token))],
         [_button("⏸ Выключить…" if status["enabled"] else "▶️ Включить…", _cb("toggle", token, int(not status["enabled"])))],
         [_button("🔙 Разделы цен", "admin_prices")],
     ])
@@ -213,27 +229,43 @@ async def _member_view(event, state, telegram_id, notice=""):
     ])
 
 
-async def _prices(event, state, notice=""):
+async def _prices(event, state, notice="", *, group="all"):
     status = creator_tariff_status()
     raw = _raw_tariff()
-    token = await _screen(state, creator_config_fingerprint=_fingerprint(raw))
-    lines = [
-        "💰 <b>Цены креатора</b>",
-        "Видео — 🍌/сек, входящие видеосекунды + результат, без ×2; фото — 🍌/изображение. Незаданные дополнительные ставки используют обычную цену.",
-        "",
-    ]
+    token = await _screen(state, creator_config_fingerprint=_fingerprint(raw), creator_price_group=group)
+    if group == "genjutsu":
+        lines = [
+            "🎬 <b>Genjutsu · цены Creator</b>",
+            "Отдельные ставки 🍌/сек для Genjutsu и Genjutsu Light. Незаданные цены используют обычный тариф; публичный доступ и базовые цены не меняются.",
+            "",
+        ]
+    else:
+        lines = [
+            "💰 <b>Цены креатора</b>",
+            "Видео — 🍌/сек, входящие видеосекунды + результат, без ×2; фото — 🍌/изображение. Незаданные дополнительные ставки используют обычную цену.",
+            "",
+        ]
     rows = []
     for model, qualities in _editable_qualities(status).items():
+        if group == "genjutsu" and not model.startswith("genjutsu/"):
+            continue
         if model.startswith('genjutsu/'):
             rates = status.get('genjutsu', {}).get('prices', {}).get(model.split('/', 1)[1], {})
         elif _is_image_model(model):
-            rates = status.get('image_models', {}).get(model, {}).get('quality_costs', {})
+            entry = status.get('image_models', {}).get(model, {})
+            rates = dict(entry.get('quality_costs', {}))
+            if model == "seedream_55":
+                rates["ref"] = entry.get("reference_unit_cost")
         else:
             rates = status['video_models'].get(model, {}).get('quality_costs', {})
         for quality in qualities:
             rate = rates.get(quality)
-            label = f"{MODEL_LABELS.get(model, model)} · {quality}"
-            unit = "🍌/изобр." if _is_image_model(model) else "🍌/сек"
+            label = f"{MODEL_LABELS.get(model, model)} · {'референс' if quality == 'ref' else quality}"
+            unit = (
+                "🍌/реф." if model == "seedream_55" and quality == "ref"
+                else "🍌/изобр." if _is_image_model(model)
+                else "🍌/сек"
+            )
             value = f"{rate:g} {unit}" if isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate) and rate > 0 else "не задано"
             lines.append(f"{html.escape(label)}: <b>{value}</b>")
             rows.append([_button(f"✏️ {label}", _cb("rate", token, model, quality))])
@@ -307,6 +339,8 @@ async def _handle_callback(callback, state, data, parts):
         return await state.update_data(creator_prompt_id=getattr(prompt, "message_id", 0))
     if action == "prices" and not args:
         return await _prices(callback, state)
+    if action == "genjutsu_prices" and not args:
+        return await _prices(callback, state, group="genjutsu")
     if action == "view" and len(args) == 1 and args[0].isdigit():
         target = int(args[0])
         if target != data.get("creator_target"):
@@ -339,9 +373,15 @@ async def _handle_callback(callback, state, data, parts):
         expected = data.get("creator_config_fingerprint")
         if expected != _fingerprint(_raw_tariff()):
             raise CreatorTariffConfigConflict("Цены уже изменились. Откройте раздел заново.")
-        token = await _screen(state, creator_model=model, creator_quality=quality, creator_config_fingerprint=expected)
+        token = await _screen(state, creator_model=model, creator_quality=quality,
+                              creator_config_fingerprint=expected,
+                              creator_price_group=data.get("creator_price_group", "all"))
         await state.set_state(CreatorTariffAdminStates.price)
-        unit = "🍌/изображение" if _is_image_model(model) else "🍌/сек"
+        unit = (
+            "🍌/референс" if model == "seedream_55" and quality == "ref"
+            else "🍌/изображение" if _is_image_model(model)
+            else "🍌/сек"
+        )
         prompt = await _present(callback, f"Введите цену {html.escape(MODEL_LABELS.get(model, model))} · {html.escape(quality)} в {unit}.\n{html.escape(_rate_help(model))}", [_back(token)], fresh=True)
         return await state.update_data(creator_prompt_id=getattr(prompt, "message_id", 0))
     if action == "confirm" and not args:
@@ -412,6 +452,8 @@ async def creator_tariff_message(message: types.Message, state: FSMContext):
                 if not price.is_integer() or price > 10000:
                     raise ValueError('Для Genjutsu нужна целая цена от 1 до 10000.')
                 candidate.setdefault('genjutsu', {}).setdefault('prices', {}).setdefault(model.split('/', 1)[1], {})[quality] = int(price)
+            elif model == "seedream_55" and quality == "ref":
+                candidate.setdefault("image_models", {}).setdefault(model, {})["reference_unit_cost"] = price
             elif _is_image_model(model):
                 candidate.setdefault("image_models", {}).setdefault(model, {}).setdefault("quality_costs", {})[quality] = price
             else:
@@ -421,5 +463,5 @@ async def creator_tariff_message(message: types.Message, state: FSMContext):
             return await message.answer(str(exc))
         except Exception:
             logger.exception("Creator tariff price save failed actor=%s", message.from_user.id)
-            return await _prices(message, state, "Не удалось завершить сохранение. Проверьте текущие цены перед повтором.")
-        await _prices(message, state, "Цена сохранена. Остальные ставки не изменены.")
+            return await _prices(message, state, "Не удалось завершить сохранение. Проверьте текущие цены перед повтором.", group=data.get("creator_price_group", "all"))
+        await _prices(message, state, "Цена сохранена. Остальные ставки не изменены.", group=data.get("creator_price_group", "all"))

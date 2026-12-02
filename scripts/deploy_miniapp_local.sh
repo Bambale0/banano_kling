@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build and publish the Tanya Mini App on the production server itself.
-# This script intentionally does not configure DNS, TLS or Nginx. It only
-# refreshes the already configured static Mini App web root for the exact
-# checked-out production commit.
+# Refresh the static Mini App roots for the exact checked-out commit. The
+# retired VK vhost is ignored by default. An explicit opt-in retains legacy
+# VK publication; DNS, TLS and Nginx settings remain operator-owned.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -21,6 +21,9 @@ PROFILE_FILE="/etc/banano-miniapp/profiles/${FRONTEND_DOMAIN}.env"
 WEB_ROOT="/var/www/${FRONTEND_DOMAIN}"
 MINIAPP_ROOT="${WEB_ROOT}/mini-app"
 BACKUP_ROOT="/var/backups/banano-miniapp/${FRONTEND_DOMAIN}"
+VK_FRONTEND_DOMAIN="${VK_MINIAPP_FRONTEND_DOMAIN:-vk.neuromixbot.com}"
+VK_WEB_ROOT="${VK_MINIAPP_WEB_ROOT:-/var/www/${VK_FRONTEND_DOMAIN}}"
+VK_RELEASE_ROOT="${VK_WEB_ROOT}/releases"
 RUN_NPM_AUDIT="${RUN_NPM_AUDIT:-0}"
 
 log() {
@@ -166,6 +169,32 @@ node_major="$(node -p 'process.versions.node.split(".")[0]')"
 # Increase DEPLOY_MIN_FREE_BYTES for larger builds; retained history is not pruned.
 require_disk_space "$PROJECT_DIR"
 require_disk_space "$BACKUP_ROOT"
+# Telegram-only is the production default: retired VK DNS must not be a
+# prerequisite for publishing the current Telegram Mini App. Legacy VK
+# publication is a separate explicit operator decision.
+VK_MINIAPP_DEPLOY_ENABLED="${VK_MINIAPP_DEPLOY_ENABLED:-0}"
+case "$VK_MINIAPP_DEPLOY_ENABLED" in
+  0|1) ;;
+  *) die "VK_MINIAPP_DEPLOY_ENABLED must be 0 or 1" ;;
+esac
+VK_BASE_URL="https://${VK_FRONTEND_DOMAIN}"
+VK_ISOLATED=1
+if [[ "$VK_MINIAPP_DEPLOY_ENABLED" == "1" ]]; then
+  # Only an explicitly enabled VK rollout may access its vhost. A 410
+  # continues to mean intentional isolation, preserving old operator flow.
+  vk_revision_code="$(curl -sS --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' "${VK_BASE_URL}/revision.txt")"
+  vk_index_code="$(curl -sS --connect-timeout 5 --max-time 20 -o /dev/null -w '%{http_code}' "${VK_BASE_URL}/")"
+  if [[ "$vk_revision_code" == 410 && "$vk_index_code" == 410 ]]; then
+    VK_ISOLATED=1
+  elif [[ "$vk_revision_code" == 200 && "$vk_index_code" == 200 ]]; then
+    VK_ISOLATED=0
+  else
+    die "VK host preflight inconsistent revision=$vk_revision_code root=$vk_index_code"
+  fi
+fi
+if [[ "$VK_ISOLATED" == 0 ]]; then
+  require_disk_space "$VK_RELEASE_ROOT"
+fi
 
 log "Building exact commit ${EXPECTED_SHA} on $(hostname)"
 cd "$FRONTEND_DIR"
@@ -175,14 +204,54 @@ if [[ "$RUN_NPM_AUDIT" == "1" ]]; then
   run_npm_audit
 fi
 
+build_work="$(mktemp -d)"
+work=""
+vk_stage=""
+vk_current_link=""
+cleanup() {
+  rm -rf -- "$build_work"
+  [[ -z "$work" ]] || rm -rf -- "$work"
+  [[ -z "$vk_stage" ]] || rm -rf -- "$vk_stage"
+  [[ -z "$vk_current_link" ]] || rm -f -- "$vk_current_link"
+}
+trap cleanup EXIT
+
 npm run lint
 rm -rf .next out
 npm run build
 [[ -s "${OUT_DIR}/index.html" ]] || die "static export did not create out/index.html"
+[[ -s "${OUT_DIR}/login/index.html" ]] || die "static export did not create out/login/index.html"
+grep -q 'id="login-page-title"' "${OUT_DIR}/login/index.html" || die "login route export missing branded page"
 [[ -d "${OUT_DIR}/_next/static" ]] || die "static export is missing _next/static"
+install -d -m 0700 "$build_work/telegram"
+rsync -a "${OUT_DIR}/" "$build_work/telegram/"
+
+if [[ "$VK_ISOLATED" == 0 ]]; then
+  rm -rf .next out
+  npm run build:vk
+  [[ -s "${OUT_DIR}/index.html" ]] || die "VK static export did not create out/index.html"
+  [[ -d "${OUT_DIR}/_next/static" ]] || die "VK static export is missing _next/static"
+  grep -q '/_next/static/' "${OUT_DIR}/index.html" || die "VK export has no root static assets"
+  if grep -q '/mini-app/_next/static/' "${OUT_DIR}/index.html"; then
+    die "VK export contains Telegram-prefixed assets"
+  fi
+  install -d -m 0700 "$build_work/vk"
+  rsync -a "${OUT_DIR}/" "$build_work/vk/"
+fi
 
 install -d -m 0755 "$MINIAPP_ROOT"
 install -d -m 0700 "$BACKUP_ROOT"
+if [[ "$VK_ISOLATED" == 0 ]]; then
+  install -d -m 0755 "$VK_RELEASE_ROOT"
+fi
+
+if [[ "$VK_ISOLATED" == 0 ]]; then
+  # The VK root SPA must not answer saved /uploads/ media requests with HTML.
+  # Derive the upstream from its existing API proxy and preserve the vhost.
+  python3 "${PROJECT_DIR}/scripts/configure_vk_media_route.py" \
+    --site "/etc/nginx/sites-enabled/${VK_FRONTEND_DOMAIN}.conf" \
+    --snippet "/etc/nginx/snippets/banano-vk-media.conf"
+fi
 
 if [[ -f "${MINIAPP_ROOT}/index.html" ]]; then
   stamp="$(date '+%Y%m%d-%H%M%S')"
@@ -199,7 +268,7 @@ fi
 log "Publishing static export to ${MINIAPP_ROOT}"
 # Keep older hashed chunks for in-flight Telegram WebViews while replacing the
 # entrypoint and all current assets atomically enough for static Nginx serving.
-rsync -a --chmod=D755,F644 "${OUT_DIR}/" "${MINIAPP_ROOT}/"
+rsync -a --chmod=D755,F644 "$build_work/telegram/" "${MINIAPP_ROOT}/"
 # Backups use hard links: replace the inode instead of truncating old revisions.
 revision_file="$(mktemp "${MINIAPP_ROOT}/.revision-XXXXXX")"
 printf '%s\n' "$EXPECTED_SHA" > "$revision_file"
@@ -207,10 +276,40 @@ chmod 0644 "$revision_file"
 mv -f -- "$revision_file" "${MINIAPP_ROOT}/revision.txt"
 chown -R root:root "$WEB_ROOT"
 
+if [[ "$VK_ISOLATED" == 0 ]]; then
+  vk_release_name="$EXPECTED_SHA"
+  vk_release_dir="${VK_RELEASE_ROOT}/${vk_release_name}"
+  if [[ -e "$vk_release_dir" || -L "$vk_release_dir" ]]; then
+    vk_release_name="${EXPECTED_SHA}-$(date '+%Y%m%d-%H%M%S')-$$"
+    vk_release_dir="${VK_RELEASE_ROOT}/${vk_release_name}"
+  fi
+  vk_stage="$(mktemp -d "${VK_RELEASE_ROOT}/.${vk_release_name}.staging.XXXXXX")"
+  log "Publishing VK export to ${vk_release_dir}"
+  rsync -a --chmod=D755,F644 "$build_work/vk/" "$vk_stage/"
+  # Existing VK WebViews may still hold HTML from a previous build. Preserve its
+  # hashed JS/CSS dependencies at the same public URLs BEFORE atomic switch.
+  # Retain files only (no HTML/user data), and abort on immutable path collisions.
+  bash "${PROJECT_DIR}/scripts/retain_vk_immutable_assets.sh" \
+    "${VK_WEB_ROOT}/current/_next/static" "${vk_stage}/_next/static"
+  vk_revision_file="$(mktemp "$vk_stage/.revision-XXXXXX")"
+  printf '%s\n' "$EXPECTED_SHA" > "$vk_revision_file"
+  chmod 0644 "$vk_revision_file"
+  mv -f -- "$vk_revision_file" "$vk_stage/revision.txt"
+  chown -R root:root "$vk_stage"
+  chmod 0755 "$vk_stage"
+  mv -T -- "$vk_stage" "$vk_release_dir"
+  vk_stage=""
+
+  # Replace only the symlink. Existing releases remain available for rollback and
+  # in-flight clients that still request their hashed assets.
+  vk_current_link="${VK_WEB_ROOT}/.current-${EXPECTED_SHA}-$$"
+  ln -s -- "$vk_release_dir" "$vk_current_link"
+  mv -T -- "$vk_current_link" "${VK_WEB_ROOT}/current"
+  vk_current_link=""
+fi
+
 BASE_URL="https://${FRONTEND_DOMAIN}/mini-app"
 work="$(mktemp -d)"
-cleanup() { rm -rf "$work"; }
-trap cleanup EXIT
 
 live_revision="$(
   curl -fsS --retry 8 --retry-delay 2 --retry-all-errors \
@@ -233,4 +332,38 @@ while IFS= read -r asset; do
     "https://${FRONTEND_DOMAIN}${asset}?revision=${EXPECTED_SHA}" >/dev/null
 done < "$work/assets.txt"
 
+if [[ "$VK_MINIAPP_DEPLOY_ENABLED" == "1" ]]; then
+  vk_mode="$(bash "${PROJECT_DIR}/scripts/verify_vk_miniapp_mode.sh" "$VK_BASE_URL" "$EXPECTED_SHA")"
+  if [[ "$vk_mode" == enabled && "$VK_ISOLATED" == 0 ]]; then
+    curl -fsS --retry 8 --retry-delay 2 --retry-all-errors \
+      -H 'Cache-Control: no-cache' \
+      "${VK_BASE_URL}/?revision=${EXPECTED_SHA}" > "$work/vk-index.html"
+    grep -q '/_next/static/' "$work/vk-index.html" || die "VK live HTML has no root static assets"
+    if grep -q '/mini-app/_next/static/\|telegram-web-app.js' "$work/vk-index.html"; then
+      die "VK live HTML contains Telegram-only assets"
+    fi
+    grep -oE '/_next/static/[^" ]+\.js' "$work/vk-index.html" \
+      | sort -u > "$work/vk-assets.txt"
+    [[ -s "$work/vk-assets.txt" ]] || die "VK live HTML did not expose JavaScript assets"
+    while IFS= read -r asset; do
+      curl -fsSI --retry 5 --retry-delay 2 --retry-all-errors \
+        "${VK_BASE_URL}${asset}?revision=${EXPECTED_SHA}" >/dev/null
+    done < "$work/vk-assets.txt"
+    log "VK_LIVE_OK ${VK_BASE_URL}/ revision=${EXPECTED_SHA}"
+  elif [[ "$vk_mode" == disabled && "$VK_ISOLATED" == 1 ]]; then
+    log "VK_DISABLED ${VK_BASE_URL}/ http=410 (intentional isolation)"
+  else
+    die "VK host state changed during deployment: preflight=${VK_ISOLATED} live=${vk_mode}"
+  fi
+else
+  log "VK_DEPLOY_SKIPPED Telegram-only release (retired VK host not probed)"
+fi
 log "LIVE_OK ${BASE_URL}/ revision=${EXPECTED_SHA}"
+
+# Public SEO entrance: independent of the existing Mini App root and API.
+# Deploy only after its exact-SHA frontend smoke has passed.
+if [[ "$FRONTEND_DOMAIN" == "$DEFAULT_FRONTEND_DOMAIN" ]]; then
+  bash "${PROJECT_DIR}/scripts/deploy_landing_local.sh" "$EXPECTED_SHA"
+else
+  log "LANDING_SKIPPED non-canonical frontend domain: $FRONTEND_DOMAIN"
+fi

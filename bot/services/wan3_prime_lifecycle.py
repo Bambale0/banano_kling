@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from bot import database
 from bot import db as db_backend
 from bot.services import preset_manager as preset_module
+from bot.services.generation_origin import generation_origin_from_context
 from bot.services.wan3_billing import settlement_amounts
 from bot.services.wan3_models import wan3_model_spec, wan3_service_for_model
 from bot.services.wan3_prime_media import (
@@ -427,11 +428,10 @@ class Wan3PrimeLifecycle:
 
         request = client_recipe(body)
         if "repeat_user_values" in request:
-            from bot.config import config
-            from bot.repeat_personalization import admin_preview_enabled
-            if not admin_preview_enabled() or not config.is_admin(actor.telegram_id):
+            from bot.repeat_personalization import personalization_allowed
+            if not personalization_allowed(actor.telegram_id):
                 raise Wan3PrimeValidationError(
-                    "Персонализация повтора пока доступна только администраторам", status=403,
+                    "Изменение деталей сейчас недоступно. Попробуйте позже.", status=403,
                 )
             if not request.get("source_feed_gen_id") or request.get("trend_id"):
                 raise Wan3PrimeValidationError("Укажите опубликованную работу для персонализации")
@@ -630,6 +630,7 @@ class Wan3PrimeLifecycle:
                 "wan3_prime": True, "quote": server_quote.as_response(),
                 "delivery_status": "pending", "stable_task_id": internal_task_id,
             }, accepted=False, invite_eligible=not actor.is_admin)
+            task_metadata.update(generation_origin_from_context(actor.miniapp_context))
             if recipe.repeat_context:
                 task_metadata.update(private_recipe=True, prompt_hidden=True, prompt_actions_allowed=False)
                 if recipe.repeat_context.get("trend_id"):
@@ -959,7 +960,7 @@ class Wan3PrimeLifecycle:
     async def _finish_delivery(self, row, lease: str, outcome) -> bool:
         """Commit the Telegram receipt and public history marker together, fenced by lease."""
         retry_at = None
-        if outcome.status in {"pending", "link_sent"}:
+        if outcome.status == "pending":
             retry_at = (datetime.now(UTC) + timedelta(seconds=outcome.retry_after)).replace(tzinfo=None).isoformat(sep=" ")
         async with db_backend.connect(_database_path()) as db:
             db.row_factory = db_backend.Row
@@ -1025,7 +1026,7 @@ class Wan3PrimeLifecycle:
                 WHERE status IN ('completed', 'failed')
                   AND (lease_until IS NULL OR lease_until <= CURRENT_TIMESTAMP)
                   AND (
-                    (delivery_status IN ('result_ready', 'failure_ready', 'pending', 'link_sent')
+                    (delivery_status IN ('result_ready', 'failure_ready', 'pending')
                      AND (next_attempt_at IS NULL OR next_attempt_at <= CURRENT_TIMESTAMP))
                     OR (delivery_status = 'unavailable' AND EXISTS (
                         SELECT 1 FROM users WHERE users.id = wan3_prime_intents.user_id
@@ -1040,13 +1041,48 @@ class Wan3PrimeLifecycle:
             lease = await self._claim_delivery_lease(row["internal_task_id"], seconds=delivery_timeout() * 4 + 60)
             if not lease:
                 continue
+            task = await database.get_task_by_id(
+                str(row["internal_task_id"])
+            )
             try:
-                allowed = await asyncio.wait_for(database.can_attempt_telegram_delivery(
-                    int(row["telegram_id"]), probe=getattr(bot, "get_chat", None)), timeout=15)
-            except Exception as exc:  # noqa: BLE001 - isolate transport/storage failures with durable outcome state
-                outcome = DeliveryOutcome("pending", error=f"chat_check_{type(exc).__name__}")
+                task_metadata = (
+                    json.loads(task.request_data or "{}") if task else {}
+                )
+            except (TypeError, ValueError):
+                task_metadata = {}
+            if task_metadata.get("origin_platform") == "vk":
+                if row["status"] == "completed" and row["result_url"]:
+                    await database.complete_task_in_app(
+                        str(row["internal_task_id"]), str(row["result_url"])
+                    )
+                outcome = DeliveryOutcome("delivered")
             else:
-                outcome = (await deliver_wan_result(bot, dict(row))) if allowed else DeliveryOutcome("unavailable", error="chat_not_started")
+                try:
+                    allowed = await asyncio.wait_for(
+                        database.can_attempt_telegram_delivery(
+                            int(row["telegram_id"]),
+                            probe=getattr(bot, "get_chat", None),
+                        ),
+                        timeout=15,
+                    )
+                except Exception as exc:  # noqa: BLE001 - isolate transport/storage failures with durable outcome state
+                    outcome = DeliveryOutcome(
+                        "pending",
+                        error=f"chat_check_{type(exc).__name__}",
+                    )
+                else:
+                    outcome = (
+                        await deliver_wan_result(bot, {
+                            **dict(row),
+                            "result_width": task_metadata.get("result_width"),
+                            "result_height": task_metadata.get("result_height"),
+                        })
+                        if allowed
+                        else DeliveryOutcome(
+                            "unavailable",
+                            error="chat_not_started",
+                        )
+                    )
             if await self._finish_delivery(row, lease, outcome) and outcome.status == "delivered":
                 delivered += 1
         return delivered
@@ -1057,7 +1093,7 @@ class Wan3PrimeLifecycle:
             updated = await db.execute(
                 "UPDATE wan3_prime_intents SET delivery_status = 'delivering', lease_until = ?, updated_at = CURRENT_TIMESTAMP "
                 "WHERE internal_task_id = ? AND status IN ('completed', 'failed') "
-                "AND delivery_status IN ('result_ready', 'failure_ready', 'pending', 'link_sent', 'unavailable') "
+                "AND delivery_status IN ('result_ready', 'failure_ready', 'pending', 'unavailable') "
                 "AND (lease_until IS NULL OR lease_until <= CURRENT_TIMESTAMP)",
                 (lease_until, internal_task_id),
             )
@@ -1111,19 +1147,43 @@ class Wan3PrimeLifecycle:
         if not local_path or not os.path.exists(local_path):
             await reject_invalid_result(row["internal_task_id"])
             return False
-        public_url = _managed_public_url(local_path)
-        if not public_url:
+        managed_url = _managed_public_url(local_path)
+        if not managed_url:
             logger.warning("Wan3 result not under managed public upload root: task=%s", row["internal_task_id"])
             await reject_invalid_result(row["internal_task_id"])
             return False
         result_seconds = None
+        result_width = result_height = None
         if self.probe is not None:
             try:
                 info = await self.probe.probe_file(local_path, kind="video")
                 result_seconds = info.duration_seconds
+                result_width = getattr(info, "width", None)
+                result_height = getattr(info, "height", None)
             except (ImportError, AttributeError, ValueError):
                 result_seconds = None
         if result_seconds is None or not math.isfinite(float(result_seconds)) or float(result_seconds) <= 0:
+            await reject_invalid_result(row["internal_task_id"], local_path)
+            return False
+
+        try:
+            from bot.services.media_storage import persist_upload_file
+
+            relative = Path(local_path).resolve().relative_to(
+                Path("static/uploads").resolve()
+            )
+            public_url = await asyncio.to_thread(
+                persist_upload_file,
+                relative.as_posix(),
+                local_path,
+                content_type="video/mp4",
+                cache_control="private, max-age=0",
+            )
+        except Exception:
+            logger.exception(
+                "Wan3 durable result persistence failed: task=%s",
+                row["internal_task_id"],
+            )
             await reject_invalid_result(row["internal_task_id"], local_path)
             return False
 
@@ -1185,6 +1245,8 @@ class Wan3PrimeLifecycle:
                 "stable_task_id": row["internal_task_id"],
                 "settled_cost": charge,
                 "actual_duration_seconds": float(result_seconds),
+                "result_width": result_width,
+                "result_height": result_height,
                 "billing_status": "settled",
                 "provider_duration_exceeded_reserve": actual_billable > float(quote['billable_seconds_reserved']) + 0.05,
             })
@@ -1206,6 +1268,65 @@ class Wan3PrimeLifecycle:
                 )
             await db.commit()
         return True
+
+    async def requeue_invalid_result(
+        self, internal_task_id: str, *, admin_telegram_id: int, reason: str
+    ) -> None:
+        """Explicitly rearm bounded result retrieval, never submit a new generation."""
+        from bot.config import config
+
+        if not config.is_admin(admin_telegram_id):
+            raise Wan3PrimeLifecycleError("Administrator access required", status=403, code="admin_required")
+        if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 1000:
+            raise Wan3PrimeLifecycleError("Document the operator finding", status=400, code="reason_required")
+
+        row = await self._intent(internal_task_id)
+        if (not row or row["settled"] or row["status"] != "result_attention"
+                or row["error_code"] != "result_validation_failed"
+                or row["provider_state"] != "success" or not row["provider_task_id"]):
+            raise Wan3PrimeLifecycleError("Result is not eligible for repair", status=409, code="repair_not_eligible")
+        provider_id = row["provider_task_id"]
+        try:
+            canonical = await self.transport.get_task_status(provider_id)
+        except Exception as exc:  # A provider outage must not rearm settlement.
+            raise Wan3PrimeLifecycleError(
+                "Provider result is not verified", status=503, code="provider_unverified"
+            ) from exc
+        if (not isinstance(canonical, dict) or canonical.get("taskId") != provider_id
+                or (canonical.get("model") and canonical["model"] != row["provider_model"])
+                or str(canonical.get("state") or canonical.get("status") or "").lower() not in TERMINAL_SUCCESS
+                or not _extract_result_urls(canonical)):
+            raise Wan3PrimeLifecycleError("Provider result is not verified", status=409, code="provider_unverified")
+
+        # Compare-and-swap protects against concurrent repair/refund/callback.
+        # The existing recovery worker owns the normal validated settlement path.
+        async with db_backend.connect(_database_path()) as db:
+            await db.execute("BEGIN IMMEDIATE" if not _is_postgres() else "BEGIN")
+            updated = await db.execute(
+                """UPDATE wan3_prime_intents
+                SET status = 'settlement_pending', next_attempt_at = NULL,
+                    lease_until = NULL, error_message = 'Operator requested result repair',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE internal_task_id = ? AND provider_task_id = ? AND settled = 0
+                  AND status = 'result_attention' AND error_code = 'result_validation_failed'
+                  AND provider_state = 'success'
+                  AND (lease_until IS NULL OR lease_until <= CURRENT_TIMESTAMP)""",
+                (internal_task_id, provider_id),
+            )
+            if updated.rowcount != 1:
+                await db.rollback()
+                raise Wan3PrimeLifecycleError("Operation changed; review again", status=409, code="repair_conflict")
+            await db.execute(
+                "UPDATE wan3_prime_result_retries SET attempts = 0, updated_at = CURRENT_TIMESTAMP "
+                "WHERE internal_task_id = ?", (internal_task_id,),
+            )
+            await db.execute(
+                "INSERT INTO wan3_prime_operator_audit "
+                "(internal_task_id, admin_telegram_id, action, reason, details) "
+                "VALUES (?, ?, 'retry_result', ?, '{}')",
+                (internal_task_id, admin_telegram_id, reason.strip()),
+            )
+            await db.commit()
 
     async def resolve_unknown_refund(self, internal_task_id: str, *, admin_telegram_id: int, reason: str) -> None:
         from bot.config import config

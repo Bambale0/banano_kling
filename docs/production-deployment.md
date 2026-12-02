@@ -114,6 +114,44 @@ origin) and verifies it before and after cutover. `STATIC_BASE_URL` and
 New Genjutsu signed media URLs and provider callbacks use the new shared origin;
 existing signed URLs on the previous origin remain supported.
 
+### Retiring the two historical tanyapp origins
+
+The only current app/media origin is the configured `https://neuromixbot.com`.
+Both historical `tanyapp` hostnames are ingress compatibility aliases, not
+origins for new media. The reviewable Nginx templates in `ops/nginx/` redirect
+old launch, uploads and API paths to the current origin with path and query
+intact. The historical punycode host retains its existing signed Genjutsu
+proxy for already-issued media/callback URLs; do not generate new URLs there.
+Keep TLS/DNS until old links and signed callbacks have expired. Reopen stale
+Mini App sessions on the canonical origin. Do not change the payment or
+Telegram webhook host.
+
+For existing PostgreSQL media locators, the operator migration
+`scripts/migrate_legacy_media_origin.py` reads `DATABASE_URL` and
+`STATIC_BASE_URL` from the application environment. It defaults to a
+read-only dry-run, only rewrites exact owned /uploads/ URLs in an explicit
+field allowlist (including completed/failed generation inputs), and preserves
+external provider URLs, payment records and hash-bound in-flight request
+snapshots. It uses keyset batches and a transactional rollback journal. Run
+from the deployed application environment, not with an exposed DSN:
+
+```bash
+python scripts/migrate_legacy_media_origin.py --batch 1000
+python scripts/migrate_legacy_media_origin.py --apply --run-id <operator-run-id> --batch 1000
+python scripts/migrate_legacy_media_origin.py --batch 1000
+# If necessary, compare-and-swap rollback (newer writes are not overwritten):
+python scripts/migrate_legacy_media_origin.py --rollback-run <operator-run-id>
+```
+
+The migration can be scoped with repeated `--table` arguments. It may skip
+locked rows; rerun dry-run and repeat until eligible rows are migrated.
+Historical audit/backup data and provider idempotency snapshots are not
+rewritten. A canonical URL does not prove that its S3 object exists: missing
+objects require a separate recovery workflow. The feed persistence path
+must not redownload a missing owned object through its public HTTP origin
+or mark it durable when strict persistence was requested.
+
+
 ## 4. Backend checkout и административные цены
 
 Обычный release выполняет `.github/workflows/deploy-production-reliable.yml`.
@@ -188,6 +226,28 @@ python -m py_compile $(find bot tests scripts -name '*.py')
 ```
 
 Не перезапускать production service после неуспешных тестов или syntax check.
+
+### Telegram update latency and FSM recovery
+
+Telegram webhook replies with HTTP 200 before processing completes. A healthy
+Docker container and fast webhook response are **not** proof of fast user replies.
+Use `aiogram.event` handler durations and the following warning fields:
+
+- `Telegram webhook queue slow`: `update_id`, `queue_wait_ms`,
+  `in_flight` (time waiting for the configured webhook semaphore).
+- `Telegram update processing slow`: `update_id`, `handler_ms`,
+  `queue_wait_ms`, `in_flight` (time spent after semaphore admission).
+- `FSM Redis storage unavailable` and `FSM Redis recovery`: verify
+  key-specific fallback, retry frequency and backlog rather than treating
+  a short Redis PING as evidence of absence of historical timeouts.
+
+Warning thresholds are environment-configurable:
+`TELEGRAM_WEBHOOK_QUEUE_WARN_MS=1000`,
+`TELEGRAM_HANDLER_SLOW_WARN_MS=5000` (defaults; milliseconds).
+Keep the existing `REDIS_OPERATION_TIMEOUT_SECONDS` and
+`REDIS_RECOVERY_INTERVAL_SECONDS` unless measured production evidence
+justifies changing them. Do not infer successful user delivery from a
+webhook ACK; check the handler result or Telegram send receipt.
 
 ## 7. Backend restart
 

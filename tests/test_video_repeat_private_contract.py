@@ -5,8 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
 
-from bot import creator_tariff, database, miniapp
+from bot import creator_tariff, database, miniapp, video_repeat_reference_contract
 from bot.handlers import miniapp_video_continuity_compat as continuity
 from bot.video_repeat_reference_contract import video_repeat_descriptors
 
@@ -342,6 +343,100 @@ async def test_typed_first_last_uses_upload_slots_not_raw_source_aliases(typed_v
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remaining, expected_scenario", [([], "text"), ([FACE], "first_frame")])
+async def test_seedance_repeat_uses_supported_mode_when_frame_is_omitted(
+    typed_video_entrypoint, remaining, expected_scenario,
+):
+    entry = typed_video_entrypoint
+    entry.source["request_data"] = {
+        "seedance25_scenario": "first_last", "first_frame_url": FACE, "last_frame_url": FIXED,
+    }
+    entry.source["feed_repeat_reference_selection"] = {
+        "version": 1, "images": remaining, "videos": [],
+    }
+    body = {"v_type": "imgtxt", "reference_images": []}
+    request = entry.request(body)
+    assert (await entry.call(request)).status == 200
+    internal = await request.json()
+    assert internal["seedance25_scenario"] == expected_scenario
+    assert internal["seedance25_first_frame_url"] == (FACE if remaining else None)
+    assert internal["seedance25_last_frame_url"] is None
+    assert internal["prompt"] == entry.source["prompt"]
+    assert entry.availability.call_args.args[0] == remaining
+    assert request._video_repeat_authorization["active_media"] == remaining
+
+
+@pytest.mark.asyncio
+async def test_optional_seedance_frame_omits_unavailable_file_without_reusing_last(
+    typed_video_entrypoint,
+):
+    entry = typed_video_entrypoint
+    entry.source.update(request_data={
+        "seedance25_scenario": "first_last", "first_frame_url": FACE, "last_frame_url": FIXED,
+    }, feed_repeat_reference_selection={"version": 1, "images": [FACE, FIXED], "videos": []})
+    entry.availability.return_value = [FACE]
+    request = entry.request({"reference_images": []})
+    assert (await entry.call(request)).status == 200
+    entry.availability.assert_called_once_with([FACE, FIXED])
+    assert request._video_repeat_authorization["active_media"] == []
+    assert (await request.json())["seedance25_scenario"] == "text"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_paid_repeat_without_frame_keeps_price_and_refunds_rejection(
+    monkeypatch, typed_video_entrypoint, accepted,
+):
+    from time import time
+
+    from bot.handlers import seedance_25_public_release as public
+
+    entry = typed_video_entrypoint
+    entry.source.update(is_public_feed=True, request_data={
+        "seedance25_scenario": "first_frame", "first_frame_url": FACE,
+    }, feed_repeat_reference_selection={"version": 1, "images": [], "videos": []})
+    miniapp._get_repeat_source_card.return_value.update(model="seedance_2_5")
+    monkeypatch.setattr(miniapp.config, "is_admin", lambda _: False)
+    monkeypatch.setattr(public.preset_manager, "_price_config", {
+        "costs_reference": {"video_models": {"seedance_2_5": {"quality_costs": {"720p": 0.2}}}},
+    })
+    monkeypatch.setattr(miniapp, "check_can_afford", AsyncMock(return_value=True))
+    debit = AsyncMock(return_value=True)
+    refund = AsyncMock(return_value=True)
+    monkeypatch.setattr(miniapp, "deduct_credits", debit)
+    monkeypatch.setattr(miniapp, "add_credits", refund)
+    provider = AsyncMock(return_value={"task_id": "seedance-paid-repeat"} if accepted else {})
+    monkeypatch.setattr(public.seedance_25_service, "generate_video", provider)
+    monkeypatch.setattr(public.generation_module, "add_generation_task", AsyncMock())
+    monkeypatch.setattr(miniapp, "credit_feed_prompt_repeat", AsyncMock())
+    monkeypatch.setattr(miniapp, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(credits=99)))
+
+    async def delegate(request):
+        return await public._public_miniapp_generate(request, await request.json())
+
+    entry.delegate.side_effect = delegate
+    body = {"v_model": "seedance_2_5", "v_type": "imgtxt", "v_duration": 5,
+            "v_ratio": "9:16", "reference_images": []}
+    quote = await entry.call(entry.request({**body, "seedance25_quote_only": True}))
+    assert quote.status == 200
+    assert json.loads(quote.body)["cost"] == 1
+    debit.assert_not_awaited()
+    provider.assert_not_awaited()
+
+    response = await entry.call(entry.request(body))
+    assert (response.status == 200) is accepted
+    debit.assert_awaited_once_with(880102, 1)
+    provider.assert_awaited_once()
+    assert provider.call_args.kwargs["first_frame_url"] is None
+    assert provider.call_args.kwargs["last_frame_url"] is None
+    assert provider.call_args.kwargs["aspect_ratio"] == "9:16"
+    if accepted:
+        refund.assert_not_awaited()
+    else:
+        refund.assert_awaited_once_with(880102, 1)
+
+
+@pytest.mark.asyncio
 async def test_image_only_multimodal_preserves_provider_scenario_from_generic_card(typed_video_entrypoint):
     entry = typed_video_entrypoint
     entry.source["request_data"]["v_reference_videos"] = []
@@ -351,6 +446,78 @@ async def test_image_only_multimodal_preserves_provider_scenario_from_generic_ca
     internal = await request.json()
     assert internal["seedance25_scenario"] == "multimodal"
     assert internal["reference_images"] == ["https://example.test/own.png", FIXED]
+
+
+@pytest.mark.asyncio
+async def test_legacy_seedance_image_tag_repeat_keeps_uploaded_photo_multimodal(
+    typed_video_entrypoint,
+):
+    entry = typed_video_entrypoint
+    viewer_photo = "https://example.test/viewer.png"
+    entry.source.update(
+        prompt="Animate the person from @Image1",
+        request_data={
+            "v_model": "seedance_2_5",
+            "v_type": "imgtxt",
+            "reference_images": [FACE],
+        },
+        feed_repeat_reference_selection={"version": 1, "images": [], "videos": []},
+    )
+
+    request = entry.request({
+        "v_model": "seedance_2_5",
+        "v_type": "imgtxt",
+        "reference_images": [viewer_photo],
+    })
+
+    assert (await entry.call(request)).status == 200
+    internal = await request.json()
+    assert internal["seedance25_scenario"] == "multimodal"
+    assert internal["reference_images"] == [viewer_photo]
+    assert internal["seedance25_first_frame_url"] is None
+    assert internal["v_image_url"] is None
+    from bot.services.seedance_25_service import Seedance25Service
+
+    assert Seedance25Service().prepare_prompt(
+        internal["prompt"],
+        image_urls=internal["reference_images"],
+        video_urls=[],
+        audio_urls=[],
+    ) == "Animate the person from @Image1"
+
+
+@pytest.mark.asyncio
+async def test_legacy_seedance_image_tag_repeat_still_rejects_missing_second_photo(
+    typed_video_entrypoint,
+):
+    from bot.services.seedance_25_service import Seedance25Service
+
+    entry = typed_video_entrypoint
+    viewer_photo = "https://example.test/viewer.png"
+    entry.source.update(
+        prompt="Animate @Image1 beside @Image2",
+        request_data={
+            "v_model": "seedance_2_5",
+            "v_type": "imgtxt",
+            "reference_images": [FACE],
+        },
+        feed_repeat_reference_selection={"version": 1, "images": [], "videos": []},
+    )
+    request = entry.request({
+        "v_model": "seedance_2_5",
+        "v_type": "imgtxt",
+        "reference_images": [viewer_photo],
+    })
+
+    assert (await entry.call(request)).status == 200
+    internal = await request.json()
+    with pytest.raises(ValueError, match="@Image2"):
+        Seedance25Service().prepare_prompt(
+            internal["prompt"],
+            image_urls=internal["reference_images"],
+            video_urls=[],
+            audio_urls=[],
+        )
 
 
 @pytest.mark.asyncio
@@ -1290,3 +1457,251 @@ def test_foreign_legacy_descriptor_requires_own_photo_without_revealing_author_u
     assert descriptor['available'] is True
     assert descriptor['images'] == [{'index': 0, 'role': 'reference', 'binding': 'upload'}]
     assert FACE not in json.dumps(descriptor)
+
+
+def test_four_image_seedance_repeat_uses_one_face_and_three_curated_choices():
+    from bot import repeat_personalization as choices
+    source_images = [f"https://private.test/source-{n}.jpg" for n in range(4)]
+    catalog = [
+        {"key": key, "label": label, "image_choices": [{
+            "id": key, "label": label,
+            "image_url": "https://neuromixbot.com/uploads/repeat-choices/" + marker * 32 + ".jpg",
+        }]}
+        for key, label, marker in [
+            ("car", "Машина", "a"), ("outfit", "Одежда", "b"), ("cake", "Торт", "c"),
+        ]
+    ]
+    fields = choices.normalize_repeat_fields(catalog, prompt="Keep the person from @Image1.")
+    source = {
+        "id": 500, "model": "seedance_2_5", "type": "video",
+        "prompt": "Keep the person from @Image1.",
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        "_repeat_consumer_telegram_id": 880102, "_repeat_choice_fields": fields,
+        "request_data": {
+            "seedance25_scenario": "multimodal", "v_type": "video", "seedance25_resolution": "720p",
+            "reference_images": source_images, "v_reference_videos": [],
+        },
+    }
+    viewer_face = "https://neuromixbot.com/uploads/refs/image/880102/own-face.jpg"
+    edited = continuity.enrich_video_repeat_body({
+        "v_model": "seedance_2_5", "v_type": "video",
+        "reference_images": [viewer_face], "v_reference_videos": [],
+        "repeat_user_values": {"car": "car", "outfit": "outfit", "cake": "cake"},
+    }, source)
+    assert edited["reference_images"] == [
+        viewer_face, *[field["image_choices"][0]["image_url"] for field in fields],
+    ]
+    assert edited["_repeat_choice_image_indices"] == [2, 3, 4]
+    assert all(original not in json.dumps(edited) for original in source_images)
+
+
+def test_catalog_source_slot_replacement_requires_real_face_upload():
+    from bot import repeat_personalization as choices
+    fields = choices.normalize_repeat_fields([{
+        "key": key, "label": key, "image_choices": [{
+            "id": key, "label": key,
+            "image_url": "https://neuromixbot.com/uploads/repeat-choices/" + marker * 32 + ".jpg",
+        }],
+    } for key, marker in [("car", "a"), ("outfit", "b"), ("cake", "c")]], prompt="Scene")
+    source = {
+        "id": 501, "model": "seedance_2_5", "type": "video",
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        "_repeat_consumer_telegram_id": 880102, "_repeat_choice_fields": fields,
+        "request_data": {"seedance25_scenario": "multimodal", "v_type": "video",
+                         "reference_images": [f"https://private.test/{i}.jpg" for i in range(4)]},
+    }
+    request = {"v_model": "seedance_2_5", "v_type": "video",
+               "reference_images": [], "v_reference_videos": [],
+               "repeat_user_values": {"car": "car", "outfit": "outfit", "cake": "cake"}}
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="Добавьте"):
+        continuity.enrich_video_repeat_body(request, source)
+    # Legacy publications without curated image groups still request all originals.
+    source["_repeat_choice_fields"] = []
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="Добавьте"):
+        continuity.enrich_video_repeat_body(request, source)
+
+def test_curated_zero_source_slot_requires_owned_personal_photo_before_charge():
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    choice = "https://neuromixbot.com/uploads/repeat-choices/" + "a" * 32 + ".jpg"
+    task = {
+        "model": "seedance_2",
+        "request_data": {"v_model": "seedance_2", "v_type": "imgtxt"},
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        "_repeat_choice_fields": [{
+            "key": "car", "label": "Машина",
+            "image_choices": [{"id": "car", "image_url": choice}],
+        }],
+        "_repeat_consumer_telegram_id": 42,
+    }
+    body = {"v_type": "imgtxt", "repeat_user_values": {"car": "car"}, "reference_images": []}
+    normalized = {"v_model": "seedance_2", "v_type": "imgtxt"}
+    with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Добавьте своё фото"):
+        video_repeat_reference_contract.merge_typed_video_inputs(task, body, normalized)
+    with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Загрузите своё фото"):
+        video_repeat_reference_contract.merge_typed_video_inputs(task, {**body, "reference_images": [
+            "https://neuromixbot.com/uploads/refs/image/99/foreign.jpg",
+        ]}, normalized)
+    for bad_media in ("video/42/trick.mp4", "audio/42/trick.mp3"):
+        with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Загрузите своё фото"):
+            video_repeat_reference_contract.merge_typed_video_inputs(task, {
+                **body,
+                "reference_images": [f"https://neuromixbot.com/uploads/refs/{bad_media}"],
+            }, normalized)
+    result = video_repeat_reference_contract.merge_typed_video_inputs(task, {**body, "reference_images": [face]}, normalized)
+    assert result["reference_images"] == [face]
+
+
+def test_curated_only_source_photo_choice_still_requires_a_personal_photo():
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    choice = "https://neuromixbot.com/uploads/repeat-choices/" + "b" * 32 + ".jpg"
+    task = {
+        "model": "seedance_2",
+        "request_data": {
+            "v_model": "seedance_2", "v_type": "imgtxt",
+            "reference_images": ["https://owner.test/car.jpg"],
+        },
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        "_repeat_choice_fields": [{
+            "key": "car", "label": "Машина",
+            "image_choices": [{"id": "car", "image_url": choice}],
+        }],
+        "_repeat_consumer_telegram_id": 42,
+    }
+    body = {"v_type": "imgtxt", "repeat_user_values": {"car": "car"}, "reference_images": []}
+    normalized = {"v_model": "seedance_2", "v_type": "imgtxt"}
+    with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Добавьте своё фото"):
+        video_repeat_reference_contract.merge_typed_video_inputs(task, body, normalized)
+    result = video_repeat_reference_contract.merge_typed_video_inputs(task, {**body, "reference_images": [face]}, normalized)
+    assert result["reference_images"] == [choice, face]
+    assert result["_repeat_choice_image_indices"] == [1]
+    assert result["_repeat_personal_photo_url"] == face
+
+
+def test_owner_curated_repeat_never_treats_source_media_as_new_personal_photo():
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    source = {
+        "model": "seedance_2", "prompt": "A person with a car",
+        "request_data": {"v_model": "seedance_2", "v_type": "imgtxt"},
+        "_repeat_is_owner": True,
+        "_repeat_consumer_telegram_id": 42,
+        "_repeat_choice_fields": [{"key": "car", "image_choices": [{"id": "car"}]}],
+    }
+    body = {"v_model": "seedance_2", "v_type": "imgtxt", "reference_images": []}
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="Сначала добавьте своё фото"):
+        continuity.enrich_video_repeat_body(body, source)
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="Сначала добавьте своё фото"):
+        continuity.enrich_video_repeat_body({
+            **body, "reference_images": ["https://neuromixbot.com/uploads/refs/video/42/clip.mp4"],
+        }, source)
+    result = continuity.enrich_video_repeat_body({**body, "reference_images": [face]}, source)
+    assert result["v_image_url"] == face
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+@pytest.mark.parametrize("model", ["seedance_2", "seedance_2_5"])
+def test_owner_curated_repeat_cannot_hide_unowned_primary_behind_owned_secondary(explicit_first, model):
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    foreign = "https://neuromixbot.com/uploads/refs/image/99/foreign.jpg"
+    source = {
+        "model": model, "prompt": "Person from @Image1",
+        "request_data": {"v_model": model, "v_type": "imgtxt", "seedance25_scenario": "multimodal"},
+        "_repeat_is_owner": True, "_repeat_consumer_telegram_id": 42,
+        "_repeat_choice_fields": [{"key": "car", "image_choices": [{"id": "car"}]}],
+    }
+    body = {"v_model": model, "v_type": "imgtxt", "reference_images": [foreign, face]}
+    if explicit_first:
+        # Seedance multimodal consumes the list even if an owned alias is present.
+        body.update(v_image_url=face if model == "seedance_2_5" else foreign,
+                    reference_images=[foreign, face] if model == "seedance_2_5" else [face])
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="Сначала добавьте своё фото"):
+        continuity.enrich_video_repeat_body(body, source)
+
+
+def test_curated_existing_image_upload_slot_rejects_unowned_public_url():
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    choice = "https://neuromixbot.com/uploads/repeat-choices/" + "d" * 32 + ".jpg"
+    task = {
+        "model": "seedance_2",
+        "request_data": {
+            "v_model": "seedance_2", "v_type": "imgtxt",
+            "reference_images": ["https://owner.test/person.jpg", "https://owner.test/car.jpg"],
+        },
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        "_repeat_choice_fields": [{
+            "key": "car", "label": "Машина",
+            "image_choices": [{"id": "car", "image_url": choice}],
+        }],
+        "_repeat_consumer_telegram_id": 42,
+    }
+    payload = {"v_type": "imgtxt", "repeat_user_values": {"car": "car"}}
+    normalized = {"v_model": "seedance_2", "v_type": "imgtxt"}
+    with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Загрузите своё фото"):
+        video_repeat_reference_contract.merge_typed_video_inputs(task, {
+            **payload, "reference_images": ["https://third-party.test/unowned-face.png"],
+        }, normalized)
+    with pytest.raises(video_repeat_reference_contract.VideoRepeatContractError, match="Загрузите своё фото"):
+        video_repeat_reference_contract.merge_typed_video_inputs(task, {
+            **payload,
+            "reference_images": ["https://neuromixbot.com/uploads/refs/audio/42/fake.mp3"],
+        }, normalized)
+    result = video_repeat_reference_contract.merge_typed_video_inputs(task, {
+        **payload, "reference_images": [face],
+    }, normalized)
+    assert result["reference_images"] == [face, choice]
+    assert result["_repeat_choice_image_indices"] == [2]
+
+
+def test_curated_fixed_source_references_keep_original_image_indices_when_personal_photo_added():
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    fixed = ["https://owner.test/source1.jpg", "https://owner.test/source2.jpg"]
+    choice = "https://neuromixbot.com/uploads/repeat-choices/" + "e" * 32 + ".jpg"
+    task = {
+        "model": "seedance_2",
+        "request_data": {"v_model": "seedance_2", "v_type": "imgtxt", "reference_images": fixed},
+        "feed_repeat_reference_selection": {"version": 1, "images": fixed, "videos": []},
+        "_repeat_choice_fields": [{
+            "key": "car", "label": "Машина",
+            "image_choices": [{"id": "car", "image_url": choice}],
+        }],
+        "_repeat_consumer_telegram_id": 42,
+    }
+    output = video_repeat_reference_contract.merge_typed_video_inputs(task, {
+        "v_type": "imgtxt", "repeat_user_values": {"car": "car"}, "reference_images": [face],
+    }, {"v_model": "seedance_2", "v_type": "imgtxt"})
+    assert output["reference_images"] == [*fixed, face]
+    assert output["_repeat_personal_photo_url"] == face
+    assert output.get("_repeat_choice_image_indices") is None
+
+
+@pytest.mark.asyncio
+async def test_curated_image_capacity_is_checked_before_launch_or_payment(monkeypatch):
+    fixed = [f"https://owner.test/face{i}.jpg" for i in range(9)]
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    choice = "https://neuromixbot.com/uploads/repeat-choices/" + "f" * 32 + ".jpg"
+    task = {
+        "id": 777, "model": "seedance_2", "type": "video", "status": "completed",
+        "user_id": 111, "is_public_feed": True, "prompt": "Use @Image1 for the main scene",
+        "request_data": {"v_model": "seedance_2", "v_type": "imgtxt", "reference_images": fixed},
+        "feed_repeat_reference_selection": {"version": 1, "images": fixed, "videos": []},
+    }
+    async def fake_prompt(_sid, source_prompt, _body, *, image_references, **_kwargs):
+        image_references.append(choice)
+        return source_prompt + "\nCurated car at @Image11"
+
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(
+        return_value=(42, {"user": SimpleNamespace(id=222)}),
+    ))
+    monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value={"gen_type": "video"}))
+    monkeypatch.setattr(continuity, "get_generation_task_payload", AsyncMock(return_value=task))
+    monkeypatch.setattr("bot.trend_task_privacy.recipe_privacy_rows", AsyncMock(return_value=[task]))
+    monkeypatch.setattr(miniapp, "_repeat_personalization_allowed", lambda _id: True)
+    monkeypatch.setattr(miniapp, "get_repeat_fields", AsyncMock(return_value=[{
+        "key": "car", "label": "Машина", "image_choices": [{"id": "car", "image_url": choice}],
+    }]))
+    monkeypatch.setattr(miniapp, "_repeat_personalized_source_prompt", fake_prompt)
+    with pytest.raises(web.HTTPBadRequest, match="Слишком много фотографий"):
+        await continuity._restore_repeat_request(
+            SimpleNamespace(app={}),
+            {"source_feed_gen_id": 777, "v_model": "seedance_2", "v_type": "imgtxt",
+             "reference_images": [face], "repeat_user_values": {"car": "car"}},
+        )

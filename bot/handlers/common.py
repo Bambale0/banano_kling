@@ -67,12 +67,14 @@ from bot.keyboards import (
     get_balance_keyboard,
     get_create_hub_keyboard,
     get_edit_hub_keyboard,
+    get_legal_document_view_keyboard,
+    get_legal_documents_keyboard,
     get_main_menu_keyboard,
     get_more_menu_keyboard,
-    get_partner_consent_keyboard,
     get_partner_program_keyboard,
     get_required_subscription_keyboard,
 )
+from bot.legal_documents import document_text, send_legal_parts, telegram_text_parts
 from bot.miniapp_links import (
     feed_bot_link as build_feed_bot_link,
 )
@@ -2527,7 +2529,7 @@ async def _build_feed_keyboard(
         rows.append([types.InlineKeyboardButton(
             text="🔁 Повторить в Genjutsu",
             web_app=WebAppInfo(url=_mini_app_url_with_start_param(
-                build_feed_start_param(gen_id, author_referral_code)
+                build_remix_start_param(gen_id, author_referral_code)
             )),
         )])
     if task_id and gen_type == "image":
@@ -3372,7 +3374,7 @@ async def show_more_menu(callback: types.CallbackQuery, state: FSMContext):
     text = (
         "⋯ <b>Ещё</b>\n"
         f"🍌 Баланс: <code>{user.credits}</code> бананов\n\n"
-        "Здесь находятся баланс, помощь, поддержка и публичная оферта."
+        "Здесь находятся баланс, помощь, поддержка и юридические документы."
     )
     await _safe_show_text(
         callback.message, text, reply_markup=get_more_menu_keyboard(), parse_mode="HTML"
@@ -3791,20 +3793,39 @@ async def check_required_subscription(callback: types.CallbackQuery, state: FSMC
     await _safe_callback_answer(callback, "✅ Подписка подтверждена")
 
 
+@router.callback_query(F.data.startswith("wba:"))
+async def telegram_browser_auth_decision(callback: types.CallbackQuery):
+    """Accept web login only from an authenticated Telegram callback sender."""
+    from bot.telegram_browser_approval import decide
+
+    await decide(callback)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: types.Message, state: FSMContext):
     """Обработчик команды /start"""
-    # /start всегда прерывает текущий сценарий/FSM и возвращает в главное меню
-    await state.clear()
-
     # Извлекаем аргументы deep linking
-    args = message.text.split()[1:] if len(message.text.split()) > 1 else []
+    args = message.text.split()[1:] if message.text and len(message.text.split()) > 1 else []
+    # Website sign-in is not a navigation command: preserve any generation FSM.
+    if not (args and args[0].startswith("auth_")):
+        await state.clear()
     logger.info(
         "Start command received: user_id=%s username=%s args=%s",
         getattr(message.from_user, "id", None),
         getattr(message.from_user, "username", None),
-        args,
+        ["<browser-login>"] if args and args[0].startswith("auth_") else args,
     )
+
+    if args and args[0].startswith("auth_"):
+        # Handle the opaque one-time browser challenge before referral parsing
+        # and ordinary /start navigation. Never print the raw token in logs.
+        from bot.telegram_browser_approval import send_confirmation
+
+        await get_or_create_user(message.from_user.id)
+        await mark_telegram_chat_available(message.from_user.id)
+        await _sync_telegram_profile(message.from_user)
+        await send_confirmation(message, args[0][5:])
+        return
 
     # Определяем реферальный код из любого типа deep link (единая функция)
     from bot.services.referral_service import referral_code_from_start_param
@@ -4195,87 +4216,73 @@ async def show_partner(callback: types.CallbackQuery, state: FSMContext):
     await render_partner_program(callback.message, user_id=callback.from_user.id)
 
 
-@router.callback_query(F.data == "partner_offer")
-async def show_partner_offer(callback: types.CallbackQuery):
-    """Показывает текст публичной оферты из static/ofert.md (локально)."""
-    import os
+@router.callback_query(F.data == "legal_documents")
+async def show_legal_documents(callback: types.CallbackQuery):
+    """Show documents without replacing active checkout or invoice messages."""
+    await callback.message.answer(
+        "📄 <b>Юридические документы</b>\n\n"
+        "Ознакомьтесь с условиями сервиса и обработкой персональных данных:",
+        reply_markup=get_legal_documents_keyboard(),
+        parse_mode="HTML",
+    )
+    await _safe_callback_answer(callback)
+
+
+async def _show_legal_document(
+    callback: types.CallbackQuery, *, kind: str, title: str
+) -> None:
+    """Show the full approved legal text in Telegram messages, not as a file."""
+    if callback.message is None:
+        await callback.answer("Документ недоступен в этом сообщении", show_alert=True)
+        return
 
     try:
-        ofert_path = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "..", "static", "ofert.md")
+        parts = telegram_text_parts(document_text(kind))
+        if not parts:
+            raise ValueError(f"Empty legal document: {kind}")
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Legal document text unavailable: kind=%s type=%s",
+            kind,
+            type(exc).__name__,
+        )
+        await callback.answer(
+            "Документ пока недоступен. Обратитесь в поддержку.",
+            show_alert=True,
+        )
+        return
+
+    await _safe_callback_answer(callback)
+    try:
+        await send_legal_parts(
+            callback.message, parts, get_legal_document_view_keyboard()
+        )
+    except Exception:
+        logger.exception("Failed to deliver legal document text: kind=%s", kind)
+        await callback.message.answer(
+            "Не удалось полностью показать документ. Повторите попытку позже.",
+            reply_markup=get_legal_document_view_keyboard(),
         )
 
-        # Попробуем сначала отправить файл как документ — это самый надёжный способ
-        try:
-            # Try to send the local file path directly. Avoid using InputFile
-            # class instantiation which may not be compatible with this aiogram
-            # version (causes "Can't instantiate abstract class InputFile").
-            await callback.message.answer_document(
-                document=ofert_path,
-                caption="📜 Публичная оферта",
-                reply_markup=get_partner_consent_keyboard(),
-            )
-            await callback.answer()
-            return
-        except Exception as e_doc:
-            logger.info(
-                "Sending offer as document failed, falling back to text: %s", e_doc
-            )
 
-        # Если отправка документа не удалась, попытаемся отправить текст по частям
-        with open(ofert_path, "r", encoding="utf-8") as f:
-            ofert_text = f.read()
+@router.callback_query(F.data.in_({"partner_offer", "more_public_offer"}))
+async def show_partner_offer(callback: types.CallbackQuery):
+    """Fallback legacy route; the higher-priority router handles the offer."""
+    await _show_legal_document(
+        callback,
+        kind="offer",
+        title="📜 Публичная оферта",
+    )
 
-        # Telegram имеет ограничение на длину сообщения (~4096 символов). Разделим на части.
-        max_len = 4000
-        parts = [
-            ofert_text[i : i + max_len] for i in range(0, len(ofert_text), max_len)
-        ]
 
-        # Отправляем части: для первой части пробуем отредактировать сообщение,
-        # для промежуточных частей отправляем просто текст (без клавиатуры),
-        # а клавиатуру с возможностью "Назад" и акцепта показываем только в последней части.
-        for idx, part in enumerate(parts):
-            try:
-                is_last = idx == len(parts) - 1
-                if idx == 0:
-                    try:
-                        # Пытаемся отредактировать существующее сообщение и сразу добавить клавиатуру
-                        await callback.message.edit_text(
-                            part,
-                            reply_markup=(
-                                get_partner_consent_keyboard() if is_last else None
-                            ),
-                            parse_mode="HTML",
-                        )
-                        # Если отредактировали и это не последняя часть, продолжим к следующей
-                        if not is_last:
-                            continue
-                        else:
-                            # Если это была единственная/последняя часть — всё готово
-                            break
-                    except Exception:
-                        # Не удалось отредактировать — отправим новое сообщение ниже
-                        pass
-
-                # Для всех отправляемых сообщений: добавляем клавиатуру ТОЛЬКО для последней части
-                if is_last:
-                    await callback.message.answer(
-                        part,
-                        reply_markup=get_partner_consent_keyboard(),
-                        parse_mode="HTML",
-                    )
-                else:
-                    await callback.message.answer(part, parse_mode="HTML")
-            except Exception as e_part:
-                logger.exception("Failed to send part of offer: %s", e_part)
-
-        await callback.answer()
-
-    except Exception as e:
-        logger.exception("Failed to load partner offer: %s", e)
-        await callback.answer("Не удалось загрузить оферту.", show_alert=True)
-
+@router.callback_query(F.data == "privacy_policy")
+async def show_privacy_policy(callback: types.CallbackQuery):
+    """Expose the approved full privacy policy as plain chat text."""
+    await _show_legal_document(
+        callback,
+        kind="privacy",
+        title="🔒 Политика конфиденциальности",
+    )
 
 async def render_partner_program(target, user_id: int):
     """Рендерит экран партнёрской программы."""
@@ -4318,7 +4325,8 @@ async def render_partner_program(target, user_id: int):
         "• Регистрируется и закрепляется за вами навсегда\n"
         "• После оплат рефералов начисляется денежное вознаграждение\n\n"
         "<b>2 уровень:</b>\n"
-        f"Ваш реферал привёл ещё рефералов. За все их покупки вам также начисляется денежное вознаграждение — <code>{stats['level2_percent']}%</code>.\n\n"
+        f"Ваш реферал привёл ещё рефералов. С их покупок начисляется вознаграждение по вашей ставке — <code>{stats['level2_percent']}%</code>.\n"
+        f"{'Для отдельных реферальных веток действуют индивидуальные ставки.' if stats.get('level2_has_branch_overrides') else ''}\n\n"
         f"• Вывод доступен после достижения минимальной суммы <code>{config.PARTNER_MIN_WITHDRAWAL_RUB:g}₽</code>\n"
         f"• Новый пользователь получает 🍌 <code>{stats['new_user_bonus']}</code> бананов при регистрации\n"
         f"• За реферала вам начисляется 🍌 <code>{stats['inviter_bonus']}</code> банана после его первой генерации, принятой сервисом в работу\n\n"
@@ -5353,13 +5361,16 @@ async def handle_motion_character_upload(message: types.Message, state: FSMConte
     image_bytes = await message.bot.download_file(file.file_path)
     image_data = image_bytes.read()
 
-    os.makedirs("static/uploads", exist_ok=True)
-    host = config.static_base_url.rstrip("/")
     fname = f"{uuid.uuid4().hex}.jpg"
-    fpath = f"static/uploads/{fname}"
-    with open(fpath, "wb") as f:
-        f.write(image_data)
-    v_image_url = f"{host}/uploads/{fname}"
+    from bot.services.media_storage import persist_upload_bytes
+
+    v_image_url = await asyncio.to_thread(
+        persist_upload_bytes,
+        fname,
+        image_data,
+        content_type="image/jpeg",
+        cache_control="private, max-age=0",
+    )
 
     await state.update_data(v_image_url=v_image_url)
     await message.answer(
@@ -5397,13 +5408,16 @@ async def handle_motion_video_upload(message: types.Message, state: FSMContext):
     video_bytes = await message.bot.download_file(file.file_path)
     video_data = video_bytes.read()
 
-    os.makedirs("static/uploads", exist_ok=True)
-    host = config.static_base_url.rstrip("/")
     fname = f"{uuid.uuid4().hex}.mp4"
-    fpath = f"static/uploads/{fname}"
-    with open(fpath, "wb") as f:
-        f.write(video_data)
-    v_video_url = f"{host}/uploads/{fname}"
+    from bot.services.media_storage import persist_upload_bytes
+
+    v_video_url = await asyncio.to_thread(
+        persist_upload_bytes,
+        fname,
+        video_data,
+        content_type="video/mp4",
+        cache_control="private, max-age=0",
+    )
 
     telegram_id = message.from_user.id
     user = await get_or_create_user(telegram_id)

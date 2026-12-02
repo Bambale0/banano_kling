@@ -32,7 +32,7 @@ export interface VideoRepeatReferenceSlots {
   /** Final server quotes for the retained Seedance quality, including video references. */
   duration_costs?: Record<string, number>
   pricing_quality?: '480p' | '720p'
-  images: Array<{ index: number; role: 'reference' | 'first_frame' | 'last_frame'; binding: 'fixed' | 'upload' }>
+  images: Array<{ index: number; role: 'reference' | 'first_frame' | 'last_frame'; binding: 'fixed' | 'upload' | 'choice' }>
   videos: Array<{ index: number; role: 'reference'; binding: 'fixed' | 'upload' }>
 }
 
@@ -67,6 +67,10 @@ export interface ImageModel {
   max_references: number
   qualities?: string[]
   quality_costs?: Record<string, number>
+  reference_unit_cost?: number
+  supports_layers?: boolean
+  supports_output_format?: boolean
+  supports_background?: boolean
   supports_nsfw_checker?: boolean
   supports_nsfw_mode?: boolean
 }
@@ -128,6 +132,7 @@ export interface PaymentPackage {
 }
 
 export type PaymentProvider =
+  | 'tribute'
   | 'telegram_stars'
   | 'yookassa'
   | 'lava'
@@ -163,6 +168,7 @@ export interface Task {
   status: TaskStatus
   result_url?: string | null
   result_urls?: string[]
+  layers_archive_url?: string | null
   created_at: string
   prompt_preview: string
   cost: number
@@ -221,10 +227,12 @@ export interface BootstrapResponse {
   prompt_repeat_balance_rub?: number
   prompt_repeat_total_rub?: number
   bot_username?: string
+  support_contact?: string
   telegram_chat_available?: boolean
   telegram_bot_start_required?: boolean
   credits: number
   is_admin: boolean
+  astro_facts_enabled?: boolean
   mini_app_url: string
   actions?: string[]
   payment_packages?: PaymentPackage[]
@@ -249,6 +257,8 @@ export interface TrendUserField {
   /** Optional author-curated values shown as one-tap choices in admin preview. */
   choices?: string[]
   image_choices?: { id: string; label: string; image_url: string }[]
+  /** Optional position of the original image to replace with a curated choice. */
+  image_slot_index?: number
   allow_custom_image?: boolean
 }
 
@@ -382,7 +392,8 @@ export interface FeedDeepLink {
 }
 
 export interface FeedComment {
-  id: number
+  // Legacy Telegram comment or actor-neutral VK comment (vk:<id>).
+  id: number | string
   gen_id: number
   text: string
   author: string
@@ -408,10 +419,12 @@ export interface AppState {
     promptRepeatBalanceRub?: number
     promptRepeatTotalRub?: number
     botUsername?: string
+    supportContact?: string
     telegramChatAvailable: boolean
     telegramBotStartRequired: boolean
     credits: number
     isAdmin: boolean
+    astroFactsEnabled?: boolean
   }
   imageModels: ImageModel[]
   videoModels: VideoModel[]

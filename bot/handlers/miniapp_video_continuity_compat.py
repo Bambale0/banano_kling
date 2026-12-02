@@ -28,6 +28,7 @@ from bot.video_repeat_reference_contract import (
     VideoRepeatContractError,
     effective_video_repeat_grant,
     foreign_video_repeat_task,
+    is_owned_personal_image_reference,
     merge_typed_video_inputs,
     parse_video_repeat_grant,
     source_request,
@@ -282,13 +283,45 @@ def _infer_scenario(request_data: dict[str, Any]) -> str:
     return "text"
 
 
-def enrich_video_repeat_body(body: dict[str, Any], source_task: dict[str, Any]) -> dict[str, Any]:
+def enrich_video_repeat_body(
+    body: dict[str, Any], source_task: dict[str, Any], *, allow_missing_seedance_frames: bool = False,
+) -> dict[str, Any]:
     owner = bool(source_task.get("_repeat_is_owner"))
+    requires_personal_photo = owner and any(
+        field.get("image_choices") for field in source_task.get("_repeat_choice_fields") or []
+    )
+    if requires_personal_photo:
+        # Owner media and author-curated pictures must never implicitly satisfy
+        # an ordinary user's own-photo requirement.
+        submitted_photos = _clean_list(body.get("reference_images"))
+        submitted_first = str(body.get("v_image_url") or "").strip()
+        if submitted_first:
+            submitted_photos.insert(0, submitted_first)
+        consumer = source_task.get("_repeat_consumer_telegram_id")
+        if not any(is_owned_personal_image_reference(url, consumer) for url in submitted_photos):
+            raise VideoRepeatReferenceError("Сначала добавьте своё фото для повтора.")
     if owner:
         # Ownership authorizes editing/reusing the original source independently
         # of permissions granted to other users.
         source_task = {**source_task, "feed_repeat_reference_selection": None, "feed_reference_selection": None}
-        return _enrich_legacy_video_repeat_body(body, source_task)
+        normalized = _enrich_legacy_video_repeat_body(body, source_task)
+        if requires_personal_photo:
+            # Validate the actual provider primary after scenario/alias resolution.
+            # A conflicting v_image_url must not authorize a foreign multimodal Image1.
+            images = _clean_list(normalized.get("reference_images"))
+            primary = str(normalized.get("v_image_url") or "").strip()
+            if str(normalized.get("v_model") or "") == "seedance_2_5":
+                scenario = str(normalized.get("seedance25_scenario") or "")
+                if scenario in {"first_frame", "first_last"}:
+                    primary = str(normalized.get("seedance25_first_frame_url") or "").strip()
+                elif scenario == "multimodal":
+                    primary = images[0] if images else ""
+            if not primary and images:
+                primary = images[0]
+            if (not is_owned_personal_image_reference(primary, consumer)
+                    or _resolve_repeat_source(primary, submitted_photos) is None):
+                raise VideoRepeatReferenceError("Сначала добавьте своё фото для повтора.")
+        return normalized
     try:
         grant = parse_video_repeat_grant(source_task.get("feed_repeat_reference_selection"))
         if grant is None:
@@ -299,7 +332,9 @@ def enrich_video_repeat_body(body: dict[str, Any], source_task: dict[str, Any]) 
             "feed_repeat_reference_selection": None, "feed_reference_selection": None,
         }
         normalized = _enrich_legacy_video_repeat_body(body, source_metadata)
-        return merge_typed_video_inputs(source_task, body, normalized)
+        return merge_typed_video_inputs(
+            source_task, body, normalized, allow_missing_seedance_frames=allow_missing_seedance_frames,
+        )
     except VideoRepeatContractError as exc:
         raise VideoRepeatReferenceError(str(exc)) from exc
 
@@ -474,8 +509,23 @@ def _enrich_legacy_video_repeat_body(
             )
             or ""
         ).strip().lower()
-        if restored_scenario:
-            normalized["seedance25_scenario"] = restored_scenario
+        if not restored_scenario:
+            # Pre-dedicated Seedance tasks used generic v_type and saved only
+            # v_image_url. Without translating it, public Seedance defaults
+            # to text (drops the first frame) or incorrectly to multimodal.
+            # Infer only from author-owned server metadata, never from
+            # visitor-supplied scenario or unverified files.
+            original_images = _first_list(request_data, _REPEAT_LIST_ALIASES["reference_images"])
+            original_videos = _first_list(request_data, _REPEAT_LIST_ALIASES["v_reference_videos"])
+            original_audio = _first_list(request_data, _REPEAT_LIST_ALIASES["seedance25_reference_audio_urls"])
+            original_first = _first_value(request_data, _REPEAT_SCALAR_ALIASES["v_image_url"])
+            if original_images or original_videos or original_audio:
+                restored_scenario = "multimodal"
+            elif original_first:
+                restored_scenario = "first_frame"
+            else:
+                restored_scenario = "text"
+        normalized["seedance25_scenario"] = restored_scenario
 
         if restored_scenario == "first_frame" and explicit_reference_images:
             normalized["seedance25_first_frame_url"] = explicit_reference_images[0]
@@ -567,6 +617,22 @@ def _active_video_reference_urls(body: dict[str, Any]) -> list[str]:
     ])
 
 
+def _use_available_seedance_frames(body: dict[str, Any], missing: list[str]) -> bool:
+    """Build a valid provider mode from the frames left after authorization."""
+    scenario = body.get("seedance25_scenario")
+    if scenario not in {"first_frame", "first_last"}:
+        return False
+    first = body.get("seedance25_first_frame_url")
+    last = body.get("seedance25_last_frame_url")
+    if not first or first in missing:
+        body.update(seedance25_scenario="text", v_type="text", v_image_url=None,
+                    seedance25_first_frame_url=None, seedance25_last_frame_url=None,
+                    reference_images=[])
+    elif scenario == "first_last" and (not last or last in missing):
+        body.update(seedance25_scenario="first_frame", v_type="imgtxt", seedance25_last_frame_url=None)
+    return scenario != body["seedance25_scenario"]
+
+
 async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) -> dict[str, Any]:
     source_id = _source_id(body)
     if not source_id:
@@ -602,9 +668,21 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
     source_task = {**source_task, "_repeat_consumer_telegram_id": _telegram_id, "_repeat_is_owner": (
         source_task.get("user_id") == context["user"].id and not generation_has_private_recipe(source_task)
     )}
+    # The same private catalog revision drives the public choices, typed slots
+    # and provider payload. No owner's source URL is added to the public DTO.
+    if miniapp_module._repeat_personalization_allowed(_telegram_id):
+        source_task["_repeat_choice_fields"] = await miniapp_module.get_repeat_fields(source_id)
     # Only this authenticated boundary can authorize the owner's legacy reuse.
     # Foreign repeats retain only explicit typed or validated historical slots.
     # Every other source slot requires a caller-supplied replacement.
+    source_data = source_request(source_task)
+    frames_optional = (
+        source_task.get("model") == "seedance_2_5"
+        and _infer_scenario(source_data) in {"first_frame", "first_last", "imgtxt"}
+        and all(data.get(flag, False) is False for data in (body, source_data)
+                for flag in ("identityTransfer", "seedance25_identity_transfer", "seedance25_video_editing"))
+        and not any(field.get("image_choices") for field in source_task.get("_repeat_choice_fields") or [])
+    )
     try:
         # The dedicated identity form owns its inputs, including omissions and
         # empty lists. Its own validator must never inherit legacy author media
@@ -618,9 +696,16 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
         consumer_task = source_task if source_task["_repeat_is_owner"] else foreign_video_repeat_task(
             source_task, retain_legacy_selection=not legacy_identity,
         )
-        enriched = enrich_video_repeat_body(body, consumer_task)
+        enriched = enrich_video_repeat_body(body, consumer_task, allow_missing_seedance_frames=frames_optional)
     except VideoRepeatContractError as exc:
         raise VideoRepeatReferenceError(str(exc)) from exc
+    missing_frames: list[str] | None = None
+    if (frames_optional and enriched.get("v_model") == "seedance_2_5"
+            and enriched.get("seedance25_scenario") in {"first_frame", "first_last"}):
+        missing_frames = missing_local_upload_sources(_active_video_reference_urls(enriched))
+        if _use_available_seedance_frames(enriched, missing_frames):
+            logger.info("Seedance repeat frame fallback: source_generation_id=%s scenario=%s",
+                        source_id, enriched["seedance25_scenario"])
     # This authenticated boundary wraps both legacy video handlers and the
     # separate Seedance 2.5 endpoint. Compose once from the original client
     # changes, keeping the author's base server-side just like photo remixes.
@@ -632,6 +717,7 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
         if first_image:
             repeat_images = [first_image, *[url for url in repeat_images if url != first_image]]
         initial_images = list(repeat_images)
+        chosen_indices = enriched.pop("_repeat_choice_image_indices", None)
         from bot.repeat_personalization import repeat_image_mode_supported
 
         choice_mode_supported = repeat_image_mode_supported({
@@ -644,7 +730,30 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
             telegram_id=_telegram_id,
             image_references=repeat_images,
             image_choices_supported=choice_mode_supported,
+            image_indices=chosen_indices,
         )
+        personal_photo_url = enriched.pop("_repeat_personal_photo_url", None)
+        if personal_photo_url:
+            if personal_photo_url not in repeat_images:
+                raise ValueError("Личное фото для повтора не найдено. Загрузите его заново.")
+            # Append-only source positions are preserved: an extra user face is
+            # always after the author's fixed/choice source inputs, never ahead.
+            personal_index = repeat_images.index(personal_photo_url) + 1
+            source_prompt += (
+                f"\n\nPersonal identity: use @Image{personal_index} as the"
+                " face and appearance reference for the person in this video."
+            )
+        model_meta = miniapp_module._find_video_model_meta(
+            str(enriched.get("v_model") or source_task.get("model") or ""),
+        )
+        image_limit = int((model_meta or {}).get("max_image_references") or 0)
+        if image_limit and len(repeat_images) > image_limit:
+            # Seedance adapters would otherwise silently truncate the final
+            # image, while the prompt would still reference its @ImageN index.
+            raise ValueError(
+                f"Слишком много фотографий для повтора (максимум {image_limit}). "
+                "Откройте другую публикацию или попросите автора уменьшить число вариантов."
+            )
         if repeat_images != initial_images:
             enriched["reference_images"] = repeat_images
     except miniapp_module.RepeatPersonalizationAccessError as exc:
@@ -653,7 +762,8 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
         raise web.HTTPBadRequest(reason=str(exc)) from exc
     enriched["prompt"] = compose_feed_remix_prompt(source_prompt, body.get("prompt"))
     active_media = _active_video_reference_urls(enriched)
-    if missing_local_upload_sources(active_media):
+    if (any(source in missing_frames for source in active_media) if missing_frames is not None
+            else missing_local_upload_sources(active_media)):
         raise VideoRepeatReferenceError(
             "Один или несколько референсов для повтора больше недоступны. "
             "Загрузите недостающие файлы или откройте другую публикацию."
@@ -665,6 +775,11 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
             "source_id": source_id, "viewer_user_id": context["user"].id,
             "snapshot": _video_repeat_snapshot(source_task), "active_media": active_media,
         }
+        if "repeat_user_values" in body:
+            authorization["personalization_hash"] = hashlib.sha256(json.dumps(
+                source_task.get("_repeat_choice_fields") or [], sort_keys=True,
+                ensure_ascii=False,
+            ).encode()).hexdigest()
         request._video_repeat_guard = authorization
         if not legacy_identity and effective_video_repeat_grant(source_task) is not None:
             request._video_repeat_authorization = authorization
@@ -782,6 +897,13 @@ async def verify_video_repeat_before_charge(request: web.Request) -> web.Respons
             raise VideoRepeatReferenceError("Разрешение на повтор изменилось. Откройте публикацию заново.")
         if missing_local_upload_sources(authorization["active_media"]):
             raise VideoRepeatReferenceError("Референсы для повтора больше недоступны.")
+        if authorization.get("personalization_hash"):
+            current_fields = await miniapp_module.get_repeat_fields(authorization["source_id"])
+            field_hash = hashlib.sha256(json.dumps(
+                current_fields, sort_keys=True, ensure_ascii=False,
+            ).encode()).hexdigest()
+            if field_hash != authorization["personalization_hash"]:
+                raise VideoRepeatReferenceError("Варианты повтора изменились. Откройте публикацию заново.")
     except Exception as exc:  # noqa: BLE001 - fail closed without disclosing source details
         logger.warning(
             "Video repeat consent recheck rejected: source_generation_id=%s error_type=%s",
@@ -860,10 +982,12 @@ def _video_remix_link(payload: dict[str, Any]) -> str:
         link = str(raw or "").strip()
         if not link:
             continue
-        if "startapp=remix_" in link:
+        if "startapp=remix_" in link or "#remix_" in link:
             return link
         if "startapp=feed_" in link:
             return link.replace("startapp=feed_", "startapp=remix_", 1)
+        if "#feed_" in link:
+            return link.replace("#feed_", "#remix_", 1)
     return ""
 
 

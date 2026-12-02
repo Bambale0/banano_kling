@@ -1,21 +1,91 @@
 import type { Metadata, Viewport } from 'next'
 import { BRAND_DESCRIPTION, BRAND_NAME } from '@/lib/brand'
+import { containsAccountLink } from '@/lib/account-launch-security'
 import './globals.css'
 
 const telegramBootstrapScript = `
 (function () {
+  // Public login is not a Telegram WebView: do not dispatch host events or
+  // request fullscreen while a visitor is choosing an authentication method.
+  var loginPath = window.location.pathname;
+  if (loginPath === '/login' || loginPath === '/login/' || loginPath === '/mini-app/login' || loginPath === '/mini-app/login/') return;
   var attempts = 0;
+  var fullscreenRequested = false;
+  var vkLaunch = ${JSON.stringify(process.env.NEXT_PUBLIC_MINIAPP_PLATFORM === 'vk')} || new URLSearchParams(window.location.search).has('vk_app_id') || new URLSearchParams(window.location.search).has('vk_user_id');
+  var containsAccountLink = ${containsAccountLink.toString()};
+
+  function postVkInit() {
+    // Keep the pre-hydration transport compatible with VK Bridge so the host
+    // can dismiss its native loader before the React bundle starts.
+    var handler = 'VKWebAppInit';
+    var params = {};
+
+    try {
+      if (window.AndroidBridge && typeof window.AndroidBridge[handler] === 'function') {
+        window.AndroidBridge[handler](JSON.stringify(params));
+        return;
+      }
+    } catch (e) {}
+
+    try {
+      var iosHandler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[handler];
+      if (iosHandler && typeof iosHandler.postMessage === 'function') {
+        iosHandler.postMessage(params);
+        return;
+      }
+    } catch (e) {}
+
+    try {
+      if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ handler: handler, params: params }));
+        return;
+      }
+    } catch (e) {}
+
+    if (window.parent && typeof window.parent.postMessage === 'function') {
+      try {
+        window.parent.postMessage({
+          handler: handler,
+          params: params,
+          type: 'vk-connect',
+          connectVersion: '3.0.2'
+        }, '*');
+      } catch (e) {}
+    }
+  }
 
   try {
     window.__BANANO_INITIAL_LAUNCH__ = {
       hash: window.location.hash || '',
       search: window.location.search || ''
     };
-    if (window.sessionStorage) {
+    if (window.sessionStorage && !vkLaunch && !containsAccountLink(window.location.hash + window.location.search)) {
       window.sessionStorage.setItem('__banano_initial_hash', window.location.hash || '');
       window.sessionStorage.setItem('__banano_initial_search', window.location.search || '');
+    } else if (window.sessionStorage) {
+      window.sessionStorage.removeItem('__banano_initial_hash');
+      window.sessionStorage.removeItem('__banano_initial_search');
+      window.sessionStorage.removeItem('__banano_tg_init_data');
     }
   } catch (e) {}
+
+  if (vkLaunch) {
+    // Runs before Next.js chunks and React. Never send raw signed VK launch
+    // params, identity or tokens in this early diagnostic request.
+    try {
+      var body = JSON.stringify({ event: 'vk-html-ready', href: window.location.pathname || '/' });
+      var endpoint = '/mini-app/api/client-log';
+      var sent = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && typeof Blob !== 'undefined') {
+        sent = navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }));
+      }
+      if (!sent && typeof fetch === 'function') {
+        fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () {});
+      }
+    } catch (e) {}
+    postVkInit();
+    return;
+  }
 
   function postTelegramEvent(eventType, eventData) {
     if (eventData === undefined) {
@@ -62,6 +132,14 @@ const telegramBootstrapScript = `
     if (webApp) {
       try { if (webApp.ready) webApp.ready(); } catch (e) {}
       try { if (webApp.expand) webApp.expand(); } catch (e) {}
+      // Telegram 8.0+: request real fullscreen once, before React hydration.
+      // expand() remains the fallback for older clients and desktop.
+      if (!fullscreenRequested && !webApp.isFullscreen &&
+          typeof webApp.requestFullscreen === 'function') {
+        fullscreenRequested = true;
+        window.__BANANO_FULLSCREEN_REQUESTED__ = true;
+        try { webApp.requestFullscreen(); } catch (e) {}
+      }
     }
 
     postTelegramEvent('web_app_ready');
@@ -118,7 +196,7 @@ export default function RootLayout({
   return (
     <html lang="ru" className="bg-background">
       <head>
-        <script defer src="/mini-app/telegram-web-app.js" />
+        {process.env.NEXT_PUBLIC_MINIAPP_PLATFORM !== 'vk' && <script defer src={`${process.env.NEXT_PUBLIC_MINIAPP_BASE_PATH?.replace(/\/$/, '') ?? '/mini-app'}/telegram-web-app.js`} />}
         <script
           id="telegram-early-ready"
           dangerouslySetInnerHTML={{ __html: telegramBootstrapScript }}
@@ -130,3 +208,4 @@ export default function RootLayout({
     </html>
   )
 }
+

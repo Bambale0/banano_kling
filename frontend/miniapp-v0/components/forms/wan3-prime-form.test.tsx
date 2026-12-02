@@ -60,13 +60,13 @@ test('duration uses a seconds slider and a separate Auto switch that restores ma
 test('edit source, mixed references, false and zero survive quote and explicit start', async () => {
   render(<Wan3PrimeForm credits={1000} />)
   fireEvent.click(screen.getByRole('button', { name: 'Редактирование видео' }))
-  await upload('Загрузить исходное видео (Video1)', 'source.mp4', 'video/mp4')
+  await upload('Загрузить исходное видео', 'source.mp4', 'video/mp4')
   await upload('Загрузить фото-референсы', 'face.png', 'image/png')
   await upload('Загрузить аудио-референсы', 'voice.mp3', 'audio/mpeg')
   fireEvent.change(screen.getByLabelText('Дополнительный источник'), { target: { value: 'file' } })
   await upload('Загрузить документ', 'brief.pdf', 'application/pdf')
   fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: 'Изменить одежду, сохранить движения.' } })
-  fireEvent.change(screen.getByLabelText('Seed Wan'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Вариант результата Wan'), { target: { value: '0' } })
   fireEvent.click(screen.getByLabelText('Аудио в результате'))
   fireEvent.click(screen.getByRole('switch', { name: 'Auto: длительность Wan' }))
   fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
@@ -101,7 +101,7 @@ test('settings change invalidates approved quote and network retry retains idemp
   fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: 'Рассвет.' } })
   fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Запустить Wan' })).toBeEnabled())
-  fireEvent.change(screen.getByLabelText('Seed Wan'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Вариант результата Wan'), { target: { value: '0' } })
   expect(screen.getByRole('button', { name: 'Запустить Wan' })).toBeDisabled()
   fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
   await waitFor(() => expect(quoteWan3Prime).toHaveBeenCalledTimes(2))
@@ -137,12 +137,12 @@ test('shared edit asks only for replacement slots and preserves private Video1 o
       { key: 'audio:0', kind: 'audio', role: 'reference', index: 0, binding: 'upload' },
     ] })
   render(<Wan3PrimeForm credits={1000} publicationSourceId={42} />)
-  await screen.findByLabelText('Загрузить Image1')
-  expect(screen.queryByLabelText('Загрузить исходное видео (Video1)')).not.toBeInTheDocument()
+  await screen.findByLabelText('Загрузить Фото 1')
+  expect(screen.queryByLabelText('Загрузить исходное видео')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'По тексту' })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Рассчитать стоимость' })).toBeDisabled()
-  await upload('Загрузить Image1', 'my-face.png', 'image/png')
-  await upload('Загрузить Audio1', 'my-sound.mp3', 'audio/mpeg')
+  await upload('Загрузить Фото 1', 'my-face.png', 'image/png')
+  await upload('Загрузить Аудио 1', 'my-sound.mp3', 'audio/mpeg')
   fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
   await waitFor(() => expect(quoteWan3Prime).toHaveBeenCalledTimes(1))
   const sent = (quoteWan3Prime as jest.Mock).mock.calls[0][0].recipe
@@ -225,7 +225,7 @@ test('repeated initial recipe restoration switches the visible optional source a
 test('manual slider endpoints invalidate quotes and unknown source duration remains server-validated', async () => {
   render(<Wan3PrimeForm credits={1000} />)
   fireEvent.click(screen.getByRole('button', { name: 'Редактирование видео' }))
-  await upload('Загрузить исходное видео (Video1)', 'Видео.mov', 'video/quicktime')
+  await upload('Загрузить исходное видео', 'Видео.mov', 'video/quicktime')
   fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: 'Сохранить движения.' } })
   const slider = screen.getByRole('slider', { name: 'Длительность Wan' })
   expect(slider).toHaveAttribute('max', '30')
@@ -289,6 +289,34 @@ test('photo failure and retry stay visible beside the input with the original Cy
   expect(field.queryByRole('status')).not.toBeInTheDocument()
   expect(uploadWan3PrimeReference).toHaveBeenCalledTimes(2)
   expect((uploadWan3PrimeReference as jest.Mock).mock.calls[1][1].name).toBe('Фото.jpg')
+})
+
+test('unreadable iOS picker photo must be reselected, never retried with the stale handle', async () => {
+  render(<Wan3PrimeForm credits={1000} />)
+  fireEvent.click(screen.getByRole('button', { name: 'По референсам' }))
+  const field = within(screen.getByRole('region', { name: 'Фото-референсы' }))
+  const input = field.getByLabelText('Загрузить фото-референсы') as HTMLInputElement
+  const stale = new File(['photo'], 'old.png', { type: 'image/png' })
+  Object.defineProperty(stale, 'arrayBuffer', { value: jest.fn().mockRejectedValue(new Error('Native picker handle expired')) })
+  const readerSpy = jest.spyOn(FileReader.prototype, 'readAsArrayBuffer').mockImplementation(function (this: FileReader) {
+    this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>)
+  })
+  try {
+    fireEvent.change(input, { target: { files: [stale] } })
+    expect(await field.findByRole('alert')).toHaveTextContent('Выберите его заново')
+    expect(field.queryByRole('button', { name: 'Повторить загрузку' })).not.toBeInTheDocument()
+    expect(field.getByRole('button', { name: 'Выбрать фото заново' })).toBeEnabled()
+    expect(input).toBeEnabled()
+    expect(uploadWan3PrimeReference).not.toHaveBeenCalled()
+  } finally {
+    readerSpy.mockRestore()
+  }
+
+  fireEvent.change(input, { target: { files: [new File(['fresh'], 'new.png', { type: 'image/png' })] } })
+  await field.findByText('new.png')
+  expect(field.queryByRole('alert')).not.toBeInTheDocument()
+  expect(field.queryByRole('button', { name: 'Выбрать фото заново' })).not.toBeInTheDocument()
+  expect(uploadWan3PrimeReference).toHaveBeenCalledTimes(1)
 })
 
 test('multi-file retry uploads only the unfinished files, preserving the accepted video once', async () => {
@@ -536,12 +564,12 @@ test('published Wan result repeats this video with its own edits, not the origin
   api.fetchWan3PrimeRepeatPlan.mockResolvedValue(published)
   render(<Wan3PrimeForm credits={1000} model="wan_3" publicationSourceId={315600} />)
   await waitFor(() => expect(api.fetchWan3PrimeRepeatPlan).toHaveBeenCalledWith(315600, expect.anything()))
-  await screen.findByLabelText('Загрузить Image1')
+  await screen.findByLabelText('Загрузить Фото 1')
   expect(api.fetchWan3PrimeTrendPlan).not.toHaveBeenCalled()
   expect(screen.getByLabelText('Длительность Wan')).toHaveValue('11')
-  expect(screen.getByLabelText('Seed Wan')).toHaveValue(73)
-  await upload('Загрузить Image1', 'own-person.jpg', 'image/jpeg')
-  await upload('Загрузить Video1', 'own-video.mp4', 'video/mp4')
+  expect(screen.getByLabelText('Вариант результата Wan')).toHaveValue(73)
+  await upload('Загрузить Фото 1', 'own-person.jpg', 'image/jpeg')
+  await upload('Загрузить Видео 1', 'own-video.mp4', 'video/mp4')
   fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
   await waitFor(() => expect(quoteWan3Prime).toHaveBeenCalled())
   const outbound = (quoteWan3Prime as jest.Mock).mock.calls.at(-1)[0].recipe
@@ -610,4 +638,45 @@ test('all photos in one selection are prepared before the first network upload',
   await screen.findByText('second.jpg')
   expect(uploadWan3PrimeReference).toHaveBeenCalledTimes(2)
   spies.forEach(spy => expect(spy).not.toHaveBeenCalled())
+})
+
+
+test('WAN visitor uploads only a face when car outfit cake are configured as curated choices', async () => {
+  ;(fetchWan3PrimeRepeatPlan as jest.Mock).mockResolvedValue({
+    ok: true, source_feed_gen_id: 42, repeat_plan_hash: 'curated-repeat',
+    recipe: {
+      model: 'wan_3_prime', scenario: 'reference', prompt: '',
+      duration: 5, aspect_ratio: '9:16', resolution: '720P',
+      audio: true, nsfw_checker: false,
+    },
+    slots: [
+      { key: 'image:0', kind: 'image', role: 'reference', index: 0, binding: 'upload' },
+      { key: 'image:1', kind: 'image', role: 'reference', index: 1, binding: 'choice' },
+      { key: 'image:2', kind: 'image', role: 'reference', index: 2, binding: 'choice' },
+      { key: 'image:3', kind: 'image', role: 'reference', index: 3, binding: 'choice' },
+    ],
+    repeat_user_fields: ['Машина', 'Одежда', 'Торт'].map((label, index) => ({
+      key: ['car', 'outfit', 'cake'][index], label, type: 'text',
+      required: true, image_choices: [{
+        id: ['car', 'outfit', 'cake'][index], label: `Вариант ${label}`,
+        image_url: `https://catalog.test/${index}.jpg`,
+      }],
+    })),
+  })
+  render(<Wan3PrimeForm credits={1000} publicationSourceId={42} />)
+  await screen.findByLabelText('Загрузить Фото 1')
+  expect(screen.queryByLabelText('Загрузить Фото 2')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Загрузить Фото 3')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Загрузить Фото 4')).not.toBeInTheDocument()
+  for (const name of ['Машина', 'Одежда', 'Торт']) {
+    fireEvent.click(screen.getByRole('button', { name: `Вариант ${name}` }))
+  }
+  expect(screen.getByRole('button', { name: 'Рассчитать стоимость' })).toBeDisabled()
+  await upload('Загрузить Фото 1', 'face.jpg', 'image/jpeg')
+  fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
+  await waitFor(() => expect(quoteWan3Prime).toHaveBeenCalledTimes(1))
+  expect((quoteWan3Prime as jest.Mock).mock.calls[0][0].recipe).toMatchObject({
+    repeat_replacements: { 'image:0': 'https://owned.test/face.jpg' },
+    repeat_user_values: { car: 'car', outfit: 'outfit', cake: 'cake' },
+  })
 })

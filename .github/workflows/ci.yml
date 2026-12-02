@@ -11,7 +11,10 @@ permissions:
   statuses: write
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A stale job for an older PR revision must not block current required
+  # checks. Keep concurrency and cancellation for reruns of the SAME SHA,
+  # with all required lint, regression, browser and Docker gates unchanged.
+  group: ci-v4-${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -129,6 +132,20 @@ jobs:
     timeout-minutes: 45
     outputs:
       passed: ${{ steps.result.outputs.passed }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: astro_ci
+          POSTGRES_PASSWORD: astro_ci
+          POSTGRES_DB: astro_paid_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U astro_ci -d astro_paid_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -150,23 +167,9 @@ jobs:
           pip install --quiet -r requirements.txt
           python -m pip check
 
-      - name: Install media validation tools
-        timeout-minutes: 5
-        run: |
-          set -Eeuo pipefail
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            for source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
-              [ -f "$source" ] || continue
-              sudo sed -i \
-                -e 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
-                -e 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
-                -e 's|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' "$source"
-            done
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y ffmpeg
-          fi
-          ffmpeg -version | sed -n '1p'
-          ffprobe -version | sed -n '1p'
+      - name: Install verified FFmpeg and FFprobe for media regression
+        timeout-minutes: 8
+        run: bash scripts/ci/install-verified-ffmpeg.sh
 
       - name: Run full safe regression suite
         id: full_suite
@@ -177,6 +180,16 @@ jobs:
             -m "not live_smoke" \
             -v \
             --tb=short | tee full-pytest-output.txt
+
+      - name: Run isolated PostgreSQL Astro payment concurrency
+        id: astro_paid_pg
+        env:
+          DATABASE_URL: postgresql://astro_ci:astro_ci@127.0.0.1:5432/astro_paid_ci
+          ASTRO_PAID_PG_TEST: '1'
+          BANANO_SKIP_PROJECT_ENV: '1'
+          BANANO_DISABLE_FILE_LOGGING: '1'
+          BOT_TOKEN: '123456:TEST_TOKEN_FOR_CI_ONLY'
+        run: python scripts/astro_paid_postgres_smoke.py
 
       - name: Upload full pytest diagnostics
         if: steps.full_suite.outcome == 'failure'
@@ -195,11 +208,13 @@ jobs:
           SETUP: ${{ steps.setup_python.outcome }}
           DEPENDENCIES: ${{ steps.dependencies.outcome }}
           TESTS: ${{ steps.full_suite.outcome }}
+          ASTRO_PAID_PG: ${{ steps.astro_paid_pg.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
             && [ "$SETUP" = success ] \
             && [ "$DEPENDENCIES" = success ] \
-            && [ "$TESTS" = success ]; then
+            && [ "$TESTS" = success ] \
+            && [ "$ASTRO_PAID_PG" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           else
             echo "passed=false" >> "$GITHUB_OUTPUT"
@@ -208,6 +223,10 @@ jobs:
   miniapp_e2e:
     name: GitHub runner — Mini App browser E2E
     runs-on: ubuntu-24.04
+    # Match the locked frontend Playwright version; browsers and signed OS
+    # libraries are preinstalled, so apt mirror outages cannot block E2E.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
     needs: [lint, test]
     if: >-
       ${{
@@ -235,26 +254,28 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/miniapp-v0/package-lock.json
 
+      - name: Pin npm CLI with current audit client
+        run: npm install --global npm@12.0.2
+
       - name: Install locked Mini App dependencies
         id: dependencies
         run: npm ci
+
+      - name: Verify private security fix and original upstream advisories
+        working-directory: frontend/miniapp-v0
+        run: npm run security:picomatch
 
       - name: Build production Mini App export
         id: build
         run: npm run build
 
-      - name: Use Ubuntu archive for browser dependencies
-        run: |
-          set -Eeuo pipefail
-          for source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
-            [ -f "$source" ] || continue
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
-          done
+      - name: Verify apt mirror fallback fixture
+        run: bash ../../scripts/ci/test-prepare-ubuntu-apt.sh
 
-      - name: Install Chromium and WebKit runtimes
+      - name: Verify matching Chromium and WebKit runtimes
         id: chromium
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium webkit
+        run: npx playwright install chromium webkit
 
       - name: Prepare mounted static export
         id: prepare
@@ -266,14 +287,20 @@ jobs:
       - name: Run critical browser E2E flows
         id: browser_e2e
         run: |
+          node e2e/landing-login.mjs
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs
+          node e2e/reference-picker.mjs
+            node e2e/vk-chat-delivery.mjs
           node e2e/trend-category-showcase.mjs
+          node e2e/astro-reports.mjs
+          node e2e/astro-paid-reports.mjs
           node e2e/trend-share-clipboard.mjs
           node e2e/hidden-repeat-prompt.mjs
           node e2e/video-repeat-reference-slots.mjs
           node e2e/bot-start-gate.mjs
           node e2e/bot-start-media-targets.mjs
+          BOT_WRITE_NATIVE_E2E=1 node e2e/bot-start-media-targets.mjs
           node e2e/bot-start-genjutsu.mjs
           node e2e/creator-tariff.mjs
           node e2e/kling4.mjs
@@ -455,8 +482,12 @@ jobs:
   publish_status:
     name: Publish CI commit status
     needs: [lint, test, miniapp_e2e, docker_image]
+    # Publish for same-repository PR heads as well as protected-branch pushes.
+    # The required status belongs to the actual PR head, not the synthetic merge SHA.
     if: >-
-      ${{ always() && github.event_name == 'push' }}
+      ${{ always() && (github.event_name == 'push' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -467,6 +498,7 @@ jobs:
       - name: Publish tanya/ci status
         env:
           GH_TOKEN: ${{ github.token }}
+          STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           E2E_RESULT: ${{ needs.miniapp_e2e.result }}
@@ -485,7 +517,7 @@ jobs:
           fi
 
           gh api --method POST \
-            "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            "repos/${GITHUB_REPOSITORY}/statuses/${STATUS_SHA}" \
             -f state="$state" \
             -f context='tanya/ci' \
             -f description="$description" \

@@ -28,6 +28,9 @@ from bot.services.neironych_seedance_admin_service import (
     NeironychSeedanceAdminService,
     neironych_seedance_admin_service,
 )
+from bot.services.telegram_video_geometry import (
+    video_preview_dimensions as _video_preview_dimensions,
+)
 
 router = Router(name="admin_seedance_test_lab")
 logger = logging.getLogger(__name__)
@@ -500,13 +503,30 @@ async def _send_result(
                 f"Request ID: <code>{html.escape(request_id)}</code>"
             )
             delivery_method = "video"
+            dimensions = await asyncio.to_thread(_video_preview_dimensions, path)
+            if dimensions is None:
+                logger.warning(
+                    "Seedance admin video preview dimensions unavailable: request_id=%s",
+                    request_id,
+                )
+            video_kwargs = (
+                {"width": dimensions[0], "height": dimensions[1]}
+                if dimensions is not None else {}
+            )
+            telegram_dimensions = None
             try:
-                await bot.send_video(
+                sent_message = await bot.send_video(
                     chat_id=chat_id,
                     video=FSInputFile(path),
                     caption=caption,
                     parse_mode="HTML",
+                    **video_kwargs,
                 )
+                if isinstance(getattr(sent_message, "video", None), types.Video):
+                    telegram_dimensions = (
+                        sent_message.video.width,
+                        sent_message.video.height,
+                    )
             except TelegramAPIError:
                 delivery_method = "document"
                 await bot.send_document(
@@ -518,11 +538,13 @@ async def _send_result(
             _DELIVERED_REQUEST_IDS.add(request_id)
             logger.info(
                 "Seedance admin test delivered: chat_id=%s request_id=%s "
-                "model=%s method=%s",
+                "model=%s method=%s preview_dimensions=%s telegram_dimensions=%s",
                 chat_id,
                 request_id,
                 model,
                 delivery_method,
+                dimensions,
+                telegram_dimensions,
             )
         finally:
             Path(path).unlink(missing_ok=True)

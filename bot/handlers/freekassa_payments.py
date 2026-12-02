@@ -220,6 +220,10 @@ def _provider_keyboard(
     lava: bool,
 ) -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
+    if lava:
+        builder.button(
+            text="💳 Lava.top", callback_data=f"buy_lava_{package_id}"
+        )
     if freekassa:
         builder.button(
             text="↩️ Резерв · KASSA",
@@ -233,10 +237,6 @@ def _provider_keyboard(
         builder.button(
             text="₿ Криптовалюта (CryptoBot)",
             callback_data=f"buy_crypto_{package_id}",
-        )
-    if lava:
-        builder.button(
-            text="💳 Lava", callback_data=f"buy_lava_{package_id}"
         )
     builder.button(text="◀️ Назад", callback_data="menu_topup")
     builder.adjust(1)
@@ -259,10 +259,6 @@ def _confirmation_keyboard(
 
 def _freekassa_method_keyboard(package_id: str) -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(
-        text="💳 Карта РФ — KASSA",
-        callback_data=f"freekassa_card_{package_id}",
-    )
     builder.button(
         text="⚡ СБП — KASSA",
         callback_data=f"freekassa_sbp_{package_id}",
@@ -657,7 +653,9 @@ async def _reconcile_loop(app: web.Application) -> None:
             )
             if results:
                 logger.info(
-                    "FreeKassa reconcile: checked=%s completed=%s failed=%s pending=%s",
+                    "FreeKassa reconcile: checked=%s completed=%s failed=%s pending=%s "
+                    "unverified_lookup=%s verification_failed=%s paid_unhandled=%s "
+                    "fresh_checked=%s history_checked=%s lookup_reasons=%s",
                     len(results),
                     sum(
                         item.get("action") in {"completed", "already_completed"}
@@ -665,6 +663,13 @@ async def _reconcile_loop(app: web.Application) -> None:
                     ),
                     sum(item.get("action") == "failed" for item in results),
                     sum(item.get("action") == "still_pending" for item in results),
+                    sum(item.get("action") == "not_found" for item in results),
+                    sum(item.get("action") == "verification_failed" for item in results),
+                    sum(item.get("action") == "paid_unhandled" for item in results),
+                    sum(item.get("scan_lane") == "fresh" for item in results),
+                    sum(item.get("scan_lane") == "history" for item in results),
+                    {reason: sum(item.get("lookup_reason") == reason for item in results)
+                     for reason in sorted({item["lookup_reason"] for item in results if "lookup_reason" in item})},
                 )
         except asyncio.CancelledError:
             raise

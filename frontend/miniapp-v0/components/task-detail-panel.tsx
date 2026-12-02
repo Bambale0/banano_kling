@@ -1,5 +1,8 @@
 'use client'
+
+import { personalizationError } from '@/lib/personalization-errors'
 import { GenjutsuButton } from './genjutsu-entry'
+import { VkChatDelivery } from './vk-chat-delivery'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
@@ -85,11 +88,15 @@ export function TaskDetailPanel() {
   const [adultContent, setAdultContent] = useState(false)
   const [publicationEditorOpen, setPublicationEditorOpen] = useState(false)
   const [publicationLink, setPublicationLink] = useState<string | null>(null)
+  const publicationLinkInputRef = useRef<HTMLInputElement>(null)
   const [selectedReferenceImages, setSelectedReferenceImages] = useState<Set<number>>(new Set())
   const [selectedReferenceVideos, setSelectedReferenceVideos] = useState<Set<number>>(new Set())
   const [selectedRepeatReferenceImages, setSelectedRepeatReferenceImages] = useState<Set<number>>(new Set())
   const [selectedRepeatReferenceVideos, setSelectedRepeatReferenceVideos] = useState<Set<number>>(new Set())
   const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
+  const catalogImageSlots = new Set(repeatUserFields.flatMap((field) =>
+    field.image_choices?.length && field.image_slot_index !== undefined ? [field.image_slot_index] : [],
+  ))
   const publicationSourceRef = useRef<{
     taskId?: string
     repeatImages: number[]
@@ -203,6 +210,14 @@ export function TaskDetailPanel() {
   }
 
   const updateRepeatUserField = (index: number, patch: Partial<TrendUserField>) => {
+    if (patch.image_slot_index !== undefined) {
+      const sourceIndex = patch.image_slot_index
+      setSelectedRepeatReferenceImages((current) => {
+        const next = new Set(current)
+        next.delete(sourceIndex)
+        return next
+      })
+    }
     setRepeatUserFields((current) => current.map((field, fieldIndex) =>
       fieldIndex === index ? { ...field, ...patch } : field
     ))
@@ -260,6 +275,9 @@ export function TaskDetailPanel() {
     if (!taskDetail || publishBusy) return
     const target = publicationScope === 'profile' ? 'свой профиль' : 'ленту и свой профиль'
     if (!isPublished && !confirmPublication(target)) return
+    const repeatFieldsForPublication = repeatUserFields.map((field) =>
+      field.image_choices?.length ? { ...field, original_value: '' } : field
+    )
     setPublishBusy(true)
     try {
       const published = await publishGeneration(taskDetail.task_id, {
@@ -274,7 +292,7 @@ export function TaskDetailPanel() {
           blurred: feedBlurred,
           publicationScope,
           adultContent,
-          ...(taskDetail.repeat_personalization_editor_enabled ? { repeatUserFields } : {}),
+          ...(taskDetail.repeat_personalization_editor_enabled ? { repeatUserFields: repeatFieldsForPublication } : {}),
         })
         updateTask(taskDetail.task_id, {
           is_public_feed: published.publication_scope === 'feed',
@@ -295,7 +313,7 @@ export function TaskDetailPanel() {
             } : {}),
           },
           ...(taskDetail.repeat_personalization_editor_enabled ? {
-            repeat_user_fields: repeatUserFields,
+            repeat_user_fields: repeatFieldsForPublication,
           } : {}),
           feed_blurred: Boolean(published.feed_blurred),
         })
@@ -308,7 +326,7 @@ export function TaskDetailPanel() {
             : 'Опубликовано в ленте и профиле'
         )
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось опубликовать')
+      toast.error(personalizationError(e, 'Не удалось опубликовать'))
     } finally {
       setPublishBusy(false)
     }
@@ -335,7 +353,7 @@ export function TaskDetailPanel() {
       notifyFeedChanged()
       toast.success('Публикация убрана')
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось убрать публикацию')
+      toast.error(personalizationError(e, 'Не удалось убрать публикацию'))
     } finally {
       setPublishBusy(false)
     }
@@ -344,10 +362,15 @@ export function TaskDetailPanel() {
   const handleCopyPublicationLink = async () => {
     if (!publicationLink) return
     try {
-      await copyTextToClipboard(publicationLink)
+      await copyTextToClipboard(publicationLink, publicationLinkInputRef.current)
       toast.success('Ссылка скопирована')
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось скопировать ссылку')
+    } catch {
+      // Keep the published URL usable even when the host WebView denies both APIs.
+      publicationLinkInputRef.current?.focus()
+      publicationLinkInputRef.current?.select()
+      toast.error('Копирование заблокировано браузером', {
+        description: 'Ссылка выделена ниже — скопируйте её вручную.',
+      })
     }
   }
 
@@ -366,7 +389,7 @@ export function TaskDetailPanel() {
         toast.success('Промпт сохранён')
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Не удалось сохранить prompt')
+      toast.error(personalizationError(e, 'Не удалось сохранить описание'))
     } finally {
       setLibraryBusy(false)
     }
@@ -495,6 +518,8 @@ export function TaskDetailPanel() {
               )}
 
               {/* Info grid */}
+              {taskDetail.type === 'image' && taskDetail.status === 'completed' && taskDetail.result_url
+                ? <VkChatDelivery key={taskDetail.task_id} taskId={taskDetail.task_id} /> : null}
               {taskDetail.type === 'video' && taskDetail.status === 'completed' && (
                 <GenjutsuButton taskId={taskDetail.task_id} compact />
               )}
@@ -571,7 +596,7 @@ export function TaskDetailPanel() {
 
               {/* Task ID */}
               <div className="flex items-center gap-2 p-3 rounded-xl bg-secondary/50">
-                <span className="text-xs text-muted-foreground">ID:</span>
+                <span className="text-xs text-muted-foreground">Номер работы:</span>
                 <code className="text-xs text-foreground font-mono flex-1 truncate">
                   {taskDetail.task_id}
                 </code>
@@ -601,7 +626,7 @@ export function TaskDetailPanel() {
                   ) : null}
                 </div>
                 <p className="text-sm text-muted-foreground leading-relaxed p-3 rounded-xl bg-secondary/50 whitespace-pre-wrap break-words">
-                  {taskDetail.prompt_hidden ? 'Промпт автора скрыт. Результат можно опубликовать и повторить.' : taskDetail.prompt || '—'}
+                  {taskDetail.prompt_hidden ? 'Описание автора скрыто. Работу можно опубликовать и повторить.' : taskDetail.prompt || '—'}
                 </p>
               </div>
 
@@ -731,7 +756,7 @@ export function TaskDetailPanel() {
                           )}
                         >
                           {feedPromptVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                          Prompt
+                          Описание
                         </button>
                         <button
                           type="button"
@@ -818,8 +843,7 @@ export function TaskDetailPanel() {
                       </h3>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                         Выберите {taskDetail.type === 'video' ? 'фото и видео' : 'фото'}, которые разрешаете использовать при чужих повторах.
-                        Для повтора они используются только на сервере: их превью и ссылки не передаются другим пользователям.
-                        Показ референсов в публикации настраивается отдельно выше.
+                        При повторе исходные файлы не показываются. Их показ в публикации настраивается отдельно выше.
                       </p>
                       {referenceCount > 0 ? (
                         <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
@@ -834,7 +858,7 @@ export function TaskDetailPanel() {
                                 role="checkbox"
                                 aria-label={`Фото-референс ${index + 1} для повторов`}
                                 aria-checked={selected}
-                                disabled={publishBusy}
+                                disabled={publishBusy || catalogImageSlots.has(sourceIndex)}
                                 onClick={() => toggleReference(sourceIndex, setSelectedRepeatReferenceImages)}
                                 className={cn(
                                   'relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan disabled:cursor-not-allowed disabled:opacity-50',
@@ -913,9 +937,9 @@ export function TaskDetailPanel() {
                   {taskDetail.repeat_personalization_editor_enabled ? (
                     <div className="mt-3 space-y-3 rounded-lg border border-gold/30 bg-gold/10 p-3">
                       <div>
-                        <h3 className="text-xs font-semibold text-foreground">Параметры персонализации повтора</h3>
+                        <h3 className="text-xs font-semibold text-foreground">Что можно изменить при повторе</h3>
                         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                          Админ-превью. Укажите название выбора и точный фрагмент скрытого промпта, который можно заменить. Полный промпт пользователю не показывается.
+                          Выберите, что можно менять при повторе: например, одежду или предмет. Добавьте название и варианты с картинками. Для текстовых вариантов укажите слова, которые нужно заменить.
                         </p>
                       </div>
                       {repeatUserFields.map((field, index) => (
@@ -934,14 +958,14 @@ export function TaskDetailPanel() {
                             index={index}
                             onChange={(choices) => updateRepeatUserField(index, { choices })}
                           /> : null}
-                          <input
+                          {!field.image_choices?.length ? <input
                             aria-label={`Исходный фрагмент ${index + 1}`}
                             value={field.original_value || ''}
                             maxLength={160}
-                            placeholder="Точный текст: blue coat"
+                            placeholder="Слова из описания, например: синее пальто"
                             onChange={(event) => updateRepeatUserField(index, { original_value: event.target.value })}
                             className="min-h-10 rounded-md border border-border/60 bg-background px-3 text-sm text-foreground"
-                          />
+                          /> : null}
                           <Button
                             type="button"
                             variant="ghost"
@@ -955,6 +979,28 @@ export function TaskDetailPanel() {
                           {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
                             onChange={patch => updateRepeatUserField(index, patch)}
                             onBusyChange={busy => setImageOptionUploads(current => ({ ...current, [field.key]: busy }))} /> : null}
+                          {taskDetail.type === 'video' && field.image_choices?.length && publicationReferenceImages.length > 0 ? (
+                            <label className="col-span-full space-y-1 text-xs text-muted-foreground">
+                              <span>Какое фото автора заменяет «{field.label || 'этот вариант'}»?</span>
+                              <select aria-label={`Фото для варианта ${field.label || index + 1}`}
+                                value={field.image_slot_index ?? ''}
+                                onChange={(event) => updateRepeatUserField(index, {
+                                  image_slot_index: event.target.value === '' ? undefined : Number(event.target.value),
+                                })}
+                                className="block min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground">
+                                <option value="">Автоматически — последние доступные фото</option>
+                                {publicationReferenceImages.map((_, imageIndex) => (
+                                  <option key={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
+                                    value={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
+                                    disabled={repeatUserFields.some((other, otherIndex) => otherIndex !== index
+                                      && Boolean(other.image_choices?.length)
+                                      && other.image_slot_index === (publicationReferenceImageIndices[imageIndex] ?? imageIndex))}>
+                                    Фото {imageIndex + 1}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : null}
                         </div>
                       ))}
                       <Button type="button" variant="outline" size="sm" disabled={repeatUserFields.length >= 6} onClick={addRepeatUserField}>
@@ -987,6 +1033,16 @@ export function TaskDetailPanel() {
                         <Copy className="h-4 w-4" />
                         Скопировать
                       </Button>
+                      <input
+                        ref={publicationLinkInputRef}
+                        aria-label="Ссылка на публикацию"
+                        type="text"
+                        readOnly
+                        value={publicationLink}
+                        onFocus={(event) => event.currentTarget.select()}
+                        onClick={(event) => event.currentTarget.select()}
+                        className="col-span-2 w-full min-w-0 rounded-md border border-border/60 bg-background px-3 py-2 text-sm text-foreground"
+                      />
                     </div>
                   ) : null}
                   {(canPublishToFeed || canSavePrompt) && (

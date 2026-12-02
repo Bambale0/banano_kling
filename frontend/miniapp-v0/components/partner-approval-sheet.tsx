@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useApp } from '@/lib/app-context'
 import { fetchPartnerOverview } from '@/lib/api'
+import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 
 type PartnerOverview = Awaited<ReturnType<typeof fetchPartnerOverview>>
 
@@ -70,7 +71,7 @@ export function PartnerApprovalSheet() {
           {partner ? (
             <PartnerCabinet
               partner={partner}
-              referralLink={partner.referral_link || ''}
+              referralLink={webReferralFromPlatformLink(partner.referral_link || '')}
               isLoading={isLoading}
               onRefresh={loadPartnerData}
             />
@@ -142,6 +143,9 @@ function PartnerCabinet({
           <p>Ваш процент с покупок рефералов 1 уровня: {partner.percent}%</p>
           {typeof partner.level2_percent === 'number' && (
             <p className="mt-1 text-muted-foreground">С покупок рефералов 2 уровня: {partner.level2_percent}%</p>
+          )}
+          {partner.level2_has_branch_overrides && (
+            <p className="mt-1 text-muted-foreground">Для отдельных реферальных веток действуют индивидуальные ставки.</p>
           )}
         </div>
       )}

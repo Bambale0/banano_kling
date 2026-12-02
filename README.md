@@ -21,13 +21,15 @@ tanyapi → feature/* | fix/* | agent/* → PR в tanyapi
 
 | Компонент | Адрес / размещение | Назначение |
 | --- | --- | --- |
-| Telegram Mini App | `https://neuromixbot.com/mini-app/` | Nginx, статический Next.js export и reverse proxy к API |
+| Telegram Mini App | `https://neuromixbot.com/mini-app/` | Канонический адрес; Nginx, статический Next.js export и reverse proxy к API |
 | Backend API | `https://tanyapi.chillcreative.ru` | Telegram webhook, Mini App API, webhooks провайдеров и платежей |
-| Media origin | `https://neuromixbot.com/uploads/...` | Nginx proxy `/uploads/` к backend `static/uploads` |
+| Media origin | `https://neuromixbot.com/uploads/...` | Стабильный URL-контракт; backend поддерживает local storage и Selectel S3 |
 | Production checkout | `144.76.188.75`, `/root/tanya/banano_kling`, ветка `tanyapi` | Backend и актуальный frontend Nginx размещены на этом сервере |
 | Backend runtime | Docker container `banano-kling-bot` | Compose, localhost API `127.0.0.1:1888`; старый `banano-kling.service` отключён |
 
-Mini App загружает HTML/CSS/JS с frontend-домена, а `/mini-app/api/*` проксируется к backend. Внешний доступ к порту `1888` не требуется. Исходные файлы production хранятся в `static/uploads`; текущую конфигурацию доменов нужно сверять с runtime и активным Nginx, а не с историческими SSH-профилями.
+Mini App загружает HTML/CSS/JS с frontend-домена, а `/mini-app/api/*` проксируется к backend. Внешний доступ к порту `1888` не требуется. Проверенный production baseline от 2026-10-22 хранит файлы в `static/uploads`; код также поддерживает Selectel S3 без изменения `/uploads/...` URL. Фактический backend хранилища нужно подтверждать по `/health`, runtime env и логам, а не предполагать по коду.
+
+При восстановлении 2026-11-16 с компьютера заявителя воспроизведён разрыв TLS для имени `neuromixbot.com`, при исправном TLS на сервере и доступном альтернативном имени на том же IP. Временное восстановление использует существующий `tanyapp.chillcreative.ru` через `MINI_APP_URL`, `STATIC_BASE_URL`, `MEDIA_S3_PUBLIC_BASE_URL`; DNS и сертификаты не менялись. Пользователь требует сохранить именно канонический `neuromixbot.com`: резервный адрес не является окончательным решением инцидента. Оба frontend-vhost используют один каталог, поэтому обычный exact-SHA deploy обновляет оба адреса. Исторические `/uploads/` в ответах API приводятся к текущему origin приложения. Изменение `MINI_APP_URL` не переписывает ранее отправленные сообщения или отдельную настройку Main Mini App в BotFather. Подробности и фактический статус: [журнал восстановления](docs/agents/EXECUTION/telegram-domain-recovery-20261116.md).
 
 ## Основные возможности
 
@@ -45,7 +47,7 @@ Mini App загружает HTML/CSS/JS с frontend-домена, а `/mini-app/
 
 - единый бренд **NEUROMIX** в заголовках, metadata, загрузчике и основных экранах;
 - отдельный полноэкранный загрузчик во время получения Telegram `initData` и bootstrap;
-- браузерный вход через Telegram Login Widget как fallback вне WebView;
+- браузерный вход через подтверждение в NEUROMIX Telegram-боте: `/login` → одноразовый deep link `/start auth_...` → кнопки «Подтвердить / Отклонить» → сайт автоматически выдаёт существующую веб-сессию; запрос действует 5 минут, привязан к открывшему сайт браузеру, Telegram OIDC/widget остаются резервными способами;
 - создание фото, видео и motion generation;
 - загрузка пользовательских файлов и сохранённых референсов;
 - лента, тренды, профили, remix/repeat/share;
@@ -55,11 +57,14 @@ Mini App загружает HTML/CSS/JS с frontend-домена, а `/mini-app/
 
 ### Media delivery
 
-- production-файлы продолжают храниться в `/root/tanya/banano_kling/static/uploads`;
-- Nginx получает к ним доступ через постоянный bind mount;
+- backend выбирается через `MEDIA_STORAGE_BACKEND=local|s3`; default и старый production baseline — `local`;
+- в S3 mode Selectel хранит канонический объект `uploads/<relative>`, а локальный файл является staging/cache;
+- существующие `/uploads/...` URL и записи БД не переписываются;
 - публичная лента и WebP-превью кешируются Cloudflare;
 - приватные и временные uploads не получают годовой публичный кеш;
 - DEV использует отдельный checkout/media root и не должен писать в production `static/uploads`.
+
+Пошаговая миграция, проверка и rollback: [docs/selectel-s3-media.md](docs/selectel-s3-media.md).
 
 ## Стек
 

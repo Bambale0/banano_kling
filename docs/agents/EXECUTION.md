@@ -1,3 +1,230 @@
+## 2026-12-01 — individual second-line partner rates
+
+- Baseline: `20cc8a56a12ef0b034ef55b8d827b43dc43a589e`; dedicated branch `feature/partner-level2-rates-20261201`. Existing L1 settings already enforce admin role, basis points, revision confirmation and append-only audit. L2 was a single global invoice term, including report fallback.
+- Contract: retain L1 behavior. Add independent L2 recipient rate and scoped branch exception (selected intermediary + its current L2 recipient); branch overrides recipient, recipient overrides configured default. 0 is an explicit rate; reset inherits and retains revision. No automatic transfers, no edits to referral links, balances, historical ledger or previously created invoices. No combined cap added beyond existing per-level 0–100 validation.
+- Additive SQLite/PostgreSQL tables; reuse existing audited admin transaction and actor/recipient lock semantics. Freeze active L2 overrides within order creation, including late referral attachment; missing snapshot uses original frozen or legacy global rate. Resolve in atomic completion and finance report fallback, and use effective current rate in legacy direct commission path. Preserve existing duplicate-payment and admin-intermediary guards.
+- Telegram /admin → partners → rates → lookup: existing L1 card plus L2 recipient and branch editors, custom/zero/reset, nonce/TTL, stale revision, parent/fallback validation and explicit confirmation. Partner API and Telegram/Mini App/web display the effective recipient rate and branch exception notice.
+- Regression tests committed before implementation; added SQLite domain/payment tests, Telegram callback integration, disposable PostgreSQL tests and frontend zero/exception rendering. Existing CI extended to cover the new focused tests. Local QA clone failed due SentinelX OS permission; red/green not executed locally. CI, independent review and deployment smoke remain required.
+- Rollout: additive schema before serving traffic, exact protected SHA after mandatory checks including focused PostgreSQL job. No actual user rate changes or paid production smoke in this task. Verify admin read-only card and old/new isolated payment cases. Before any L2 override is set, rollback to old app is safe with extra tables retained; after overrides/new snapshots exist, do not roll back to an application version that ignores frozen L2 overrides. Use a forward fix or a backward-compatible payment resolver until all affected orders settle.
+- Production status: not yet verified.
+
+## 2026-11-30 — public Telegram Nano Banana 2.1 entry
+
+- Baseline: `ad2b2318842040d3c032a9056e8cc7e47769fa70`. PR #723 merged the public native route under `banana_2`. Audit confirmed the model picker still said Nano Banana 2 and `main_img_banana_2` had a handler but no main-menu button. The existing direct handler skipped optional reference selection; the standard photo FSM already supports references, ratio, quality and tariff-aware cost.
+- Add a public shortcut and use shared display label in picker and settings; initialize a fresh draft (no inherited repeat metadata), reuse the existing optional-reference -> configuration -> prompt flow. Preserve model IDs, provider/rollback flags, existing reference policy, price resolution, charge/refund and delivery. No migration or Mini App/backend API change.
+- Regression tests committed first: public/admin visibility, picker label and stable callback, quality and format controls, fresh draft and reference step. Test execution pending protected CI; no paid generation or deployed SHA verification yet. Release via protected native auto-merge only, then verify Telegram and production image SHA.
+
+## 2026-11-29 — public Nano Banana 2.1 / Neironych primary
+
+- Start from tanyapi ae40b57f9c4995131df514e41a29b5260e00a7da. Existing admin-only native adapter shipped via #720; public ID banana_2 currently routed through separate KIE/RenderGrid/Nexus paths; browser directly uses queued create_task. Do not change Pro/Lite, pricing, catalog IDs or legacy pending-task polling.
+- Verified native 2.1 model contract, provider persists single image and authenticated GET by-client-request-id issues a fresh signed /api/v1/media/results URL. No KIE-compatible image job API. Reuse native adapter; deterministic UUID from local task ID, persist provider intent before POST, no alternate paid call after POST/uncertain result. Only pre-submit unavailable/unsupported input routes to existing KIE queue. Keep prior route as environment rollback and drain legacy jobs.
+- Telegram/Mini App and native web must use common public provider selection; prefix identifies native task and binds status to original UUID. Web recovery must retain submitted ID after lease expiry rather than submit again. Archive signed result via bounded HTTPS + S3 before delivering; trust exact configured Neironych origin and signed result path only.
+- Validation: contract, route, fallback, nonce/idempotency/restart/legacy queue and delivery tests; protected CI, merge/deploy exact SHA, non-paid production checks. Actual paid smoke pending (previous tool denied; no bypass).
+
+## 2026-11-29 — isolated Neironych Nano Banana admin lab
+
+- Baseline: `978352ffb0c49ff09f3277e3270f80f060b07d84`; confirmed running production image revision matches. Both `nano-banana-2.1` and `nano-banana-pro` returned by live GET /v1/models from bot container.
+- Contract verified against Bambale0/ooo app/contracts/registry.py, catalog.json and live inference/replay source: native synchronous JSON POST /v1/images/generations or /v1/images/edits with images[{image_url}], 1K/2K/4K, 14 references, b64_json. Durable client UUID + exact same body/key for explicit recovery; GET /api/v1/generations/by-client-request-id/{UUID}. No video polling/webhook contract assumed for images.
+- Private Telegram-only lab, no user balance debit or public model/routing/tariff change. Reuse existing reference storage and bot settings persistence; no migration or credentials. Persist immutable job before paid POST, nonce rejects stale launch, no automatic POST retry or alternate provider; recover by same key; redeliver original document from replay within upstream retention. Do not log prompts, reference URLs or raw responses.
+- Verification plan: payload/routing/validation and UI/auth/idempotency tests; protected CI and native squash auto-merge; exact deploy SHA and paid smoke of both models plus delivery. Release status pending.
+
+## 2026-11-23 — Telegram responsiveness / FSM isolation production hotfix
+
+- **Baseline:** production `tanyapi` commit `553aa50e`. Release branch: `fix/telegram-fsm-latency-no-replay-20261123`; application runtime stays on `tanyapi` until reviewed CI and exact-SHA deploy.
+- **Incident evidence:** bot container healthy while async Telegram handlers reached 436,491 ms; webhook HTTP 200 remained under a few milliseconds. At 17:06–17:07 UTC Redis FSM storage logged timeout/fallback/recovery, with a contemporaneous burst of S3 404 misses and broadcast deliveries. Direct Redis PING subsequently fast, so one permanent Redis outage is *not* asserted. Distinguish queue wait from handler execution and external Telegram delivery.
+- **Root causes confirmed in unit reproductions:** single global `FallbackFSMStorage._operation_lock` serialized unrelated Telegram users during Redis wait; a transient failure for one `StorageKey` caused the entire FSM to use memory, hiding healthy users' Redis state. `AccessGuardMiddleware` included downstream handler calls inside access-check exception handling, so a handler that raised could run a second time (unsafe for side effects).
+- **Fix contract:** per-`StorageKey` weak locks; scoped memory fallback; single-flight deadline-bounded recovery replay serialized per key, preserving dirty data/state on timeouts; independently healthy users can continue while another user has a Redis stall. Move downstream access handler outside catch to enforce at-most-one invocation. Add configurable thresholds `TELEGRAM_WEBHOOK_QUEUE_WARN_MS` (default 1000), `TELEGRAM_HANDLER_SLOW_WARN_MS` (default 5000) and structured high-latency log fields `update_id`, `queue_wait_ms`, `handler_ms`, `in_flight`.
+- **Compatibility and risk:** no DB migration, API contract, payment/provider routing, frontend, price, or domain changes. Existing global fallback has been changed to key-specific failover; Redis outages affecting all users will now produce per-key bounded timeouts, rather than hiding other users' states. Recovery performs the same idempotent replay of state/data and is bounded by the existing timeout configuration. S3 404 and mass broadcast issues remain separately actionable; this hotfix does not assume they caused the outage.
+- **TDD:** new regression tests for failure isolation, independent progress while Redis hangs, recovery isolation and no double invocation of browser login handler reproduced three failures before the fix. Existing recovery semantics remain covered. New webhook logging regression asserts queued work is not mistaken for fast responses.
+- **Release gate:** run focused + broad regression, changed-line lint, CI exact SHA, merge PR to `tanyapi` only if checks pass. Verify Docker image SHA, health, Telegram handler/queue p95, Redis fallback warnings and no duplicate handler calls using production logs. If verification fails, rollback by the documented release procedure without replacing runtime `data/price.json`.
+
+## 2026-11-20 — Genjutsu Light Telegram repeat deep-link regression
+
+- Baseline `fd48bcbeb9c1c1dbde51f07b214455ace1c5e366`. User video `RPReplay_Final1795197907.mp4` shows tapping a Telegram channel Mini App link, reaching a generic Nano Banana photo form rather than a Genjutsu video repeat; subsequent manual Feed navigation does not open the expected saved recipe.
+- Code root cause: both the Genjutsu Feed Telegram keyboard and legacy task callback generated `feed_<id>` (preview) while labelling the button “Repeat in Genjutsu”. Mini App `app-context` handled `remix_<id>` for ordinary video only and sent Genjutsu publications to generic Feed preview instead of launching their protected recipe. For fresh WebViews, an explicit `?startapp=remix_<id>` could also lose to an older `Telegram.WebApp.initDataUnsafe.start_param` when choosing the UI navigation target; the current URL now takes priority for **navigation only**, while backend referral attribution stays on its existing signed auth boundary.
+- Contract: **view/share** links keep `feed_<id>`; explicit **repeat** links use `remix_<id>_ref_<author-code>`, fetch the viewer-authorized Feed card, and only when `model=genjutsu` and a 32-character recipe ID is present open `GenjutsuEntry` via `openGenjutsu({recipe_id})`. Missing recipe fails closed; no generic model fallback, copying secrets, or charge.
+- Privacy: copying disabled or `prompt_hidden` does not disclose the plan; the server-owned `genjutsu_recipe_id` is the only client input. Server `recipe_get/recipe_quote` enforces the existing publication and replacement policies. Unrelated image/normal video remix contracts stay unchanged.
+- Regression: `tests/test_genjutsu_feed.py` covers both Telegram repeat buttons; `frontend/miniapp-v0/e2e/bot-start-genjutsu.mjs` covers `?startapp=remix_77_ref_E2EOWNER` with a deliberately stale Telegram initDataUnsafe start parameter and prompt/reference fields hidden, asserting a Genjutsu recipe editor rather than default photo; `Mini App Browser E2E` runs this script.
+- Release: task PR to `tanyapi`, strict CI/auto-merge, exact-SHA production backend/frontend verification and no live paid generations needed. Existing `feed_<id>` links remain preview-only for backward-compatible share semantics.
+- No schema change, no admin settings or mutable business parameters changed.
+
+## 2026-11-20 — Genjutsu Mini App header overlay (#665)
+
+- Baseline production: `8be8af25661f90656ed7b5abae6af0a0da8ccad2`. User-provided Telegram desktop screenshots show model selector and Close header floating across the Genjutsu operation tiles/tabs while scrolling.
+- Root cause from code: nested `DialogContent` is the independent vertical scrollport, but the child `GenjutsuStudio` header has `position: sticky`, `top: var(--miniapp-safe-top)` and `z-index: 20`. The sticky header detaches from normal layout and paints above its navigation. The Dialog additionally used overlapping `p-3` and arbitrary `pt-[max(...)]` utility classes; in the built CSS the shorthand could override the native Telegram safe-top inset, leaving Close under the native X when sticky was removed.
+- Fix: keep Genjutsu title, model selector and Close button in ordinary scroll flow; remove sticky positioning, extra z-index and translucent backdrop. The dedicated `.genjutsu-dialog-scrollport` CSS class documents the intended native padding, while explicit inline `DialogContent` top/bottom padding ensures it wins the actual browser cascade (E2E confirmed the class was present but computed padding stayed 12px with an 80px Telegram inset). The minimum is 24px, preserving desktop spacing. Preserve responsive layout, server feature gating, prices and all provider/payment contracts.
+- Public browser regression seam: `frontend/miniapp-v0/e2e/bot-start-genjutsu.mjs` verifies geometry before and after independent Dialog scroll for 320px/390px with simulated Telegram 48px native content inset. The header must remain before tabs and scroll out of view, not float over content.
+- CI/release: required checks in PR #665, GitHub native auto-merge into protected `tanyapi`, exact-SHA Docker/frontend deployment and read-only smoke. No migrations, configuration, payments or external provider calls.
+- Risks: Telegram client-specific safe inset availability differs across versions; verify after deploy at real viewport and keep browser regression in CI.
+
+## 2026-11-16 — Astro #560: explicit GeoNames city picker in admin Mini App
+
+- BirthFields now provides a server-backed city lookup with explicit canonical place ID, country and timezone; IANA timezone auto-fills natal/compatibility forms only after deliberate selection.
+- Stale search responses ignored through request versioning, input edits clear selected ID and derived zone. Free-text fallback remains usable while offline DB is unprovisioned; no claim of precise chart houses until API verified.
+- React unit regression: 13 tests passed, TypeScript typecheck + ESLint passed on isolated worktree. Existing signed admin-only places API has 30 backend/domain tests passed.
+- GeoNames attribution shown beside search, no VK, prices, S3 or production config changes.
+
+## 2026-11-16 — Astro #560: authenticated city-search API (dependent slice)
+
+- Branch feature/astro-places-api-current-20261116 based on feature/astro-geonames-offline-20261116.
+- Adds POST /mini-app/api/astro/places to existing authenticated Astro API using signed Telegram initData, current server admin role before and after response construction; VK denied.
+- Bounded request length (4096 bytes), search results capped at 10, 4s timeout and sanitized 400/503 error contracts. User city query not logged; CC BY GeoNames attribution in response.
+- Does not wire frontend or persist dates of birth; no billing, VK contour, external place providers or prod DB config. Safe 503 when offline DB not deployed.
+- Tests: request validation, role revocation during search, malformed input, missing database, no-store and route registration; 30 isolated tests including offline places domain tests passed.
+- Release dependent on #576 catalog and production asset provisioning, feature tests, exact SHA deployed smoke.
+
+## 2026-11-16 — Astro #560: offline GeoNames places and historical timezone foundation
+
+- Baseline origin/tanyapi b1ba64a245262529a163e132fbf671d6f57c6e22; isolated branch feature/astro-geonames-offline-20261116.
+- Source official GeoNames cities1000 ZIP staged outside repo, CC BY attribution, SQLite FTS5 immutable read-only catalog of 171939 entries, source/output SHA-256 recorded in docs/astro-geonames-offline.md.
+- User-selected explicit geonameid → verified coords+IANA zone, historical UTC resolved with existing _resolve_civil_time including DST gaps/repeats; no guessing cities or using device timezone.
+- TDD: invalid SQL/path/control chars and IDs, ambiguous city names, Cyrillic aliases, DST/leap zone, corrupt DB, no overwrite. 20 isolated tests passed; real Moscow/Tallinn/SPB queries smoke passed.
+- Dormant library only. Follow-up before user-visible flow: signed Telegram admin-only search API, rate limit, city picker, opt-in data storage, incomplete rural-place coverage.
+- No migration, billing, VK, provider or prod config change.
+
+## 2026-11-16 — Astro #562: compatibility admin-only real cross-chart facts (rebased)
+
+- Baseline: current `origin/tanyapi` b1ba64a245262529a163e132fbf671d6f57c6e22. Source changes from PR #553, reconciled against the post-#570 lunar ingress release and #572 Telegram webhook fix.
+- Goal: signed Telegram admin-only `POST /mini-app/api/astro/compatibility`, two distinct birth profiles, real cross-planet major aspects; keep original natal and lunar APIs, dynamic orbs, admin revocation check before responding.
+- No birth data persistence, no free-text prompt, no billing, no VK; no geocoding or composite claim, accurate warnings for unknown birth times.
+- Test plan: cross-chart real ephemerides, DST fold/gap, invalid request, non-admin/VK authorization, permission revocation during async compute, Mini App two-profile flow, all required CI; exact-SHA production smoke after guarded merge.
+- Blocking follow-ups: location resolver #560; house overlay and composite #562; long reports #568, full 7-service acceptance #544.
+
+## 2026-11-16 — Astro #568: exact source plan migration and period coverage
+
+- Full original TЗ from #571 converted to independent plans for natal (18 / 10k), compatibility (25 / 10k), karma (27 / 8k), year (29 / 12k), month (23 / 5k), solar (21 / 12k), lunar (14 / 5k); source chapter details retained as per-section instructions, methodology/ethics in service rules.
+- Dynamic period sections require complete exact daily/monthly date rows from deterministic AstroFacts before generating narratives; no fake days or silent omissions.
+- Versioning and HMAC owner/fingerprint include plan content hash (not merely version string). Malformed runtime policy fails closed.
+- Isolated production-dependency Docker tests: 31 passing, 1 unrelated pytest warning.
+- Not wired to provider/billing/frontend; real charts, lease and admin consent remain blockers.
+
+## 2026-11-16 — Astro #568: durable report pipeline foundation (rebased)
+
+- Baseline current origin/tanyapi b1ba64a245262529a163e132fbf671d6f57c6e22; source PR #555 old base. No Telegram API, billing, provider call, VK or published reports in this slice.
+- Reuse versioned plans + deterministic AstroFacts allowlist, HMAC owner-scoped fingerprints, resume-by-section store, PostgreSQL/SQLite adapter, privacy delete and retention.
+- Mandatory release blockers still open: exact full seven-service original spec (#571), prompt length/coverage, admin configuration, real provider adapter and consent, distributed lease to prevent duplicate provider calls, factual cross-reference verifier, missing astronomy for 5 services, owner-scoped API and paid invariant checks.
+- Test plan: isolated offline Docker for pipeline/resume/privacy/DB regressions; full CI and exact-SHA deploy. Do not introduce user-visible paid path until #544 acceptance.
+
+## 2026-11-16 — Telegram domain recovery
+
+Live differential TLS diagnosis, reversible runtime URL recovery, media-origin regression and protected release evidence: [execution record](EXECUTION/telegram-domain-recovery-20261116.md).
+
+## 2026-11-16 — Astro #544: natal planetary facts vertical slice (review stage)
+
+- Baseline: #546 first lunar calculation PR head `f2d3b6cee470293ec935b5770d9fd9fed251709b`; task branch `feature/astro-natal-facts-20261116`, dependent on #546. Do not deploy or auto-merge before #546 into tanyapi.
+- Current verified gap: #543 UI only; #546 computes lunar calendar; natal form still displayed only “API not connected”. User reauthorized full seven-service implementation.
+- Change: deterministic Astronomy Engine 2.1.19 ecliptic geocentric planetary longitudes, apparent retrograde motion, major aspects. Signed Telegram initData + server-side admin role on every natal API request. No LLM, prices, charges, profile persistence or VK.
+- Accuracy: IANA historical timezone; detect DST overlaps and nonexistent times, explicit fold. Unknown birth time -> local noon approximation, omit Moon and aspects; no invented Placidus houses/angles.
+- Mutable aspect orbs `data/astro_settings.json`; validate config and fail closed if invalid. Explicit `astro.natal.facts.v1` with `not_calculated` for houses, ASC/MC, nodes, Chiron, Lilith, asteroids.
+- Observability: request ID, actor ID, duration, no birth data, prompts or interpretations in logs.
+- TDD: angle 359/1 wrap, DST gap/fold, leap year, equinox Sun in Aries, unknown time, invalid settings, HTTP 401/403/400/503, React successful result/denied role.
+- Verification: CI to be run on PR. No exact-SHA production proof yet. Rollback: revert feature PR, no data changes. Open acceptance #544 remains six other service types plus long report generation, house computation, secure persistent history, billing and admin controls.
+- Standards: primary engineering playbooks Bambale0/skills + Bambale0/claw + anthropics/skills inspected. External ephemeris API verified against Astronomy Engine official Python docs.
+
+## 2026-11-16 — Astro #544 lunar calculation vertical slice (review stage)
+
+- Baseline: admin-only Astro UI PR #543 head `f2f2b6a906872f10eeccd4fd725135178ced4399`; new dependent task branch `feature/astro-lunar-engine-20261116`, PR into `tanyapi`. Never reintroduce VK.
+- User-visible goal: first **real**, unpaid Astro lunar calculation for authenticated Telegram admins; seven-service UI retained, but other 6 calculation/report flows remain unavailable rather than fabricated.
+- Licensing: Swiss Ephemeris is AGPL/Professional; use independently MIT-licensed Astronomy Engine 2.1.19 for ephemerides (no Swiss code). Calendar timezone is explicit IANA; dates computed UTC then localized. Calculation JSON schema `astro.lunar.v1`.
+- API/auth: `POST /mini-app/api/astro/lunar` authenticates signed Telegram initData via existing user context and checks `config.is_admin` server-side at every request; VK sessions rejected. No request body containing birth data or partner information, no prices, no debits, no DB migration. Dynamic public flag deferred until full MVP.
+- Calculated: lunar geocentric ecliptic longitude, zodiac sign, phase angle, illuminated percentage daily at local noon, exact quarter-event UTC and local instants. Lunar day defined as 24-hour UTC intervals since new moon, deliberately not moonrise-based. No made-up void-of-course/aspects/eclipses/advice.
+- Tests: date/year validation, IANA zone validation, Feb 29, Berlin DST transition, 2024-03-25 UTC full moon, role and platform rejection; UI async API success and 403 path. Local stdlib/unit preflight: 18 passed, 1 real-engine test skipped (dependency absent in local scratch). Full CI and deployed-smoke remain unverified until branch PR checks.
+- Operational: finite 20s CPU timeout, `request_id`, admin id, period, latency telemetry; no sensitive profile contents logged.
+- Next verticals: historical birth-place normalization + precise TZ/coordinates; houses/licensed provider and reference charts; natal, synastry, karma, annual/monthly/solar facts, structured interpretation, versioned prompts, history/checkpoint/retry and approved billing per #544.
+- Rollback: revert this task PR; no data migration or funds to reconcile.
+
+## 2026-11-16 — Astro admin-only forward port of #434 into current tanyapi
+
+- Baseline: `a769b0bf422b0499569d31263cd348a1f870a90b`, branch: `feature/astro-admin-only-port-20261116`. Original PR #434 was 78 commits behind and conflict-blocked.
+- Scope: port seven Astro UI screens from #434. Show Astro only to authenticated Telegram administrators; ordinary users keep Motion; VK-native navigation remains unchanged.
+- Auth: live backend bootstrap `is_admin === true`, guarded navigation and rendering, revocation resets stale Astro state. No Astro API, billing or storage.
+- Tests: role/nav/access unit tests and form tests, E2E for regular/admin/revoked sessions with mobile screenshots. VK isolation test prevents resurrecting #451 behavior.
+- CI and rollout: protected native squash auto-merge after main gates, then exact-SHA production smoke. No config, DB, payment, provider or pricing changes.
+- Rollback: revert the squash merge. Never merge the original diverged branch without reconciling VK rollback.
+
+## 2026-11-13 — #451 independent VK basic video trend repeat (review stage)
+
+- Base: `tanyapi@10ab1deee83a74f4feda300688f54e57b37dbd07`; branch `feat/vk451-simple-video-trend-20261113`. Dependent frontend photo/video panel lives in #495.
+- Verified gap: `vk_native_trend` only used image executor and rejected all video cards; native VK video already offers HMAC signed quote/task and native SQLite idempotency. Shared seven-tab VK gateway is still incomplete.
+- Contract: public curated trend lookup + approved_public_only row; trusted server variable render; no user-provided prompt/provider/model/price, verify owner-scoped image refs; reject any fixed private assets from `trend_reference_assets`, seedance editing, private contracts, other audio/video inputs; check live native VK model catalog before quote/submit. Native wallet exclusively owns debit/refund; return task_id/cost only.
+- TDD regressions: unapproved/unlisted public ID, photo ownership, fixed assets, dynamic model ratio/scenario/duration/ref caps, missing claim or expected quote, photo-only compatibility, public card feature gate. No DB migration/price/provider/flag default change.
+- Rollout: protected CI + exact-SHA deploy; keep both video write flags OFF until real signed VK WebView, native provider paid generation and refund/reconciliation E2E. Failing capability check must never enable shared full-app mode. Frontend video-trend repeat button/claim mapping to be done against #495 after merge.
+- Rollback: keep video write flag OFF or revert this PR. Full issue #451 remains open; private feed/remix, services, profile, checkout/refunds and all ten domains are not ready.
+
+## 2026-11-13 — #451 native VK video trend client (review stage)
+
+- Baseline `tanyapi@e39d7b89f371c51e236abe30ba9add34bdcae688` (PR #495 merged), branch `feat/vk451-video-trend-ui-20261113`.
+- Finding: existing standalone VK `VkGenerationPanel` supports image trends and native video, but unknown trend responses always expected a photo claim. A video trend would not recover its native video task; retry using a different key risks duplicate charge.
+- Fix: for a public video trend, reconcile only a signed `video` claim with the original idempotency key; never accept a photo task as success. Keep editor model/prompt/price private, use server-rendered trend parameters.
+- Tests: video trend quote/paid success, video claim after timeout, unknown claim no auto-submit and same-key retry, mismatch photo claim rejection. Existing image trend/photo regressions must remain green.
+- Dependency: backend #496 supplies the safe editor-approved native video trend BFF. Until then the public VK video repeat flag is false; full VK seven-tab parity remains gated.
+- No new finances/provider, flag, schema, keys or data migration. Rollback by reverting PR; video write gate remains OFF until real VK signed WebView acceptance.
+
+## 2026-11-13 — #451 VK-only native video form (incremental, NOT full parity)
+
+- Baseline `tanyapi@10ab1deee83a74f4feda300688f54e57b37dbd07`, task branch `feat/vk451-native-video-panel-20261113`.
+- Finding: signed native video quote/task exists in `bot/shared_accounts/api.py` and deployed native VK service, but independent VK Mini App has only an image/trend entry form. It cannot initiate a native video task. Full 10-domain shared gateway remains blocked.
+- Scope: extend existing `VkGenerationPanel` for worker-backed video models, duration, ratio, owner-owned photo references, quote, paid submit, exact idempotency claim recovery. Preserve photo/trend behavior; show video entry only when the signed VK owner's state advertises `video_generation_enabled` and native account is registered/unblocked. Linked Telegram accounts are explicitly denied that charge path.
+- Test-first: added video quote/charge claim tests (ambiguous success, unknown same-key retry, model/reference validation), VK entry feature gate tests, backend owner/flag tests. Pending required protected CI, exact-SHA deployment and signed VK WebView paid/refund E2E.
+- Financial: no price hardcodes (native dynamic catalog/quote), no DB schema or wallet migration, no payment/referral changes, no default flag changes, no auto payment resubmit. Both BFF and VK worker video-write flags must be explicitly enabled only after acceptance.
+- Observability: native generation claim/idempotency and task history remain the source of status; error boundary hides credentials and payloads; postdeploy inspect task/claim/refund events by request ID.
+- Explicitly remaining: full shared VK shell, private feed/remix/publish, full references (video/audio), services, profiles, payments/refunds and reconciled optional linking, real VK embedded WebView acceptance.
+- Rollback: revert this PR or leave `VK_MINIAPP_VIDEO_WRITES_ENABLED` unset; static form is unreachable by signed VK users without server readiness.
+
+## 2026-11-12 — Lava.top first, Robokassa hidden from NEW checkout methods (reconciliation of #469)
+
+- This change preserves the restored in-chat offer and privacy contract from #481.
+- Telegram and Mini App offer configured Lava.top card/SBP methods ahead of reserves; Robokassa is not offered for new purchases.
+- Existing Robokassa invoices, provider handlers, webhook, and reconciliation remain compatible, no balance or database edits.
+- Resolved an outdated #469 branch conflict against current tanyapi; kept the current signed Ubuntu apt mirror/IPv4 fallback script unchanged to avoid CI regression.
+- Require current branch-protected tests, exact-SHA deploy and real UI acceptance; no live purchase or financial flags enabled here.
+
+## 2026-11-12 — Restore Telegram legal documents as full chat text (PR #441 regression)
+
+- Baseline `tanyapi@5188f123043e5b8426f1ce9e7ef53039d7b8d188`, task branch `fix/legal-text-delivery-20261112`. User explicitly requested reverting the file-only delivery from PR #463.
+- Evidence: PR #441 and commit `58f3cc1f` delivered full offer and privacy as UTF-16-safe chat text with HTTPS link fallback. PR #463 replaced offer/privacy callbacks with `answer_document` PDF/TXT attachments while leaving tested `send_legal_parts` helper intact.
+- Scope: restore `public_offer`, `more_public_offer`, `partner_offer`, `payment_public_offer`, `privacy_policy` to full in-chat text, even if a document URL is configured. Preserve signed callback registration precedence, legacy fallback, consent/back keyboard, character preservation, 3800 UTF-16 unit chunks, per-chat pace and bounded explicit flood retry. No financial, provider, schema or API changes.
+- TDD: in an isolated temporary git worktree, 9 newly specified regression tests initially failed and 26 passed. After code changes, `35 passed` in 4.28s, plus Python compilation. No production files changed during these tests.
+- CI/release: separate PR to `tanyapi`, auto-merge when four required gates green, exact post-merge SHA deployment and Telegram callback acceptance. Existing #480 signed Ubuntu apt-mirror recovery PR is an independent dependency for release; do not bypass CI or claim production from HTTP 200 alone.
+- Legal safety: restore existing underlying documents unchanged. The legal privacy-policy draft has unresolved owner/contact placeholders and requires separate legal verification; do not substitute the draft. No new billing enabled.
+- Rollback: revert the text-delivery PR, never alter payment balances or document contents.
+
+## 2026-11-09 — NEUROMIX legal documents: offer as text/link and privacy entry
+- Baseline `tanyapi@cbf1a6199287e3917f971a27209b595422926edf`; task branch `fix/tanyapi-legal-documents-20261109`. Changes are isolated from `main`/`dev` and production; review PR remains draft until legal approval.
+- User intent: stop delivering `static/ofert.md` as Telegram file; provide readable offer and privacy policy on bot and before payment, including legacy buttons. No changes to billing, user balances or providers.
+- Audit: `show_partner_offer` first used `answer_document` and only fell back to text on error; `get_more_menu_keyboard` used callback `more_public_offer` while main offer handler listened for `partner_offer`. No approved `static/privacy_policy.md` was found. Existing `PARTNER_OFFER_URL` config was unused in this handler. Public offer identifies a self-employed individual; actual legal operator and payment recipient must be verified before changing published legal terms.
+- Plan/result in branch: (1) plain-text UTF-16-aware Telegram chunking and HTTPS-link validator; (2) new legal documents screen, payment and partner navigation, old callback alias; (3) separate `PRIVACY_POLICY_URL` config with optional approved `static/privacy_policy.md` fallback; (4) tests and privacy policy editorial draft; (5) legal approval -> final approved text or public URL -> CI -> release -> exact-SHA production smoke.
+- Legal safety: `docs/legal/NEUROMIX_PRIVACY_POLICY_DRAFT.md` is **not published**. When neither an approved policy file nor configured HTTPS URL exists, handler reports document unavailable; it does not fabricate or silently serve an unapproved policy.
+- Regression tests added: keyboard access, UTF-16 safety and content preservation, HTTPS-only URLs, offer not sent as document, privacy HTTP link, missing-policy fail-closed. Actual CI and live Telegram acceptance **not yet verified** at this checkpoint.
+- Rollout requirements: approved operator/privacy text and contact details, verify `PARTNER_OFFER_URL` and `PRIVACY_POLICY_URL` only if public HTTPS pages exist, then required PR gates and exact deployed SHA; navigate older `more_public_offer`, new legal screen and payment button; confirm Telegram and Mini App entrypoints. No DB migration. Rollback by reverting task PR.
+
+- 2026-11-11 release continuation: routed actual PDF-first handler in `bot/handlers/public_offer_compat.py` (registered before legacy). It now serves the exact bundled offer as plain text or configured HTTPS link. Restored original More offer callback, retained separate legal documents menu and published `static/privacy_policy.md` with current offer operator (legal verification still advised). Updated regression to exercise the registered handler rather than a shadow handler; before/after CI must be confirmed. No payment, generation or schema modifications.
+
+## 2026-11-10 — Wan 3.0 admin confirmation repeated storage capacity failures
+- Baseline: `tanyapi@feda566ca0d225263f7101dcf9cd72aee893b324`. Separate fix branch and PR; live checkout's unrelated `data/price.json` and operator replays preserved.
+- Root cause: `WAN3_RESULT_GLOBAL_QUOTA_BYTES` was absent from production `.env`, so the code defaulted to 20 GiB. At 15:47 UTC the result directory held 20,316,930,205 bytes and four unsettled tasks reserved another 1,048,576,000 bytes, leaving only 109,330,275 bytes. A new task reserves up to 262,144,000 bytes, so `assert_result_capacity()` rejects it before provider submission and before billing. Telegram catch incorrectly reported this as reference validation. Live logs show multiple `Wan3PrimeValidationError` callbacks for admin 8166443943 at 15:29–15:36 UTC.
+- Immediate production mitigation (local runtime configuration, no source hardcoding): set `WAN3_RESULT_GLOBAL_QUOTA_BYTES=27917287424` (26 GiB) in protected `.env`, backed up to `/root/tanya/.env.tanyapi.before-wan3-capacity-20261110`; restart only bot service with no-build/no-deps and automatic rollback on unhealthy. Confirmed inside running container, Docker healthy, HTTP 200. Read-only preflight shows 6,543,927,817 bytes of headroom after one new task, and 31,437,451,264 free disk bytes. Previous admin replay `wan3_eaf8387e57b64008979bffa5acde153f` is completed, delivered, with zero charges. No files deleted and no balance changes.
+- Code regression: Telegram confirmation now distinguishes result quota saturation and genuine low disk from malformed references; logs stable reason codes and validation status, preserves quote and idempotency key. TDD test reproduced the generic misleading reference error on baseline, then passed after patch. Focused retention/FSM/invariants suite: 25 passed, Ruff clean.
+- Risk: root filesystem about 97% utilized; a 26 GiB result quota is an operational stopgap. Result retention and expansion/migration require an independent storage plan. Existing real results remain protected; do not purge to solve this incident.
+- Rollback: restore protected `.env` backup and recreate only `bot`; revert this PR for the message/log mapping. No schema or financial changes.
+
+## 2026-11-10 — Wan 3.0 Telegram confirmation hotfix
+- Baseline: `tanyapi@b896e1e69f01a69945f448470d0d2b47f1f4566a`; isolated branch `fix/wan3-confirm-hotfix-20261110`. Primary checkout's runtime price edits and replay records are untouched.
+- Incident: Telegram confirmation around 13:14 UTC showed a generic network interruption. Production logs confirm successful upload and quote but no new `Wan3 submit` in that minute; read-only PostgreSQL query found one intent from 13:11 UTC and none at 13:14. Exception details were suppressed by the broad callback handler, so the exact historical exception remains unknown.
+- Fix: distinguish stale/invalid quote, insufficient credit, idempotency conflict, invalid media and unexpected infra failures. Record context (Telegram actor, client_request_id, typed error code) without request contents. Unexpected errors log a traceback. Preserve the same idempotency key on retries; stale quotes require recalculation rather than a misleading network alert. No API, model, price, schema, or billing change.
+- TDD: regression failed on baseline (`stale_quote` displayed "Сеть оборвалась"); passed after patch. Timeout logging and retained idempotency key regressions added. Focused FSM suite: 10 passed; backend Wan 3.0 local suite (excluding integration tests that target PostgreSQL): 74 passed, one existing aiohttp AppKey warning; Ruff, py_compile and diff whitespace checks passed.
+- Release: PR to `tanyapi` via standard protected-branch auto-merge and CI. Post-deploy exact SHA/health/log checks required. No new billable test generation. Rollback: revert PR on `tanyapi`; no DB migration.
+- Guidance: `Bambale0/skills` diagnosing-bugs and tdd; `Bambale0/claw` debugger; `anthropics/skills` had no matching backend flow in search.
+
+## 2026-11-01 — Seedance admin-test preview aspect ratio
+- Baseline `tanyapi@b213dee0fb561a6d4054abfd169f340ea994e8ea`, task branch `fix/seedance-admin-preview-aspect-20261101`. Main checkout's unrelated runtime price changes are untouched.
+- Incident: Telegram inline video preview appears close to square, while the saved/downloaded Seedance 2.5 video is portrait. Read-only Neironych result check for existing request `efbae843-2b47-407a-8ff1-8422319b2222` returned `done`; read-only content fetch + `ffprobe` confirmed H264 720×1280, sample aspect ratio 1:1, display aspect ratio 9:16, duration 12.064 s. No new provider generation or billing.
+- Root cause in app boundary: `admin_seedance_test_lab._send_result` uploaded `FSInputFile` without supplying `width`/`height` to Telegram's `sendVideo`, leaving the Telegram client/server to infer layout. Actual iOS rendering after the fix remains to be visually verified.
+- Change: read-only bounded `ffprobe` on downloaded temporary MP4; pass validated pixel-display dimensions and rotation to Telegram; on missing/bad probe results, retain previous send behavior rather than fail delivery. No video transcoding, media overwrite, model/config changes, DB migrations or user billing. Source download remains deleted after send.
+- TDD: isolated reproduction `1 failed` on baseline, `1 passed` after fix (sendVideo got `None` for `width`/`height` before fix). Orientation/SAR and missing-ffprobe regression tests added. Local focused matrix: `76 passed, 12 subtests passed`; Ruff, compileall, diff whitespace and real `ffprobe` on a generated portrait MP4 (`360×640`) passed. Exact-head PR CI, production SHA and Telegram-iOS visual check pending.
+- Skills: `Bambale0/skills` diagnosing-bugs, tdd; `Bambale0/claw` backend-integration. `anthropics/skills` inspected; no applicable backend/Telegram media skill available (webapp-testing covers browser UI, out of scope).
+- Rollback: revert the task PR through protected `tanyapi`; no data migration or cleanup needed.
+
 ## 2026-11-01 — Explicit Seedance fallback edit intent follow-up
 - Baseline ea704c3e2e07059d9b8aa2e775292157d28110eb, isolated task branch from current tanyapi.
 - Confirmed edge: admin/trusted ordinary Auto reference is accepted by app with video_editing=false. Duration=-1 did not prove edit intent, but fallback inferred edit and changed the requested mode/ratio.
@@ -2869,3 +3096,600 @@ Baseline 024525ea831010ef9e7b88c7f8fc9dd158fea7c4. Production exact image revisi
 - Full safe CI ran 4295 passing tests and exposed an AST-isolated motion test dependency on a newly imported Mapping name. Removed that unnecessary global dependency from the watchdog Row protocol check; re-ran the actual motion financial lifecycle plus watchdog/routing suites unchanged.
 
 - Follow-up review: ordinary Seedance25 default aligned to first fixed ratio, preserving explicit Auto and frame/edit adaptive; status RuntimeError isolated; content retries persist a finite budget and lease, terminal failure scrubs payload and enables refund; timestamped unowned ready/primary TTL cleanup runs on register and daily housekeeping. New regressions RED -> 30 passed on native PostgreSQL; public form/identity/edit Jest 22 passed. Both additional real image-reference fallback smokes completed; exact IDs retained in operational evidence.
+
+
+## 2026-11-02 — Neironych primary / KIE fallback
+
+Active execution ledger: [Seedance routing](EXECUTION/seedance-neironych-primary-20261102.md). Baseline da48cd12; implementation and verification in task branch; production routing is not yet switched.
+
+
+## 2026-11-02 — Public repeat personalization and user copy
+Baseline e584d005082ed818ec26cdbd4652dc3d20bfa9cc; branch feature/public-repeat-personalization-20261102. User authorizes public rollout and removal of technical copy. Audit: visual choices and personal library are present; four backend gates remain admin-only. Reuse source ownership, signed actor auth, own-file validation, price/quote and revision checks. Add default-off public runtime flag with existing preview compatibility, then enable through backed-up production env after validation. No schema/pricing/provider changes or paid live generation. Acceptance: ordinary authors can configure own publications/upload choices, other owners rejected; ordinary viewers get safe choices in feed/profile/WAN, retain hidden source/media, normal retail/idempotency; public flag off preserves admin preview. Audit user copy/editor/library/repeat/WAN errors and prevent raw technical errors. Test-first gates, targeted regressions, full frontend/build/browser, protected PR/autodeploy and exact-SHA live acceptance. Guidance reused: diagnosing-bugs and code-review (Bambale0/skills), Claw release discipline, anthropics webapp-testing.
+
+Progress: public ordinary-user HTTP/domain regressions 278 passed, 1 skipped; independent spec and standards re-review clear after sanitizing quote/launch errors and correcting privacy copy. Merged current tanyapi 72716c92 (contextual top-up) without conflicts; adapted the isolated upload test context mock to its optional provider seam. PR #397 targets tanyapi with native auto-merge armed. Final combined-head frontend/build/browser validation in progress; no live public flag change yet.
+
+Combined-head validation: all 80 frontend suites / 604 tests passed; production export and full lint passed (one pre-existing hooks warning). Mobile public/preview access matrix 16/16 and WAN/WAN Prime all-mode browser contract passed, including unknown acknowledgements and Android picker expiry. Ordinary-user HTTP suite 12/12 rechecked. Production public flag staged in a permission-preserving timestamp-backed-up env for the protected deployment; current production remains on the prior code until autodeploy. Browser withdrawal/price/unavailable selectors now assert the new safe copy and retain behavioral/financial assertions.
+
+## 2026-11-04 — Published video catalog binding integrity
+
+- Baseline: tanyapi `64924ecb1fb090b7f75f3b006f19999905f7beff`; dedicated isolated checkout/branch `fix/repeat-catalog-integrity-20261104`. Production image matches and is healthy.
+- User request: repair video repeat 359451 and audit the other publications.
+- Preflight: 238 saved personalization configurations, 14 with catalog images, 11 video configurations (9 feed-visible). Two preparation failures (359451, 355831); two further explicit mappings consume the visitor identity slot (359642, 360219); one older append-only catalog (355725) retains conflicting originals. Source prompt roles and local thumbnail comparisons establish the intended positions; source URLs/prompts are excluded from Git.
+- Reuse: existing typed private-reference plan, catalog slot assignment, owner-authorized publication route, revisioned personalization saves and publication consent service. Missing: publication-time validation of combined consent and catalog mappings; editor permits selecting the same position twice and retaining a replaced source.
+- No hardcode: no per-publication runtime branch; business values/prices/provider config unchanged. One-time publication repair uses audited existing author settings, preserves personal photo positions and never grants new access to hidden source media.
+- Risks: do not auto-repair ambiguous mappings or expand consent. Backup each affected configuration privately, compare expected revisions, preserve unrelated source/request/result/publication settings, and verify all catalog assets exist.
+- Public test seams: owner publication API with isolated SQLite, consumer feed DTO, existing reference/prompt merge tests, editor component and mocked mobile E2E. PostgreSQL and deployment acceptance use required CI. No paid generation/payment is needed.
+- Steps: 1. reproduce invalid publication acceptance RED; 2. validate candidate slots before persistence, make editor selections exclusive; 3. focused/full regressions, build and two-axis review; 4. protected PR/native squash auto-merge to tanyapi; 5. exact-SHA CI/autodeploy/health/static; 6. revision-guarded operational repairs and repeat complete read-only audit.
+- Acceptance: invalid edits return a useful 400 before changing saved publication; valid car/outfit variants preserve personal-photo upload; existing valid/legacy flows and private source boundaries remain; all audited affected repeats prepare successfully after repair.
+- Config/schema/migration/admin: no new config or schema; five existing publication settings require a bounded repair. Payments/provider/Telegram FSM unchanged; shared merge/consent regression verifies compatibility.
+- Guidance: Bambale0/skills diagnosing-bugs + tdd + code-review; updated Claw QA checklist; anthropics webapp-testing. Repository public seams and ordinary implementation decisions are already authorized by AGENTS.md.
+
+- RED/GREEN: new author publication matrix initially 7 failed/2 passed; corrected API plus both-scope concurrent-save regressions now 23 passed with public access/owner regression. Editor regression reproduced duplicate/fixed mapping acceptance before fix, then 9 passed.
+- Review: independent Standards initially clean; Spec reproduced concurrent mixed-revision save failure. Same-connection validation under existing publication parent locks corrects it for feed/profile; independent rerun returns 400/200 and an available final repeat in both scopes. Final broad tests/build/CI pending.
+- Operational repair applied to 355725, 355831, 359451, 359642, 360219 in one short PostgreSQL transaction after private snapshot and expected-revision checks; new mappings follow original prompt roles and thumbnail matches. Only personalization mapping/revision and removal of conflicting fixed consent changed. No consent widened; source prompt/request/result/scope unchanged; no paid provider or payment call.
+- The first attempted service-based maintenance write triggered PostgreSQL adapter bootstrap schema locking; stopped the exact one-off process before any config row changed, verified lock waiters cleared and backend health. Bounded direct maintenance transaction then completed in about one second, avoiding adapter bootstrap. Protected backup and result are retained outside Git under runtime data/ops-repeat-catalog-20261104.
+- Final production read-only audit: 238 configs, 14 image catalogs, 11 video catalogs (including profile-only); all 11 available, no missing catalog assets. Work359451 has upload/choice/choice; two older five-image recipes retain their pre-existing second required upload because no new author-media reuse permission is granted.
+
+- Final lock review found the former storage lock did not lock ordinary Seedance generations. Shared publication locking now keeps WAN/Kling storage-first order, then locks the generation; other models acquire a transaction and the same parent lock as personalization writers. Feed/profile regressions pause after validation during media persistence, and a real isolated PostgreSQL contender proves the Seedance row cannot be locked until publication ends. Focused new API matrix 13 passed; native PostgreSQL 2 passed. Both reviewers report no remaining blockers.
+- Mini App full Jest 81 suites/643 tests passed; production Next export/TypeScript passed; 16 intercepted repeat browser cases passed; changed-file ESLint and changed-line Ruff (0 new diagnostics) passed. Broad backend first run reached 4573 passed/120 skipped but one unrelated PDF parser subprocess lacked the declared parser in the legacy interpreter; a separate QA interpreter with the runtime parser resolves that environment issue without changing production packages. Final full rerun/required CI pending.
+- GitHub connector cannot read branch-protection administration endpoint (403); no protection setting was changed. GitHub-native protected auto-merge plus required repository CI remain the release mechanism. Local server GitHub CLI token is expired, so source publication uses the connected GitHub API and byte-for-byte Git blob SHA checks.
+
+
+## 2026-11-05 — Repeat prices belong to the launching actor
+
+Baseline: 189e578d. Production evidence: ordinary image repeats inherit source debit through Telegram repeat resolver; membership itself remains isolated. Mini App remix and image launch already resolve actor prices. Invariant: source cost is historical accounting only, never a new repeat quote; ordinary users use live ordinary prices, Creators use their live profile, admins retain existing free access. No balances, historical tasks, memberships or business rates are changed.
+
+1. Add regression for source costs 0/discounted/high, ordinary and Creator actors, Banana Pro/2/Seedream.
+2. Requote all Telegram image repeats using actor tariff and live price resolver at confirmation and launch.
+3. Verify repeat, pricing and Mini App tests; update docs; review diff.
+4. PR to tanyapi, CI and autodeploy, exact SHA and production read-only quote smoke.
+
+Progress: production diagnosis complete; regression added before fix.
+
+Verification: regression before fix 9 failed / 9 passed; after fix 393 focused tests passed including actual Telegram confirmation debit and Mini App remix debit (mock provider, no external billing). Test-file Ruff passes; generation.py has 89 pre-existing lint findings and no added findings versus baseline. git diff --check passes. No UI/schema/admin-config changes; existing CI browser checks cover unchanged UI. Engineering guidance inspected: Bambale0/skills diagnosing-bugs; Bambale0/claw README; anthropics webapp-testing.
+
+
+## 2026-11-05 — TG–VK shared accounts, administrator preview
+
+See [TG_VK_EXECUTION.md](TG_VK_EXECUTION.md) for the live ledger. Isolated Draft PR only; user prohibits production merge/deploy until full completion.
+# 2026-11-07 — Preview delivery recovery
+
+Live ledger: [PREVIEW_RECOVERY_EXECUTION.md](PREVIEW_RECOVERY_EXECUTION.md).
+
+
+## 2026-11-07 — VK-local deep links and sharing
+
+- Baseline: `tanyapi@71e18a73b32f0a777def4f10e2b0550a42bd0083`; isolated branch `fix/vk-platform-deeplinks-20261107`.
+- Root cause: Mini App HTTP endpoints used Telegram-only URL builders despite authenticated `ctx.platform=vk`; the frontend forward button independently wrapped every link in `t.me/share`; raw VK route fragments were not parsed on launch.
+- Scope: platform-aware links for bootstrap/profile, trend copy, publication, feed/remix copy and partner overview; VK Share UI; raw-hash launch parsing. Telegram bot flows, account-link confirmation, write-access gate, payment routing, prices, balances and the public offer are unchanged.
+- Configuration: VK app ID comes from the revisioned shared-account policy and is carried in the authenticated VK context. Missing VK app ID fails closed instead of falling back to Telegram.
+- TDD: backend builder and trend HTTP regression, frontend route/share/profile fallback regression. Initial failures reproduced missing platform parameters, empty raw hash and missing VK share helper.
+- Local verification: backend focused/publication suites 59 passed; video-continuity/feed suites 108 passed (overlapping suites, not an aggregate); missing-App-ID fail-closed regression passed. Frontend 97 suites / 722 tests passed, including the exact VK trend-share UI; ESLint completed with 0 errors and one pre-existing kling4-form.tsx hook warning; Telegram and VK production exports compiled successfully; Python compile and diff whitespace passed.
+- Release state at commit time: protected PR, branch CI, squash merge, automatic deployment and exact-SHA production smoke remain the next gated steps.
+- Rollback: revert the protected PR; no migration, data repair or configuration change is required.
+
+
+## 2026-11-08 — VK-origin video result routing
+
+- Baseline: tanyapi@7f4806a8d8453080d064107f30d776d56ad526d3; isolated branch fix/vk-video-result-routing-20261108.
+- Production evidence: completed repeat 367881 (seedance_2_5, source 367835) belongs to a linked VK account, but its task snapshot has no origin_platform/VK recipient and delivery_status=delivered; the generic and Seedance 2.5 Mini App video writers did not persist verified platform context.
+- Root cause: image launch persisted the authenticated VK origin, while generic video, Seedance 2.5, video-trend, Motion Control and WAN writers retained only the linked Telegram identity. Their completion paths therefore selected Telegram.
+- Fix contract: derive origin only from authenticated server context; persist it on every Mini App video task; VK completion is available in-app and enters the existing durable VK outbox. Photos retain native photo upload; video tasks use the saved public link (including extensionless CDN URLs) and never enter the photo decoder. Telegram-origin behavior is unchanged.
+- Safety: no provider generation, balance mutation, historical task rewrite, token change, payment change or text-bot behavior change. Invalid VK recipients/accounts fail before persistence. Existing outbox leases, permission checks, retry/uncertain rules and account ownership validation remain authoritative.
+- TDD: verified-origin helper, generic video/repeat and video-trend writers, Seedance 2.5 launch/completion, Motion durable receipt, WAN writer, VK video outbox and link-only transport regressions. Focused production-runtime-image result: 276 passed, 25 skipped (PostgreSQL variants remain required in CI). Python compile and diff whitespace checks pass.
+- Release gate: protected PR to tanyapi, required CI, squash auto-merge, automatic deploy and exact-SHA health/revision verification. No paid live generation is part of acceptance.
+
+
+## 2026-11-08 — Public TG/VK account linking and linked VK access
+
+- Baseline: `tanyapi@e3841e88ecdd1ad1c7dce55639878dec2035d060`; isolated branch
+  `feat/public-vk-linking-20261108`. Production checkout runtime data and operator
+  replay files remain untouched.
+- User-visible result: every user with a valid Telegram or VK launch signature can
+  see the linked-account card and complete the existing two-sided, expiring
+  magic-link flow. A VK user must link an existing Telegram account once before
+  entering the shared studio; the linked Telegram user remains the canonical
+  balance, history, referral and generation owner.
+- Confirmed current state: session, profile, linking, VK Mini App authentication
+  and VK result delivery all reuse one administrator allowlist. The link service
+  itself already has explicit acceptance, confirmation by both identities,
+  conflict checks and atomic merge. The main app still resolves all financial and
+  generation ownership through the linked legacy Telegram user.
+- Scope: separate public signed-user admission from administrator authorization;
+  expose only account status/linking to ordinary own profiles; allow linked
+  ordinary VK identities through the existing app and owner-checked VK delivery
+  path. Settings, sandbox wallet and commercial administration remain
+  server-authorized administrators only. Offer, prices, providers, payment
+  methods, text bot and live wallet representation are unchanged.
+- Security and integrity: no client admin flag is trusted; Telegram and VK launch
+  signatures, session revision, expiry, opaque hashed tokens, account status,
+  linked legacy ownership and result ownership checks remain mandatory. No fake
+  Telegram user, VK-only shadow balance or automatic numeric-ID matching is
+  introduced. Removing an administrator role removes only administrative
+  privilege; disabling the global feature remains the kill switch.
+- Scale hardening: public session creation must prune only already expired session
+  rows through the existing expiry index before inserting a new session. Active
+  and merely revoked-but-unexpired sessions retain their established behavior.
+- Acceptance seams: authenticated session/profile/link HTTP routes; denial of
+  settings/wallet/commerce for ordinary users; two-sided ordinary TG/VK linking;
+  linked ordinary VK bootstrap against the canonical Telegram identity; ordinary
+  owner VK result delivery; profile card at mobile/desktop widths; disabled,
+  tampered, expired, conflicting and concurrent cases remain covered.
+- Execution: (1) add RED backend/frontend/browser regressions; (2) introduce
+  explicit public/admin policy predicates and session expiry cleanup; (3) expose
+  the link card on every own profile while retaining admin controls; (4) update
+  ADRs; (5) run focused, full, browser and PostgreSQL checks; (6) independent
+  standards/spec reviews; (7) protected PR, native squash auto-merge, exact-SHA
+  CI/autodeploy and production health/revision/log verification.
+- Rollback: disable the existing audited `enabled` setting for immediate public
+  admission shutdown, then use a normal reviewed revert through protected
+  `tanyapi`. Existing links, identities and generation ownership are retained;
+  no destructive migration or balance rollback is required.
+
+
+Verification progress:
+- RED evidence before the fix: six focused backend failures reproduced the ordinary
+  TG/VK admission, linked VK bootstrap, ordinary VK result delivery and expired
+  session cleanup gaps; frontend ordinary-profile regression also failed because
+  the link card was absent.
+- GREEN backend: 75 focused SQLite tests passed; the CI-equivalent isolated
+  PostgreSQL + SQLite matrix passed Ruff and 281 tests, including link conflicts,
+  concurrency, wallet invariants, browser auth and result delivery ownership.
+- GREEN frontend: focused Jest 13/13; full Jest 97 suites / 722 tests; production
+  Telegram export and TypeScript build; public/admin browser matrix at
+  320/430/1280; VK root export at 430/1280 for both the unlinked mandatory gate
+  and a linked ordinary user. ESLint has zero errors and one pre-existing
+  `kling4-form.tsx` hook warning. `git diff --check` passes.
+- Final current-code CI-equivalent matrix: Ruff passed; 286 SQLite/PostgreSQL
+  tests passed and one was skipped. The PostgreSQL regression covers the
+  create-versus-final-confirm lock order. Public link creation retains committed
+  receipts while replacing only the same source account's uncommitted link, so
+  rollout does not introduce permanent ephemeral-link growth.
+- A broad production-runtime-image run reached 4,771 passed and 259 skipped.
+  Its one failure was the image-baked `WEBHOOK_BIND_HOST=0.0.0.0` rather than
+  the clean-test default; 93 setup errors were deployment-pricing tests because
+  that runtime image does not contain `git`. These are environment limitations,
+  not failures of this change; the repository CI remains authoritative for them.
+- Independent specification and standards/security reviews are clear on the
+  implementation. The remaining external release blocker is the VK protected
+  HMAC key previously exposed in chat. Public rollout requires key rotation,
+  session-revision invalidation and rejection of signatures made with the old
+  key. The operator chose to retain the old key, so the branch may be reviewed
+  but must not be merged or deployed publicly. Production remains unchanged and
+  administrator-only.
+
+## 2026-11-09 — VK → Telegram native account-link launch
+- Baseline: `tanyapi@14a719c3db05e7c419a63e73c74ab4d63f7af4c8`; branch `fix/vk-telegram-native-link-20261109`.
+- Symptom: in some VK mobile WebViews, “Привязать Telegram” opens the mobile Telegram website instead of the installed app.
+- Code finding: `SharedAccountLinkPreview.beginLink()` preopened `about:blank`, then after async invitation creation redirected the popup to an `https://t.me/...startapp=link_...` URL. VK's embedded browser may handle HTTPS internally rather than using the Telegram OS handler. Real-device reproduction is still required.
+- Change: strict conversion from trusted Telegram Mini App invitation URL to `tg://resolve?domain=...&startapp=...`; on source click, attempt native launch through the reserved popup, never automatic web navigation; retain a visible direct native-app link and explicit HTTPS browser fallback while read-only status polling continues. VK-target links and backend consent/merge protocol are unchanged.
+- Safety: no server route, database, balance, pricing, credential, referrer or enrollment change. Invocation token validated before native conversion; no token logging or storage. A blocked native scheme leaves the pending invitation on screen. Existing source confirmation remains mandatory.
+- Verification seam: Jest component interaction and strict deep-link validation. Browser/device acceptance: Android VK, iOS VK, desktop VK; installed/missing Telegram; popup blocked; commit confirmation; recovery from expiry. CI and real-device behavior are not yet verified at authoring time.
+- Rollout: focused test/build gates then protected PR to `tanyapi`, exact-SHA deploy check; rollback is PR revert. No configuration or schema migration.
+- Guidance: `Bambale0/skills` diagnosing-bugs + tdd; `Bambale0/claw` telegram-miniapp + frontend-qa; `anthropics/skills` webapp-testing (Playwright reference). Official Telegram deep-link syntax checked.
+
+
+## 2026-11-10 — VK-only native image Mini App PR #447 release gate
+- Baseline: tanyapi b896e1e69f01a69945f448470d0d2b47f1f4566a; draft head b73da2f6f57ad9a331f74425eec790d6afb5a351; native VK master d9b419bb425c3143c17f8d58ed92e862b09774fc.
+- Goal: signed VK-only actor can quote, upload scoped references, submit an idempotent native VK photo, repeat supported approved image trend and see native VK tasks/history without Telegram. Photo only, no video parity or live shared-wallet migration claimed.
+- Root causes: legacy add_post JSON guard intercepts multipart; sanitized trend loses model/quality before eligibility; browser misreads type as field_type; Cyrillic text may exceed 32-KiB backend JSON limit.
+- Corrections: direct multipart route behind signed auth, pre-sanitization eligibility flag, linked wallet double-writer guard, accurate native error mapping 402/409, field type and UTF-8 request-size validation before auth.
+- Verification: safe backend suite 4921 passed / 283 skipped and 83 subtests; focused VK frontend 20 passed; TypeScript passed. Earlier CI head failed on multipart; new code requires fresh CI and exact production SHA check.
+- Rollout safety: VK Mini App writes flag is enabled in both production .env files but current VK image route remains 404. Reconcile feature flags before deployment. No payment/ledger migration or live wallet writes in this work.
+- Rollback: disable VK writes flag in both services, preserve tasks/refunds/ledger and reference files; no blind re-submit of ambiguous provider requests.
+- Playbooks: Bambale0/skills diagnosing-bugs+tdd+code-review, Bambale0/claw backend-integration, anthropics webapp-testing.
+
+
+## 2026-11-10 — VK-only task completion visibility
+- User scenario: VK-only user creates a native photo and watches the My Works section; results must become visible without Telegram and without manual page refresh.
+- Root cause: VK standalone discovery fetched native state only at mount or manual refresh; a completed async task was invisible until the user pressed Refresh.
+- TDD: added a failing Jest case (native state fetched only once after task is processing), then a visibility-gated 15-second refresh only while the My Works section is open and a task is queued, pending, submitting or processing. It stops automatically on completion, unmount, and view switch.
+- Scope: no changes to payments, balances, provider tasks, auth, identity, linking, webhook or secrets.
+- Verification: focused frontend suite 7/7 and TypeScript check. Rollout stays under PR #447 and its feature flag gate.
+- Remaining gaps: native VK writes in this PR are photo-only; video, motion, payments, real-device VK signed-launch, and key-rotation security gates remain separately unverified.
+
+
+## 2026-11-10 — PR #447 VK E2E missing-tasks regression
+- CI run 42881458591 browser-e2e failed at shared-account administrator preview with Cannot read properties of undefined (reading some); a mocked native-state response had no tasks field.
+- Root cause: task auto-refresh assumed tasks existed on every response, and work history also accessed native.tasks without guarding missing fields.
+- TDD: added a failing incomplete-native-state test (crash reproduced), then normalized runtime tasks through Array.isArray and made incomplete history explicitly unavailable rather than falsely empty. The catalog still renders and no automatic retry is triggered for malformed data.
+- Verification: 8/8 focused Jest tests, TypeScript and ESLint passed; full production Telegram export and exact e2e/shared-account-preview.mjs passed on both admin and nonadmin, with VK entry checks at width 430. An initial local attempt built VK export (instead of the Telegram export expected by this particular script) and failed at a missing Profile button; the corrected CI-equivalent command passes.
+- Scope: read-only UI robustness only; no provider, balance, auth, shared-wallet or VK secret changes.
+
+
+## 2026-11-11 VK direct trend links without Telegram
+
+User scenario: a public VK Mini App link with a #prompt_ID fragment
+opened the VK general catalog, not its target. Both platforms must use
+the same trend catalog and respect the same visibility policy.
+
+Production evidence: VK URL 200, native VK-login route HTTP 303 to
+https://vk.com/app54880352; published catalog 17 categories and
+445 trend placements. Shared Telegram start parameter parser already
+supports prompt_ID, but the VK-only UI was not consuming the hash.
+
+Changes, isolated fix/vk-trend-deeplinks-20261111:
+- A signed VK-only session GET account-preview/trends?view=item&trend_id=N
+  now returns a sanitized public trend card and a server-generated VK
+  permalink. No prompt, provider/private references, or Telegram ID.
+- The public catalog visibility rules now also gate vk-trend paid
+  execution. A RED test proved hidden category prompts could previously
+  execute with guessed IDs (200); after correction it fails before
+  reaching native VK billing.
+- VK UI handles direct hash navigation, hashchange, public preview,
+  eligible image repeat, video preview and a read-only copy/share URL.
+  It never automatically spends money when opening shared links.
+- Existing Telegram routes, balances, pricing and provider logic unchanged.
+
+Release gates: focused backend security and catalog tests, complete safe
+backend pytest, full frontend Jest, TypeScript, ESLint, build:vk,
+CI and production signed VK WebView checks. Direct feed/remix links and
+full eight-tab 1:1 VK parity still require the platform-neutral actor
+adapters for video, Motion, payments and social writes.
+
+No changes to native VK SQLite credits or migrations. Untrusted IDs,
+private references and browser-provided actor information fail closed.
+
+## 2026-11-11 — VK platform actor and same-route gateway integration (#451)
+
+- Baseline: `tanyapi@63d6faff`; changes from draft #454 re-integrated into a fresh isolated worktree because the original PR had conflicts after #453/#455. No production checkout or runtime configuration was edited.
+- Goal: signed, revocable VK-only `PlatformActor` independent of Telegram, same `MiniAppShell` and `/mini-app/api` routing when all native domains actually exist; preserve the distinct `prompt_ID`, `feed_ID`, `remix_ID` namespaces and existing VK-native SQLite ledger.
+- Merge conflicts: preserved `prompt_link(... vk_app_id=...)` and all four existing trends/feed regression tests; appended ten distinct actor/gateway/native-task tests from the architectural branch. No change to prices, provider payloads, wallet balance, user data, migrations or secrets.
+- New code: `bot/shared_accounts/{actor,gateway,native_tasks,task_view}.py`; authenticated actor in preview; task serializer; optional gateway in `bot/miniapp.py`, and server-controlled `full_app_ready` UI capability.
+- Risk mitigation: `VK_FULL_APP_PARITY_ENABLED` remains OFF by default. Incomplete adapter manifest or missing handle cannot mount the full VK shell or route VK calls through legacy Telegram billing. Separate `VK_NATIVE_TASKS_ENABLED` is OFF until `tanyavk` owner-scoped HMAC routes from draft #74 are independently released and proven. Existing linked/TG flows unchanged by default.
+- Verification on merge worktree: 66 passed and 62 skipped (`tests/test_shared_accounts.py` and `tests/test_vk_native_task_history.py`; skipped cases require explicit isolated PG DSN), 14/14 account-platform frontend Jest, TS `tsc --noEmit`, targeted ESLint, Python compileall, diff checks. External provider and payment smoke not performed: no production flag or wallet change is allowed in this slice.
+- Follow-up release gates: complete native adapters across 11 operation domains; native VK video #73, backend #452, native task #74 integration, durable provider reconciliation, payment/partner ledger idempotency, independent VK signed WebView E2E, and exact-SHA production smoke. Do not close #451 or claim full parity until those gates pass.
+
+## 2026-11-11 — native VK video signed BFF integration (feature OFF)
+
+- Baseline `tanyapi@e9587eb4` contains independent actor, shared API gateway and native task-history adapter from PR #458. Reintegrated draft #452 without losing editorial trends and feed publication tests.
+- New signed VK-only `account-preview/vk-video` quote/generation bridge targets the authoritative VK SQLite ledger over exact-body HMAC, paired with deployed native service at `609eeeed`.
+- `VK_MINIAPP_VIDEO_WRITES_ENABLED` remains OFF. No prices, payment settings, balances or providers are changed.
+- This is a narrow infrastructure slice, NOT complete #451 parity. Reconciliation of uncertain video provider submissions, media delivery, refund correctness, full video form and real VK WebView financial acceptance remain release gates.
+
+## 2026-11-11 — VK scope update: Motion remains Telegram-only
+
+- Product decision: remove Motion Control from the required VK Mini App parity scope. Telegram keeps its original eight-tab interface and Motion operation unchanged. VK must retain one shared `MiniAppShell` and `TabContent` with seven visible tabs; all remaining native VK domain adapters are still required.
+- Backend `VK_FULL_APP_OPERATIONS` now excludes only `motion`; ten owner-scoped adapter domains remain mandatory, with exact server-side session/callable/flag readiness and no synthetic Telegram actor. The feature flag remains OFF in production; this change cannot enable an incomplete VK studio.
+- Frontend platform-aware TabNav omits only Motion for signed VK launches and VK static builds. If a stale saved selection targets Motion (tab id 3), TabContent immediately selects Video (id 2) and never mounts Motion on VK. Telegram shows all eight original tabs.
+- TDD: RED observed on ten-domain adapter readiness and VK navigation/old selection, then GREEN after minimal changes. Validation: targeted backend readiness test 1 passed; focused shared-account tests 69 passed, 65 optional isolated-PG cases skipped; full frontend Jest 99 suites / 766 tests passed; TypeScript, targeted ESLint, Ruff, Python compilation, VK production static build succeeded.
+- No provider request, payment, credit transfer, schema migration, legacy Telegram route, or production flag change. Remaining blocks: real complete native VK adapters for other ten domains, finance/reconciliation and signed VK WebView E2E. Do not report all-feature VK production readiness until those pass.
+
+### CI browser regression correction (same scope change)
+
+- GitHub check `CI — Tanya Mini App`, job `Check VK root entry and administrator surface` failed at `scripts/check-vk-root-browser.mjs:131` because it asserted eight VK navigation buttons including Motion. The independent `Mini App Browser E2E` failed at `e2e/shared-account-preview.mjs:410` for the identical obsolete requirement.
+- Both E2E contracts now require seven VK tabs and explicitly assert Motion is absent. Telegram's eight-tab rendering remains separately regression-tested. Neither check was skipped or weakened for required VK functionality.
+- Reproduced then verified with actual Chromium: `node --test scripts/check-vk-root-browser.mjs` passed both 430px and 1280px signed VK entry scenarios. `node e2e/shared-account-preview.mjs` passed all ten shared/TG/admin/VK scenarios after an ordinary production Mini App export. Both VK and TG static builds, Jest 766/766, TypeScript and backend tests were verified.
+
+## 2026-11-11 — VK-only quick topup provider selection, #437
+
+- Rebased original #437 on current `tanyapi` in an isolated worktree with a conflict-free merge; its original changes affect only BalanceSheet selected provider, platform-aware preferred provider and associated tests.
+- TDD caught a remaining reachability bug: `GenerationFundingOffer` selected the smallest package that covered the credit shortage even if the VK user had no configured Lava checkout for that package. This showed an unavailable Robokassa/Stars-based "Купить" CTA in a VK Mini App and could lead to a dead-end topup sheet.
+- VK funding offer now filters to packages with a real `lava_offer_id` before recommending a quick checkout; if none exists, no unsupported quick purchase CTA is rendered. The shared UI remains unchanged on Telegram, and all package values remain from authenticated bootstrap/configuration. No fake merchant offer, wallet credit, runtime business settings or payment API write is introduced.
+- RED: 2 new VK-focused frontend tests failed on original branch. GREEN: 32 targeted Jest tests, TypeScript and scoped ESLint passed. Full Jest and production VK build are separate release gates.
+- Real money, successful Lava invoice creation, webhook replay and reward accounting were **not** simulated by this UI fix. Those must pass before #451 full acceptance; do not conflate a safe provider-selection UI with the full native VK payment implementation.
+# 2026-11-12 — VK shared-operation native wallet relay (#451)
+
+- Baseline: `tanyapi@8b4e9951e9a084d03ad7a7c075c38a831792907d`.
+- Goal: let upcoming platform-neutral service/social adapters reserve and settle
+  the authoritative VK wallet without a Telegram ID or browser-provided actor.
+- Dependency: native `Bambale0/tanyavk#82` implements the HMAC reserve/settle
+  ledger; both sides remain default-off until cross-repository release checks pass.
+- Contract: exact method/path/body HMAC, loopback-only origin, 32 KiB request
+  bound, actor only in the verified path, actionable 400/402/403/404/409 mapping,
+  bounded timeouts and strict success response validation.
+- Flag: `VK_NATIVE_SHARED_OPERATIONS_ENABLED` is immutable rollout configuration
+  and defaults off. It does not enable `VK_FULL_APP_PARITY_ENABLED`.
+- TDD: import/route contract failed before implementation; focused relay suite is
+  green. No provider, wallet, payment, schema or production configuration changed.
+- Next: consume this relay from owner-safe services/feed/repeat adapters, release
+  native first, then common backend, then enable only after signed VK WebView E2E.
+
+
+## 2026-11-12 — VK shared BalanceSheet native checkout isolation (#451, review only)
+
+- Base: `tanyapi@f3d6fa915d81ef46ec86169bd57a82e06dce8be3`; separate review PR only. Do **not** merge, auto-merge, deploy or enable feature flags until explicitly requested.
+- Reproduced risk: shared `BalanceSheet` rendered Telegram-priced packages for VK and sent its Lava payment action through Telegram-owned `createPayment`. The payment UI must not obtain a TG actor, package, invoice or bootstrap email for an unlinked VK user.
+- Fix: VK shared balance panel consumes authenticated `account-preview/vk-commerce` and its native model-independent package/method list; it reuses native VK `VkNativeCheckout` with cryptographically strong and persistent idempotency claims. The old Telegram `createPayment` path and bootstrap email request are unreachable on VK; TG UI and providers are unchanged.
+- Fail-closed: native commerce errors/unregistered accounts and missing double payment flags cannot expose any payment action. The existing native BFF validates the verified actor and `VK_MINIAPP_CHECKOUT_ENABLED` plus native `VK_MINIAPP_PAYMENTS_ENABLED` before enabling checkout; no payment was actually created.
+- Tests: focused payment/VK scope 42/42, full Jest 105 suites/799 tests with two worker isolation, TypeScript, scoped ESLint and production VK static build all passed. A single-worker full run exposed order-dependent failures in unrelated reference-library tests; the same tests pass alone, and the complete suite passes with two workers. Fixed an independently reproduced test setup error by making the mocked Telegram property configurable, so auth-cache tests can delete it as intended.
+- Release: full VK parity **still blocked**, because native callable adapters only cover parts of the ten required domains. No native money operations, server configuration, pricing, deployment, master/tanyapi merge or actual VK WebView invoice/refund acceptance was performed.
+
+- Follow-up on the same Draft PR (review-only): replicated and guarded against
+  showing legacy Telegram `user.credits`, task statistics and repeat deficits
+  on the shared VK balance sheet before native bootstrap is complete. Native
+  `vk-commerce` balance is now the sole displayed amount, strictly validated.
+  Added regression tests for wrong-platform credit leakage and malformed native
+  snapshots. A second regression reproduces editable invoice terms after an
+  ambiguous provider outcome; package, method and email now freeze after the
+  first native invoice request, with exact-payload retries. No payment or live
+  wallet operation was initiated. Await exact-head GitHub CI before reporting
+  the review branch ready.
+
+
+## 2026-11-13 — Mini App bootstrap latency and PostgreSQL pool pressure
+
+- Baseline: production image SHA 8d7b0313 at diagnosis; shared tanyapi branch baseline 58727096.
+- Symptoms: Telegram Mini App took seconds/tens of seconds to open. Live bootstrap p50 2.18s, p95 10.61s (570 requests/20min); 533 pool-exhaustion warnings in the earlier incident window.
+- Contributors: bootstrap fetched full partner analytics for two repeat-balance fields; partner overview nested another DB connection; notification drain issued a DELETE/COMMIT on every bootstrap and could remove concurrently inserted notifications.
+- Fix: authenticated actor + a single pending-withdrawal aggregate preserving available-balance cap; full partner overview no longer nests connections. Notification drain deletes only observed IDs, batches large lists and skips writes when no notices.
+- Observability: slow bootstrap phase timings, configurable MINIAPP_BOOTSTRAP_SLOW_LOG_MS (default 2500 ms). Never log credentials, user profile or request payload. No schema, payment or frontend contract changes.
+- TDD: regression tests first reproduced the missing fast snapshot and over-deletion/no-op writes; rerun tests after changes.
+- Release: Python compile, DB/Mini App/partner tests, lint diff review, protected PR to tanyapi, exact-SHA CI + deploy, production health and latency sample. Do not claim production deployment before verification.
+- Rollback: revert this task PR only if a regression is observed.
+
+
+### Additional root cause: synchronous S3 cache materialization in bootstrap
+
+- Saved-reference availability filter invoked resolve_local_upload_path for each persisted /uploads URL. In S3 mode, this calls materialize_upload, which downloads missing media and blocks the event loop while building the Mini App initial payload.
+- Fix: in S3 mode, do not materialize media during read-only list filtering. The existing generation-time resolver still checks/downloads inputs when they are actually needed. Local mode retains missing-file filtering.
+- Regression: a 24-reference S3 fixture first failed because it caused 24 eager materializations; after the fix it causes zero. The local-mode fallback still performs file availability checks.
+- Risk: genuinely missing objects can remain visible as saved references until a generation uses them or a separate reconciliation detects them. Avoid trading bootstrap latency for eager S3 HEAD checks inside this route.
+
+
+### 2026-11-13 — PostgreSQL heavy-scan incident containment
+
+- Observed on production 95a9fd85: PostgreSQL pool checkout timeouts, Mini App
+  bootstrap p95 above 13 seconds, intermittent HTTP 500 even after S3 bootstrap fix.
+- generation_tasks has approximately 378,000 rows / 2.1 GB. The watchdog
+  referral reconciliation plan scanned generation request JSON for ~12,000
+  pending referrals (planner cost ~372k). Wan3 result expiration repeatedly
+  performed an unindexed request_data LIKE '%filename%' scan.
+- PostgreSQL referral reconciliation now scans at most a bounded, fair batch
+  of pending referrals; advances last_checked_at even for ineligible ones; and
+  probes each account by existing indexed generation_tasks.user_id. Atomic
+  referral crediting still controls idempotency; SQLite behavior is unchanged.
+- Wan3 PostgreSQL result expiration fails closed: it defers deletion (and its
+  full-table scan), leaving delivered media untouched. Upload/session cleanup
+  is unaffected. WAN3_PG_RESULT_FULL_SCAN_ENABLED=1 opts back into the legacy
+  scan, but MUST NOT be enabled on the unindexed 2.1 GB production table.
+  Follow up with a durable reverse-reference index and audited retention.
+- An aborted CREATE INDEX CONCURRENTLY left an invalid index, which was
+  confirmed and safely dropped concurrently; no business rows were changed.
+- Verify with full CI and guarded PostgreSQL tests, exact-SHA deployment,
+  production health, sustained p50/p95 and pool-timeout telemetry.
+
+
+## 2026-11-13 — VK #451 incremental native bootstrap release preparation
+
+- Base: `tanyapi@cad367c6bbdd3edb2d234888f30c1ddbcfc83fd7`; PR #479 synchronized non-destructively with latest base, preserving unrelated production fixes.
+- Shared gateway registers an **incomplete** signed VK native adapter for `bootstrap,tasks`. It reads the authoritative VK native state, catalogue, task history and commerce snapshot. No synthetic Telegram ID, no duplicate wallet, no price hardcoding.
+- All ten required native domains are not implemented; full shell, paid invoice, native video writes and shared-money feature gates stay OFF. This preparation cannot be accepted as #451 full parity.
+- Required: protected Python/PG/Wan/frontend/Chromium CI, exact merge SHA, exact production deploy, smoke, genuine VK WebView + ledger/refund/reconciliation acceptance before any financial gate.
+- Rollback: revert the additive adapter registration; preserve all existing VK/TG ledger, task and media state.
+
+## 2026-11-13 — VK #451 generation-claim BFF and UI recovery
+
+- Baseline: tanyapi@3b649bcdff8821c17ab32678cdafa57089d9a057.
+- Root cause: a timeout after native VK atomic charge left a known idempotency
+  claim with no UI reconciliation by its key.
+- Dependency: native tanyavk #84 merged and exact-SHA deployed at
+  750d1a2a46bd97aec30a3a4a96b9a856d4d311cc.
+- Main BFF: authenticated owner-only read, exact HMAC body/path, strict result
+  projection without references, recipe or Telegram ID.
+- UI: read-only reconciliation after ambiguous POST; display known task,
+  preserve identical key after unknown outcome for explicit user retry.
+- TDD backend 2 RED -> 2 GREEN; frontend timeout 2 RED -> 2 GREEN;
+  frontend full 106 suites / 814 tests GREEN, TypeScript and ESLint clean.
+- Release: protected CI, exact merge SHA deploy and owner/auth smoke. Do NOT
+  activate full-app, video-write or checkout gates without financial E2E.
+
+## 2026-11-14 — Seedream 5.5 Creator tariff pricing
+- Baseline: tanyapi@eac97cb44c81cbd1e6e14fb2b6edfe930dcada23; task branch feature/seedream55-creator-tariff-20261114. User requested separate Creator rates, no hardcoded discount.
+- Preflight: Creator price editor supports three image models; Seedream 5.5 bypassed Creator quote in Telegram/Mini App and task checks. Existing layers settlement already freezes cost snapshot and refunds unused reserve.
+- Contract: one Creator model seedream_55 with 1K / 1.5K / 2K output rates and optional reference_unit_cost. Layers mode shares these rates. Missing Creator cells use ordinary prices. No automatic tariff activation.
+- Implementation: Creator validation and aliases, admin editor, actor-resolved Telegram/Mini App quotes, per-viewer bootstrap, Telegram model picker, launch quote revalidation, persisted unit-price snapshot.
+- Tests: test_seedream55_creator_tariff initially failed for missing Creator model; 19 new tests green. Creator/Seedream/Admin regression suites 161 and 103 passing on matching source. CI and deploy pending.
+- Release: PR to tanyapi, mandatory checks, auto-merge, exact SHA production verification. No new prices applied to runtime data or wallets.
+
+
+### 2026-11-15 — WAN 3 reference photo picker / Telegram Mini App read fallback
+
+- **Baseline:** `tanyapi` `87988ddc4796886f62787337eb79fe57e21c63b4`. User screenshot: Wan repeat, `Фото 1` remains `0/1`, message `Выбранные фото: Не удалось загрузить файл. Повторите загрузку.`
+- **Evidence / scope:** in `wan3-prime-form.tsx`, `Выбранные фото` is shown only while preparing picker image bytes before upload; production `media_storage=s3` and HTTP `/health=200`. Two `wan3/upload/complete` HTTP 400s on 2026-11-15 03:36/03:40 UTC were separate, followed by successful JPEG conversion and `complete=200`. The exact failing device request could not be correlated from screenshot.
+- **Reproduction:** added two failing client regressions: native `FileReader` constructor failure when `Blob.arrayBuffer()` works; successful `FileReader.onload` with truncated `ArrayBuffer`. Both failed against the baseline, then passed after fix.
+- **Fix:** `snapshotPickedImage` now falls back to `Blob.arrayBuffer()` on constructor failures and truncated reads, verifies full `byteLength` before upload, keeps abort behavior. If both APIs fail, existing `Wan3ImageReadError` prompts a fresh picker selection instead of a generic error.
+- **Contracts:** no backend, provider, authentication, S3 key, pricing, config or database changes; snapshot still finishes before remote init, so no provider cost/quota consumed by unreadable local files.
+- **Additional test setup repair:** existing WebView test described Android but mocked Desktop Chrome, asserting JSON chunk request. Explicitly mock `Telegram-Android`; baseline error reproduced and corrected.
+- **Verification:** 83/83 Wan frontend tests; TypeScript `tsc --noEmit`; ESLint for changed files; `git diff --check`; all pass.
+- **Rollout:** dedicated `fix/wan3-webview-picker-read-20261115` branch to PR targeting `tanyapi`, strict CI plus frontend image build, exact-SHA production deploy/revision check, Android Telegram WebView screenshot scenario retest.
+- **Limitations:** real user's device was not accessed, and screenshot alone cannot prove constructor/truncated read was its exact failure; follow `wan3-upload-error` telemetry after deploy.
+
+### 2026-11-15 — S3 missing-object negative cache
+- Baseline: tanyapi at acc6387c9e9379753252cffb6c73e55e094fbbb6.
+- Production evidence: repeated ClientError from S3 materialization; sampled missing keys returned HTTP 404 and had no local copy. Mini App history performs synchronous availability checks.
+- Scope: bound and configure a process-local 404-only negative cache (default 60s), discard it on successful uploads, preserve recovery after transient S3 failures; log S3 error codes safely.
+- Invariants: no changes to payment, stored URLs, media deletion, authorization, or permanent object retention; never cache HTTP 500/503.
+- Verification: first regression failed (missing config/behavior); then media storage and migration test suites both green (36 passed).
+- Rollout: feature branch to PR, tanyapi protected CI, exact-SHA deploy, measure S3 warnings and Mini App bootstrap p95. Remaining blocker: 404 objects must be restored from authentic sources.
+
+### 2026-11-15 — Nonblocking Mini App history S3 resolution
+- Baseline: tanyapi production f0847ef2f80da46d0a1f6cbc387ceffe09b2c63e, S3 negative cache PR #528 already released.
+- Production evidence: 211 slow Mini App bootstraps in 45 minutes; total p50 4.0s/p95 10.2s. recent_tasks p95 4.2s, with synchronous S3 materialize through the canonical result resolver called directly on aiohttp event loop. One /health request timed out at 8s while next five completed in under 1ms.
+- Root cause for cross-request stall: synchronous SDK S3 GET inside async recent task serialization. The main SQL query was already indexed and measured approximately 0.17ms on sample.
+- Fix: after PostgreSQL fetch, snapshot each row to a plain dict, offload canonical media URL resolution via asyncio.to_thread with a per-request semaphore limiting concurrent S3 calls to four, await results in stable row order. No changes to stored URLs, prices, user privacy, payment, or S3 object mutations.
+- TDD: new test RED at ~200ms event-loop delay, GREEN with offload; focused history/media/RenderGrid/durability suites 77 passed; import sorting, bytecode and diff whitespace passed. Legacy Ruff issues in unrelated lines remain; changed-line CI must confirm.
+- Release: PR to tanyapi, mandatory CI, merge, exact-SHA production Docker health, Telegram Mini App bootstrap stage p95 and 404 warnings after deployment. Offloading prevents event-loop stalls but cannot restore absent original objects or guarantee low per-request latency under S3 outages.
+
+### 2026-11-15 — Public feed and trend-preview latency
+- Baseline: production `a81bd69237bd00b2ecb7621a6581539a364eae04`. Recent production access logs: feed POST p50 ~1.09s/p95 ~2.95s (34 samples); trends catalog p50 ~0.87s/p95 ~2.55s (14 samples). Media requests are 307 redirects to Selectel S3; sampled 27 KB poster took ~418ms end-to-end.
+- Root causes in source: synchronous `get_feed_generations` card serialization calls S3 HEAD/PUT and missing-thumbnail derivation on aiohttp event loop; positive thumbnails are rechecked on each feed view. Separate trends grid autoplays/preloads all MP4 cards, including offscreen ones; feed grid also eagerly attached all video metadata sources.
+- Fix: use bounded four-worker `asyncio.to_thread` for public-feed card formatting, after DB connection closes and recipe privacy is classified. Cache only successful S3 thumbnail resolutions for a configurable 90s with 2048-entry cap, refresh after local content changes; never cache S3 misses or provider failures; use unique temporary thumbnail files for concurrent viewers.
+- Frontend: defer video `src` for offscreen trend/feed cards with IntersectionObserver; near-viewport trend autoplay preserved, feed videos remain paused, poster remains available, and old WebViews fall back to eager behavior.
+- Test: new TDD RED/GREEN cases for event-loop responsiveness, stable ordering, positive/negative S3 cache, and offscreen/onscreen video behavior. Focused tests: Python 3 passed; Jest 3 passed; TypeScript noEmit and scoped ESLint passed; Python compileall and diff whitespace passed. Broader local media tests were limited by incomplete host test DB and missing aiogram; required CI must validate.
+- Rollout: protected CI, exact-SHA production deploy, HTTP/Telegram signed WebView smoke, and before/after metrics for feed/catalog p95, bootstrap p95, Nginx 499/502, S3 missing-object warnings. Do not declare performance resolved before measurements.
+
+### 2026-11-15 — Seedance 2.5 repeat second-photo feedback and slot diagnostics
+- Baseline: protected production branch `tanyapi`, exact SHA `ad96c48cc9b8914d00a742742981d553d1297112`, verified healthy running image revision. Isolated task worktree; production worktree and runtime data untouched.
+- Incident: visitor reported that a second photo disappears from a shared Seedance 2.5 video repeat. Read-only production lookup of the reported feed publication confirmed a four-image repeat, two upload-bound visitor image slots and two curated garment-choice fields. Upload logs near the incident include successful uploads and one 400 followed by successful JSON fallback, but lack enough user/slot correlation to attribute a backend failure to the affected visitor.
+- Root-cause boundary: actual persistent removal on that device is not yet reproduced. Confirmed frontend UX gap: custom image-choice upload cleared its selected value before an asynchronous Telegram WebView upload with no local preview; this looks like a photo disappearing. Empty submitted value while upload is pending is deliberately preserved to prevent premature paid generation.
+- Changes: add temporary object-URL preview with cleanup on success/failure/unmount, and emit privacy-safe per-repeat-slot upload selected/rejected/completed/failed client events. Never log media URL, token, contents, payment data, or raw user media. No provider routing, pricing, model-limit, database, auth, or payment modifications.
+- TDD: initial failed regression for absent pending thumbnail and absent slot-specific completion/failure telemetry. After fixes, 27 focused Jest cases passed across repeat photo fields, multi-upload and video repeat submission. Explicit four-slot Seedance fixture confirms both uploaded photos plus curated fields survive saved-reference rerenders into the final submission. TypeScript noEmit, scoped ESLint and git diff --check passed.
+- Release gate: reviewed PR to `tanyapi`, protected 4-gate CI and auto-deploy, verify exact deployed revision and a post-deploy smoke. Confirm actual affected user's WebView behavior separately; unit tests cannot substitute for device reproduction.
+- Pre-merge telemetry audit found the Mini App client-log sanitizer discarded the new slot/error fields and assigned normal upload completion to warning. Added a strict allowlist for only repeat-video image/video slot ordinals and safe error class names, with info-level successful completion and warning-level failure. Backend TDD: 2 new tests failed first; after fix all 18 client-log tests passed. Broad file Ruff reports existing unrelated legacy findings; changed lines remain free of new Ruff violations.
+
+### 2026-11-26 — Telegram original attachment downloads
+- Baseline: fresh origin/tanyapi f3b1caf31982991e7e8c20f4b92f9af697aff31a; isolated fix/telegram-original-download worktree. Existing local task and production runtime pricing preserved.
+- Acceptance: original image/video buttons and caption links lead to an attachment response with a safe filename, exact original bytes, GET/HEAD/Range support, no new large-file RAM/disk copies, existing storage access and TTL rules, and terminal TelegramEntityTooLarge fallback preserved.
+- Preflight: bot keyboards and captions currently link directly to result_url; S3 presigning lacks attachment overrides. Shared neuromixbot.com and backend tanyapi.chillcreative.ru route /api/ to aiohttp; /uploads preview behavior must remain unchanged. Existing public upload paths act as bearer capabilities; private signed Genjutsu assets use separate signature/expiry enforcement and must stay separate.
+- Production evidence: running checkout/image both match baseline; recent Wan delivery logs show confirmed delivered receipts. Read-only streamed HTTP GET on a public poster returned 200 image/jpeg with no Content-Disposition on both domains, including ?download=1. Selectel signed GET with ResponseContentDisposition and private/no-store returned 206 with attachment and Content-Range (only one byte requested). No media or bucket metadata changed.
+- Hypotheses tested: (1) delivery URLs are preview links; (2) query download flag is ignored on /uploads; (3) S3 response override compatibility. All confirmed by code and HTTP probe; direct presigned S3 attachment works on the actual bucket despite ambiguous provider compatibility documentation.
+- Reuse: current S3 client, credentials, key validation, configured 60–900s presign TTL, local FileResponse, trusted local-origin mapping, existing /api/ proxy and Telegram result keyboards. No prefactor, schema migration, configuration or pricing/provider/payment change required.
+- Implementation: 1. RED public keyboard + HTTP regressions. 2. Stable /api/media-download/<relative> route signing fresh attachment URLs on click, bounded local FileResponse fallback. 3. Reuse one trusted-origin URL helper in bot result buttons/captions and Wan size-rejection fallback. 4. Security, filename, preview, receipt/idempotency regressions. 5. Review, protected PR/CI, exact-SHA autodeploy and public HTTP/log smoke.
+- Test seams explicitly requested by user: Telegram delivery outputs and HTTP/S3 download contract. These are pre-authorized; no additional seam confirmation required. No paid generation or unsolicited user messaging needed.
+- Verification layers: HTTP/API, file integrity and local Range/HEAD, S3 signing and TTL, path/SSRF/symlink protection, TelegramEntityTooLarge and uncertain delivery, syntax/lint, protected CI/build, actual HTTP chain. DB/payment/schema/FSM creation rules unchanged; adjacent recovery regressions cover delivery receipts. Frontend bundle untouched, Mini App-originated bot messages use shared download helper.
+- Observability: log signing failures without URLs/signatures, retain existing delivery receipts/status; verify health, exact image SHA and new errors after release.
+- Rollout/rollback: ordinary task PR to tanyapi with four protected gates and native squash auto-merge; no manual deployment while CI/CD healthy. Revert PR rolls back route/link changes; no stored URLs or object mutation to undo. Device iOS/Android/desktop behavior requires actual client checks; system confirmation cannot be bypassed or promised.
+- Guidance inspected: Bambale0/skills skills/engineering/{diagnosing-bugs,tdd,code-review}/SKILL.md; Bambale0/claw .agents/skills/{backend-integration,release-hardening}/SKILL.md and registry/preflight docs; anthropics/skills skills/webapp-testing/SKILL.md (browser UI not changed). Project AGENTS.md wins over historical claw branch/global defaults. No instruction/skill registry changes in this project.
+- Progress: test file added before implementation. First execution stopped on missing local pytest; isolated test environment installing dependencies, then RED will be rerun.
+- RED/GREEN evidence: initial functional run failed all four tests (raw preview button and missing download route). After implementation, focused Windows run passed 69 cases, skipped the Linux sparse-file case and deselected the existing migration symlink case (WinError 1314). An initial combined run had 68 passes and that OS-only symlink failure; no application regression was concealed. A separate oversize/recovery run passed 21 cases using a Windows-only substitute for the unrelated Linux resource diagnostic import. Linux required CI must verify the unmodified full suite, symlinks and sparse-file case.
+- Syntax verification: compileall passed for all changed Python files. New route/storage/test-file Ruff passed. Protected tanyapi strict=true and all four required gate names verified through GitHub API. Local changed-line Ruff initially could not find its executable in PATH; rerun with isolated environment PATH before release.
+- Two-axis review against baseline completed: Spec found no actionable gap; Standards requested safe failure classification. Resolved by logging bounded exception type and HTTP method only, with regression assertions that filename/credential field are absent. Download tests rerun: 8 passed, Linux sparse-file case skipped on Windows. Changed-line Ruff rerun with PATH and Python UTF-8 configured: relevant=0, ignored_legacy=150, files=9; no decoding errors. PR #701 opened to tanyapi; required CI now running. Production release not yet verified.
+- Additional actual-bucket evidence: signed GET Range returned206 attachment/private-no-store; signed HEAD returned200 but ignored response overrides; an expired one-second probe signature returned403. Auto-merge was temporarily disabled before updating the HEAD contract. New HEAD regression first failed (307 instead of200); implementation now uses a metadata-only SDK HEAD in a worker thread and returns attachment/name/type/length itself, no media read. Missing404 and denied/transient503 remain private. Revised download tests: 11 passed, 1 Linux sparse-file skip; adjacent route/storage/Wan run before three negative HEAD cases: 44 passed, 1 skipped. Both review axes approved the incremental HEAD fix with no findings. GET remains direct S3 with existing TTL and retention.
+- Full Linux CI run45706462790: 6186 passed, 309 skipped, 100 subtests passed; one new test failed because caplog.text included the framework access logger at INFO (its request path contains the filename). Reproduced locally with -o log_level=INFO. Scoped diagnostic privacy assertions to bot.services.original_download records; classification and exclusion assertions remain intact. No runtime change or test exclusion. Full required CI will rerun for the new head.
+
+
+## 2026-11-26 — #533 / #694: FreeKassa verification safety slice (P0 prevention)
+- Baseline tanyapi b68da37d19f6048725736d0f90411c1199fcd2af, runtime healthy/restarts=0; #697 Lava and #695 notifications already merged; #700 checkout and #701 original download in baseline. Host gh auth returned 401; GitHub connector used instead. No live provider replay/DB mutation, no production checkout changes.
+- Evidence: lookup selected first unrelated row or accepted ambiguous exact matches; poll settled paid without amount/currency validation. Synthetic service seam red on baseline: 7 failed, 2 passed. Green candidate: 10 passed with mocked provider/DB and no production credentials; py_compile passed. Existing newest-first scheduling unchanged, fairness remains #533 follow-up. No migration/config/new dependencies. Missing/ambiguous provider proof remains pending; signed webhook unchanged; no evidence of actual wrong credits.
+- Changes: exact unique merchant order binding, verified amount and explicit configured currency before poll settlement; aggregate unverified_lookup/verification_failed/paid_unhandled counters. Existing atomic completion callback preserved. Rollout: dedicated branch -> required protected CI and native squash auto-merge -> exact SHA CI/deploy/health/smoke; rollback via protected revert if needed. Monitor verification_failed and reconcile pending; investigate actual provider contract if fields absent. No live finance adjustment. Full CI/deploy not yet verified.
+
+
+## 2026-11-26 — #703: explicit bounded WAN3 result repair
+- Baseline 167eb155bb4efe2b58a82853e298742e5d8c40b6; #702 production deploy retried only after exact CI success. Existing automatic result repair is bounded and intentionally escalates invalid results; unknown no-ID intents require verified canonical lineage. Do not blindly refund/re-submit 5 historical intents (344 reserve credits). This slice adds admin-only explicit confirmed retry of existing result with matching provider ID/terminal success and URL, atomic CAS rearm + audit, reset bounded retry budget, existing worker settlement and no new submit. No new schema/config, no live repair invoked. Four unknown IDs remain operator investigation. Isolated test red (missing method), green focused WAN3 tests and compile verified. Preserve prior protected release and price state; draft PR until predecessor exact production SHA verified; then all gates + exact deploy smoke. Rollback protected revert.
+
+- #705 initial CI failed changed-line Ruff RUF100 (unused BLE001 suppression in new method). Removed suppression, not the gate; added admin command confirmation regression. Local Ruff, compile and 46 focused tests passed; required CI rerun pending.
+
+
+## 2026-11-26 — #533: bounded durable FreeKassa history rotation
+- #705 released at 5a854764e8a84f45e771dc9b6aba4c2150a54f38; exact CI/deploy success, Docker/checkout/Mini App SHA match, healthy, zero restarts. Four reconciliation ticks checked=100, pending=26, unverified_lookup=74, verification_failed=0, paid_unhandled=0. Unverified does not establish payment.
+- Reproduced starvation on tracked baseline (newest-only selection omitted oldest pending under fresh arrivals). Added fresh lane 80%, historical lane 20% (minimum 1), durable keyset cursor by provider scope, bounded wrap and CAS cursor update after attempted batch. Additive metadata table in init_db and PG schema; no update of financial records during tests, no live provider calls. One-off diagnostic retains newest-only selection and does not advance scheduler. Existing exact-identity/amount/currency gates unchanged. No per-order exponential backoff in this slice; provider-contract/unverified investigation and further tuning remain open. Local isolated SQLite test suite and lint passed. Protected release requires exact SHA CI/deploy + post-release lane telemetry; rollback via protected revert, metadata table can remain harmlessly.
+
+- Pre-merge independent PostgreSQL smoke exposed a migration blocker: compatibility execute() silently skips CREATE TABLE; original cursor DDL in init_db would not create the table on existing production. #706 converted back to draft before merge. Added owned native DDL helper (SQLite fallback) and regression, isolated tests green. Native PostgreSQL keyset/CAS smoke using an independently created scratch schema confirmed cursor 2→4→6. No live DB changes. Full exact-head CI must restart; verify actual native migration and production telemetry after deploy.
+
+
+## 2026-11-26 — WAN publication media incident
+- Active ledger: [WAN trend media](EXECUTION/wan-trend-media-20261126.md).
+- Baseline/deployed 12c9183f. Four WAN cards lacked poster manifests despite
+  existing live clips; both direct WAN publishers bypass generic approval hooks.
+  Four posters recovered with existing bounded helper; original row/recipe/category/
+  generation-run snapshots unchanged. Regression and minimal prevention in progress.
+
+## 2026-11-26 — #535: known pre-dispatch exception and release sequencing
+- #706 merged SHA 098d35d5234f22c81d9ce90ccf4f7108de930c3b; exact push CI/deploy success, Docker/checkout/public Mini App match, healthy, no restarts. Native cursor migration present; first production poll 10:23:38 UTC checked=100 fresh=80 history=20 unverified_lookup=80 pending=20 verification_failed=0 paid_unhandled=0; persisted cursor=7328. Movement requires second production tick.
+- #707 fixes the reproduced pre-dispatch claim leak: unexpected recipe/reference/quote errors before entering paid dispatch finalize known failure with stable 503, allow new request ID; uncertain dispatch remains processing. Baseline red, candidate 50 tests green. Both touched files unchanged between original and new base. Merge latest verified base into task branch without rewriting history; combined 54 tests and Ruff/compile green. No live claim/credit edits. Historical unknown claims remain unresolved. Full exact-head gates and exact deployment verification required; protected revert on regression.
+## 2026-11-27 — Seedance 2.5 repeat without mandatory frames
+
+- Initial bounded release `98b4417c` was deployed and verified healthy. The user
+  then explicitly rejected any automatic enable/disable mechanism and directed
+  that paid Seedance 2.5 feed repeats permanently allow a missing frame.
+- The provider requires a first frame to accept a last frame. Reuse its valid
+  text-only or first-frame mode when frames are omitted. There is no setting,
+  timer, expiry, bootstrap flag or admin command. No database shape change.
+- The Mini App still requires complete multimodal, video-edit, identity, and
+  catalog-personalization inputs. The repeat authorizations, prompt privacy,
+  file checks for retained inputs, tariff, debit, refund and acceptance code
+  are preserved. A stored grant still needs an intact recipe definition.
+- Before the change, the typed repeat entrypoint rejected missing frames with
+  HTTP 400 in two synthetic cases. Tests cover both permanent fallback modes,
+  quote without debit, unchanged provider price and rejection refund. Verify
+  release with quote-only and financial mocks. Avoid a live paid generation in smoke.
+- Rollout through the four required `tanyapi` checks and protected squash merge.
+  After verifying the deployed SHA, confirm no expiry field is published and
+  both fallback modes remain available without settings. Inspect fallback counts
+  without logging prompt text or reference file addresses.
+- First full CI correctly exposed three stale media-validation expectations.
+  Updated them to keep multimodal media fail-closed while missing frame modes
+  fall back to text-only or first-frame. Focused frame suites: 15 passed.
+
+## 2026-11-27 — Legacy Seedance 2.5 repeat image binding
+
+- Baseline: exact current `origin/tanyapi` SHA
+  `49a5a93c5b2cd9659052fabb962763edc79dd145`; isolated branch
+  `fix/seedance25-legacy-repeat-image-binding`. No database, object-storage,
+  pricing, frontend, Seedance provider, or payment mutation is required.
+- Production evidence at 13:51 MSK: the iPhone Mini App uploaded
+  `IMG_1457.jpeg` successfully (HTTP 200), normalized it to a valid 898x1280
+  PNG, then `/mini-app/api/generate-video` returned HTTP 400 in about 40 ms.
+  No debit or provider launch occurred. A direct read-only check of that exact
+  normalized upload passed, so the user-facing file-validation message was
+  misleading rather than evidence of a damaged photo.
+- Root cause: historical generic Seedance tasks stored one photo in
+  `reference_images` with `v_type=imgtxt` and no explicit Seedance scenario.
+  The repeat contract promoted that photo to `first_frame`, even when the
+  hidden prompt explicitly bound it as `@Image1`. Seedance prompt validation
+  correctly saw zero multimodal images and stopped the request before charge.
+- Minimal fix: infer `multimodal` only for that legacy undeclared scenario when
+  the stored prompt contains an actual Seedance `@ImageN` binding. Explicit
+  modern first-frame/first-last recipes and ordinary legacy prompts without
+  image tags keep their existing frame behavior. The existing missing-tag
+  validator remains unchanged, so `@Image1 @Image2` with one uploaded photo
+  still fails before billing/provider dispatch.
+- TDD: regression first reproduced `first_frame` instead of `multimodal`; after
+  the fix, the uploaded replacement remains `reference_images[0]`, `@Image1`
+  validates, and a missing `@Image2` remains rejected. Initial focused run:
+  6 passed. A broader Windows run reached 230 passed and 12 known host-specific
+  failures involving production URL aliases/local ownership fixtures; none
+  touched the new path. Linux protected CI remains authoritative.
+- Rollout: focused repeat/reference suites, syntax/lint/diff checks, reviewed PR
+  to protected `tanyapi`, four required gates, squash auto-merge, exact-SHA
+  autodeploy, then health and non-billed live contract smoke. Do not perform a
+  paid Seedance launch merely for verification.
+
+
+## 2026-11-28 — Retire legacy tanyapp media origins
+
+- Baseline `956903a6d2dab200ac01b1bf67e95d47c7797646`; isolated branch
+  `fix/canonical-media-domain-20261128`. Current production environment already
+  uses the canonical Mini App/static/Genjutsu origin. Preserve
+  `tanyapi.chillcreative.ru` webhooks/payments and existing S3 object keys.
+- Evidence: 1,472 failed HTTP fetches of old feed URLs in 12 hours and 1,626
+  distinct missing local/S3 keys. A regression test reproduces stale origin
+  and self-fetch even when the object is absent. Separate identity from
+  durability, normalize owned feed URLs and avoid redundant own-origin HTTP
+  download; strict persistence still fails closed.
+- Explicit PostgreSQL migration allowlist, terminal-only generation inputs,
+  bounded batches, row locks, transactional rollback journal and compare/swap
+  rollback. Read-only dry-run found 174,136 affected rows / 239,931 eligible
+  field values; no rewrite of payment rows, backup/audit rows, signed
+  Genjutsu or provider hash-bound snapshots. WAN unique URL collision
+  preflight returned zero groups.
+- Legacy Nginx templates redirect to the canonical origin; retain TLS/ACME
+  and existing historical signed Genjutsu route. Do not remove DNS or change
+  storage keys. TDD: failing feed regression; 31 focused tests and 14
+  subtests passed including isolated PostgreSQL journal, terminal status,
+  rerun and rollback. Validate Nginx syntax, protected PR gates, exact
+  production SHA, and rerun migration dry-run/route smoke.
+
+## 2026-11-30 — Banana 2.1 pricing presentation
+
+- Baseline `ad2b2318842040d3c032a9056e8cc7e47769fa70`; #723 preserves `banana_2` and #726 covers Telegram shortcut. Independent Creator 1K/2K/4K cells and actor-based quotes already exist; ordinary prices are shared with Pro through the existing resolution editor. Old labels hid this relationship.
+- Rename catalog and both admin surfaces; explicitly disclose shared standard rates. No config, tariff values, memberships, provider, settlement, migrations or routes changed. Regression tests committed first for all Creator quality edits, price display and actor rate resolution. Protected CI and production SHA verification pending.
+
+## 2026-11-30 — WAN curated trend quote / legacy origin
+
+- Baseline `9f4fc3a7484772faaafa2a58820c25714240bd48`; production at `ad2b2318842040d3c032a9056e8cc7e47769fa70`. Logs 09:37:50–09:38:30 UTC show seven HTTP 400 quotes after successful uploads; another HTTP 400 at 10:06:04 UTC. Nginx response size 106 bytes is consistent with the missing-media error but did not by itself identify the request's exact failure.
+- Root cause proven independently: #715 migrated `wan3_prime_media.public_url` and terminal generation references, but omitted `wan3_prime_trend_recipes.recipe_json` and `slots_json`. 49 fixed slots in 89 public trends had a retired tanyapp URL with an exact owner/kind/path match in the media table under the canonical origin. Dry-run: 51 rows, 102 fields across all trend recipes; all 50 changed fixed references verified against the canonical DB row before write.
+- Production targeted remediation on the existing journaled migration helper: run `wan3-trend-origin-20261130`; both JSON columns updated in the same row transaction, 51 rows / 102 journal cells, residual dry-run 0. No balance, price, file deletion, provider or payment changes. Prior quote hashes expire because source revisions change; reopen a stale repeat. Do not roll back one column independently.
+- Production read-only quote smoke with non-admin actor and valid owned image: trend 2067 / 10.702 input seconds / 13 output / 47.5 credits, 2048 / 14.832 / 13 / 55.5, 2068 / 13.027 / 13 / 52. All 480P/adaptive/audio, empty edit text, 3/3 accepted. No provider POST, debit or delivery test.
+- Prevent recurrence: include the missing target in migration CLI; add unit and isolated PostgreSQL rollback coverage. Log safe structured quote failures with actor/request/source/model/status and fixed reason code, never prompt/auth/URLs. Protected CI and exact deployed SHA verification pending.
+
+## 2026-11-28 — P1 Telegram latency / public feed hydration
+
+- Baseline 7cc00d6927e989e160927f50c6934dc5d3d6c5f9; production was 25af12d2.
+- Live evidence: 873 S3 materializations in 15 minutes, S3 HTTP pool warnings,
+  Telegram handler max 468496 ms, queue max 52246 ms; PostgreSQL/Redis
+  transient errors also observed. One contributing cause is feed card
+  serialization downloading originals and even non-exposed references.
+- Use existing non-hydrating presence checks only in feed card serialization;
+  retain TTL, actual media reads, publication/repeat hydration and visibility.
+  No schema, pricing, payment, provider or storage object changes.
+- Red: two regressions failed on original code. Green: 35 focused tests passed
+  (feed preview latency, history HEAD, reference media, repeat scenario,
+  publication scope), using the host test venv with project env disabled.
+- Rollout: protected tanyapi squash auto-merge and normal CI/CD; verify exact
+  production SHA, health, Telegram handler/queue latency and S3 traffic.
+  Production had already partially recovered before the fix; avoid an
+  unnecessary manual restart while the bot is receiving updates.
+
+- 2026-11-30: reconciled PR #717 against production 2e45c19864203b909eaf8b50d28e74a08d4f4b93; preserved current ledger and reapplied only the reviewed feed-card and regression-test changes. New CI and production verification pending.

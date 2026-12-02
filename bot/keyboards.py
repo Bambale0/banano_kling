@@ -181,6 +181,7 @@ def get_more_menu_keyboard():
     builder.button(text="❓ Как пользоваться", callback_data="menu_help")
     builder.button(text="💬 Поддержка", callback_data="menu_support")
     builder.button(text="📜 Публичная оферта", callback_data="more_public_offer")
+    builder.button(text="📄 Юридические документы", callback_data="legal_documents")
     builder.button(text="💰 Пополнить", callback_data="menu_topup")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     builder.adjust(2, 1, 1, 1)
@@ -273,10 +274,13 @@ VIDEO_MODEL_LABELS = {
 IMAGE_MODEL_LABELS = {
     "flux_pro": "GPT Image 2",
     "banana_pro": "Nano Banana Pro",
-    "banana_2": "Nano Banana 2",
+    "banana_2": "Nano Banana 2.1",
+    "banana_2_classic": "Nano Banana 2",
     "nano-banana-2-lite": "Nano Banana 2 Lite 🔥 НОВИНКА",
     "seedream_edit": "Seedream 4.5",
     "seedream_5_pro": "Seedream 5 Pro 🔥 НОВИНКА",
+    "seedream_55": "Seedream 5.5",
+    "seedream_55_layers": "Seedream 5.5 — слои",
     "grok_imagine_i2i": "Grok Imagine",
     "wan_27": "Wan 2.7 Pro",
     "nanobanana": "Nano Banana Pro",
@@ -756,17 +760,23 @@ def get_image_model_selection_keyboard(
         banana_2_cost = resolve_image_unit_cost(
             "banana_2", "2K", tariff=tariff
         )
+        seedream_55_cost = resolve_image_unit_cost(
+            "seedream_55", "2K", tariff=tariff
+        )
     else:
         seedream_basic = SEEDREAM_5_PRO_QUALITY_COSTS["basic"]
         seedream_high = SEEDREAM_5_PRO_QUALITY_COSTS["high"]
         banana_pro_cost = preset_manager.get_generation_cost("nano-banana-pro")
         banana_2_cost = preset_manager.get_generation_cost("banana_2")
+        seedream_55_cost = preset_manager.get_generation_cost("seedream_55_2k")
 
     model_rows = [
         ("nano-banana-2-lite", "model_nano_banana_2_lite", "🍌 Nano Banana 2 Lite 🔥 НОВИНКА", preset_manager.get_generation_cost("nano-banana-2-lite")),
         ("seedream_5_pro", "model_seedream_5_pro", "🌟 Seedream 5 Pro 🔥 НОВИНКА", seedream_basic),
+        ("seedream_55", "model_seedream_55", "✨ Seedream 5.5", seedream_55_cost),
         ("banana_pro", "model_banana_pro", "💎 Nano Banana Pro", banana_pro_cost),
-        ("banana_2", "model_banana_2", "🍌 Nano Banana 2", banana_2_cost),
+        ("banana_2", "model_banana_2", "🍌 Nano Banana 2.1", banana_2_cost),
+        ("banana_2_classic", "model_banana_2_classic", "🍌 Nano Banana 2", banana_2_cost),
         ("seedream_edit", "model_seedream_edit", "🖌 Seedream 4.5", preset_manager.get_generation_cost("seedream_edit")),
         ("grok_imagine_i2i", "model_grok_i2i", "🧠 Grok Imagine", preset_manager.get_generation_cost("grok_imagine_i2i")),
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),
@@ -774,7 +784,7 @@ def get_image_model_selection_keyboard(
     ]
     for model_row in model_rows:
         model_key, callback_data, label, cost = model_row[:4]
-        check = "✅ " if current_service == model_key else ""
+        check = "✅ " if current_service == model_key or (model_key == "seedream_55" and current_service == "seedream_55_layers") else ""
         price_text = (
             f"Basic {seedream_basic:g}🍌 / High {seedream_high:g}🍌"
             if model_key == "seedream_5_pro" else f"{cost:g}🍌"
@@ -795,7 +805,7 @@ def get_create_image_keyboard(
 ):
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🤖 Сменить модель", callback_data="image_change_model"))
-    supported_ratios = ["auto", "1:1", "9:16", "16:9", "4:3", "3:4", "2:3"] if current_service == "flux_pro" else (["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"] if current_service in {"seedream_edit", "seedream_5_pro"} else ["1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "5:4", "3:2", "2:3", "21:9"])
+    supported_ratios = ["auto", "1:1", "9:16", "16:9", "4:3", "3:4", "2:3"] if current_service == "flux_pro" else (["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"] if current_service in {"seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"} else ["1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "5:4", "3:2", "2:3", "21:9"])
     ratio_buttons = []
     for ratio in supported_ratios:
         marker = "◉" if current_ratio == ratio else "○"
@@ -807,13 +817,33 @@ def get_create_image_keyboard(
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:])
     else:
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:6]); builder.row(*ratio_buttons[6:])
-    if current_service in {"banana_pro", "banana_2", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
+    if current_service in {"banana_pro", "banana_2", "banana_2_classic", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
         q = str(img_quality or "2K").upper()
         builder.row(
             InlineKeyboardButton(text=("◉ 1K" if q == "1K" else "○ 1K"), callback_data="img_quality_1k"),
             InlineKeyboardButton(text=("◉ 2K" if q == "2K" else "○ 2K"), callback_data="img_quality_2k"),
             InlineKeyboardButton(text=("◉ 4K" if q == "4K" else "○ 4K"), callback_data="img_quality_4k"),
         )
+    if current_service in {"seedream_55", "seedream_55_layers"}:
+        builder.row(
+            InlineKeyboardButton(
+                text=("🖼 Обычная генерация" if current_service == "seedream_55_layers"
+                      else "🧩 Разделить на слои"),
+                callback_data="seedream55_toggle_layers_mode",
+            )
+        )
+        quality_buttons = []
+        for choice, callback in (("1K", "img_quality_1k"), ("1.5K", "img_quality_1_5k"), ("2K", "img_quality_2k")):
+            marker = "◉" if str(img_quality) == choice else "○"
+            quality_buttons.append(InlineKeyboardButton(text=f"{marker} {choice}", callback_data=callback))
+        builder.row(*quality_buttons)
+        # 5.5 output controls are server-validated; options are stored with the image FSM.
+        builder.row(InlineKeyboardButton(text="🖼 PNG / JPEG", callback_data="seedream55_toggle_format"))
+        if current_service == "seedream_55":
+            builder.row(InlineKeyboardButton(text="🎨 Фон: авто / прозрачный / непрозрачный", callback_data="seedream55_cycle_background"))
+        else:
+            builder.row(InlineKeyboardButton(text="🧩 Слои: 5 / 10 / 30 / 100", callback_data="seedream55_cycle_layers"))
+            builder.row(InlineKeyboardButton(text="🔤 Распознавать текст", callback_data="seedream55_toggle_text"))
     if current_service in {"seedream_edit", "seedream_5_pro"}:
         basic_marker = "◉" if img_quality == "basic" else "○"
         high_marker = "◉" if img_quality == "high" else "○"
@@ -834,6 +864,7 @@ def get_payment_packages_keyboard(packages: list, promo_active: bool = False):
     builder.button(text="🎟 Ввести промокод" if not promo_active else "🎟 Изменить промокод", callback_data="topup_enter_promo")
     if promo_active:
         builder.button(text="❌ Убрать промокод", callback_data="topup_remove_promo")
+    builder.button(text="📄 Юридические документы", callback_data="legal_documents")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     builder.adjust(1)
     return builder.as_markup()
@@ -841,13 +872,14 @@ def get_payment_packages_keyboard(packages: list, promo_active: bool = False):
 
 def get_payment_method_keyboard(package_id: str, has_crypto: bool = True, has_lava: bool = False, has_stars: bool = True, lava_price_usd: float | None = None) -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
+    if has_lava:
+        lava_suffix = f" · ${lava_price_usd:g}" if lava_price_usd else ""
+        builder.button(text=f"💳 Lava.top · карта / СБП{lava_suffix}", callback_data=f"buy_lava_{package_id}")
     if has_stars:
         builder.button(text="⭐ Telegram Stars", callback_data=f"buy_stars_{package_id}")
     if has_crypto:
         builder.button(text="₿ Криптовалюта (CryptoBot)", callback_data=f"buy_crypto_{package_id}")
-    if has_lava:
-        lava_suffix = f" · ${lava_price_usd:g}" if lava_price_usd else ""
-        builder.button(text=f"Оплата картой {lava_suffix}", callback_data=f"buy_lava_{package_id}")
+    builder.button(text="📄 Юридические документы", callback_data="legal_documents")
     builder.button(text="◀️ Назад", callback_data="menu_topup")
     builder.adjust(1)
     return builder.as_markup()
@@ -893,9 +925,10 @@ def get_payment_confirmation_keyboard(payment_url: str, order_id: str):
     builder = InlineKeyboardBuilder()
     builder.button(text="💳 Перейти к оплате", url=payment_url)
     builder.button(text="✅ Проверить оплату", callback_data=f"check_payment_{order_id}")
+    builder.button(text="📄 Юридические документы", callback_data="legal_documents")
     builder.button(text="🔙 Назад", callback_data="menu_topup")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
-    builder.adjust(1, 1, 2)
+    builder.adjust(1)
     return builder.as_markup()
 
 
@@ -943,8 +976,10 @@ def get_confirm_keyboard(confirm_data: str, cancel_data: str):
 
 
 def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: str = None, model: str = None, is_public_feed: bool = False):
+    from bot.services.original_download import original_download_url
+
     builder = InlineKeyboardBuilder()
-    builder.button(text="📥 Скачать видео", url=video_url)
+    builder.button(text="📥 Скачать видео", url=original_download_url(video_url))
     if task_id:
         builder.button(text="🗑 Убрать из ленты" if is_public_feed else "🎞 В ленту", callback_data=f"feedrm_{task_id}" if is_public_feed else f"feedpub_{task_id}")
     if task_id and model and model.startswith("veo3"):
@@ -964,8 +999,10 @@ def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: st
 
 
 def get_image_result_keyboard(image_url: str, task_id: str = None, is_public_feed: bool = False, is_prompt_library: bool = False):
+    from bot.services.original_download import original_download_url
+
     builder = InlineKeyboardBuilder()
-    builder.button(text="📥 Скачать оригинал", url=image_url)
+    builder.button(text="📥 Скачать оригинал", url=original_download_url(image_url))
     if task_id:
         builder.button(text="🎬 Оживить в Grok", callback_data=f"grokvid_{task_id}")
         builder.button(text="🎬 Grok 1.5", callback_data=f"grok15vid_{task_id}")
@@ -1026,8 +1063,30 @@ def get_partner_program_keyboard(referral_link: str, is_partner: bool = False):
     builder.button(text="🔄 Обновить", callback_data="menu_partner")
     builder.button(text="🎟️ Вывод заработка", callback_data="partner_withdraw")
     builder.button(text="🍌 Обменять на бананы", callback_data="partner_exchange")
+    builder.button(text="📄 Юридические документы", callback_data="legal_documents")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
-    builder.adjust(1, 1, 1, 1, 1, 1)
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def get_legal_documents_keyboard():
+    """Offer and privacy policy in one accessible legal documents screen."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📜 Публичная оферта", callback_data="partner_offer")
+    builder.button(text="🔒 Политика конфиденциальности", callback_data="privacy_policy")
+    builder.button(text="◀️ Назад в меню", callback_data="ux_more")
+    builder.button(text="🏠 Главное меню", callback_data="back_main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def get_legal_document_view_keyboard():
+    """Navigation after reading either legal text or an external document link."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📄 Все документы", callback_data="legal_documents")
+    builder.button(text="🤝 Партнёрский кабинет", callback_data="menu_partner")
+    builder.button(text="🏠 Главное меню", callback_data="back_main")
+    builder.adjust(1)
     return builder.as_markup()
 
 

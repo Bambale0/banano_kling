@@ -1,5 +1,6 @@
 'use client'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
+import { SharedAccountPreview } from '@/components/shared-account-preview'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
@@ -10,7 +11,15 @@ import { cn, isHttpUrl } from '@/lib/utils'
 import { normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { mergePendingPublication, mergePublication } from '@/lib/feed-events'
+import { currentAccountPlatform, platformMiniAppUrl } from '@/lib/account-platform'
+import { webProfileUrl } from '@/lib/web-public-links'
+import { isBrowserAccountSession, signOutBrowserAccount } from '@/lib/browser-account-session'
 import { Button } from '@/components/ui/button'
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
+  AlertDialogTitle, AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {
   addFeedComment,
@@ -34,6 +43,7 @@ import {
   ImageOff,
   Link2,
   Loader2,
+  LogOut,
   MessageCircle,
   Play,
   Radio,
@@ -210,6 +220,10 @@ export function ProfileTab() {
   useEffect(() => () => { repeatRequest.current += 1 }, [])
   const [copied, setCopied] = useState<string | number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [logoutOpen, setLogoutOpen] = useState(false)
+  const [logoutPending, setLogoutPending] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+
   const [feedRefreshToken, setFeedRefreshToken] = useState(0)
   const [revealedIds, setRevealedIds] = useState<Set<number>>(() => new Set())
   const [hasMore, setHasMore] = useState(false)
@@ -241,10 +255,11 @@ export function ProfileTab() {
   )
   const profileShareLink =
     isOwnProfile
-      ? user.profileLink ||
-        (user.botUsername && ownReferralCode
-          ? `https://t.me/${user.botUsername}?startapp=${encodeURIComponent(`profile_${ownReferralCode}_ref_${ownReferralCode}`)}`
-          : '')
+      ? currentAccountPlatform() === 'vk'
+        ? user.profileLink || (ownReferralCode
+            ? platformMiniAppUrl(`profile_${ownReferralCode}_ref_${ownReferralCode}`, user.botUsername)
+            : '')
+        : webProfileUrl(ownReferralCode)
       : ''
   const displayChannelUrl = isOwnProfile ? ownChannelUrl : profile?.channel_url || ''
   const repeatBalance =
@@ -663,6 +678,19 @@ export function ProfileTab() {
     setActiveTab(1)
   }
 
+  const handleWebSignOut = async () => {
+    if (logoutPending) return
+    setLogoutPending(true)
+    setLogoutError('')
+    try {
+      await signOutBrowserAccount()
+    } catch {
+      setLogoutError('Не удалось выйти из аккаунта. Проверьте соединение и попробуйте ещё раз.')
+    } finally {
+      setLogoutPending(false)
+    }
+  }
+
   return (
     <div className="px-4 pb-28">
       <section className="space-y-5">
@@ -708,7 +736,39 @@ export function ProfileTab() {
           ) : null}
         </div>
 
+        {isOwnProfile && isLive && isBrowserAccountSession() ? (
+          <AlertDialog open={logoutOpen} onOpenChange={(open) => {
+            if (!open && logoutPending) return
+            setLogoutOpen(open)
+            if (!open) setLogoutError('')
+          }}>
+            <AlertDialogTrigger asChild>
+              <Button type="button" variant="outline" className="min-h-11 w-full justify-center gap-2 rounded-xl border-border/60">
+                <LogOut className="h-4 w-4" />
+                Выйти из аккаунта
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Выйти из аккаунта?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Веб-сессия на этом устройстве завершится. Чтобы войти снова, понадобится авторизация.
+                  В Telegram вход останется без изменений.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {logoutError ? <p role="alert" className="text-sm text-destructive">{logoutError}</p> : null}
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={logoutPending}>Отмена</AlertDialogCancel>
+                <Button type="button" disabled={logoutPending} onClick={() => void handleWebSignOut()}>
+                  {logoutPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  {logoutPending ? 'Выходим…' : 'Выйти'}
+                </Button>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        ) : null}
         {isOwnProfile ? <PersonalReferenceLibrary /> : null}
+        {isOwnProfile ? <SharedAccountPreview isAdmin={state.user.isAdmin} telegramBotUsername={state.user.botUsername} /> : null}
         {isOwnProfile ? (
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-lg border border-border/50 bg-card/45 p-3">
@@ -961,11 +1021,11 @@ export function ProfileTab() {
       )}
 
       {previewItem ? (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 px-3 py-6">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 miniapp-fullscreen-viewer">
           <button
             type="button"
             onClick={() => dismissPreview()}
-            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-secondary/80 text-foreground"
+            className="absolute miniapp-fullscreen-viewer-close flex h-10 w-10 items-center justify-center rounded-full bg-secondary/80 text-foreground"
             aria-label="Закрыть"
           >
             <X className="h-5 w-5" />

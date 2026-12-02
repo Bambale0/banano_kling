@@ -1,5 +1,7 @@
 'use client'
 
+import { personalizationError } from '@/lib/personalization-errors'
+
 import { normalizeRepeatPrompt } from '@/lib/repeat-prompt'
 import { normalizeVideoRepeatSlots } from '@/lib/video-repeat-references'
 import { getPendingVideoRepeat, isVideoStatusPending, VIDEO_REPEAT_PENDING_CHANGED, type PendingVideoRepeat } from '@/lib/video-repeat-pending'
@@ -19,6 +21,7 @@ import { UploadArea } from './upload-area'
 import { ScenarioSelect } from './scenario-select'
 import { DurationSelect } from './duration-select'
 import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-personalization-fields'
+import { GenerationFundingOffer } from '../generation-funding-offer'
 import { getStorageItem, removeStorageItem } from '@/hooks/browser-storage'
 import { MiniAppApiError, type VideoGenerationQuote } from '@/lib/api'
 import {
@@ -191,9 +194,10 @@ export function VideoGeneratorForm({
     ...repeatSlots.images.map((slot) => ({ ...slot, type: 'image' as const, key: `image-${slot.index}` })),
     ...repeatSlots.videos.map((slot) => ({ ...slot, type: 'video' as const, key: `video-${slot.index}` })),
   ] : []
-  const missingRepeatUploads = typedSlots.some((slot) => slot.binding === 'upload'
-    && (!repeatUploads[slot.key]?.[0]?.url || repeatUploads[slot.key][0].uploading))
-  const repeatBlocked = Boolean(repeatPending) || Boolean(repeatSlots && (!repeatSlots.available || missingRepeatUploads || repeatError))
+  // Catalog pictures (car/outfit/cake) never replace the visitor's face.
+  const hasImageChoices = repeatUserFields.some((field) => Boolean(field.image_choices?.length))
+  const hasImageUploadSlot = typedSlots.some((slot) => slot.type === 'image' && slot.binding === 'upload')
+  const needsCatalogPersonalPhoto = Boolean(sourceFeedGenId && hasImageChoices && !hasImageUploadSlot)
   const [startImage, setStartImage] = useState<UploadedFile[]>([])
   const [photoReferences, setPhotoReferences] = useState<UploadedFile[]>([])
   const [videoReferences, setVideoReferences] = useState<UploadedFile[]>([])
@@ -222,6 +226,19 @@ export function VideoGeneratorForm({
   )
 
   const model = useMemo(() => models.find(m => m.id === selectedModel), [models, selectedModel])
+  const framesOptional = Boolean(sourceFeedGenId && selectedModel === 'seedance_2_5' && !hasImageChoices
+    && ['imgtxt', 'first_last'].includes(selectedScenario))
+  const optionalFrame = (slot: typeof typedSlots[number]) => framesOptional && slot.type === 'image'
+    && (slot.role === 'first_frame' || slot.role === 'last_frame')
+  const uploadSlots = typedSlots.filter((slot) => slot.binding === 'upload')
+  const missingRepeatUploads = uploadSlots.some((slot) => repeatUploads[slot.key]?.[0]?.uploading
+    || (!optionalFrame(slot) && !repeatUploads[slot.key]?.[0]?.url))
+  // The API receives uploads in slot order. A last frame cannot stand in for a missing first frame.
+  const optionalUploads = uploadSlots.filter(optionalFrame)
+  const frameOrderInvalid = optionalUploads.length === 2
+    && !repeatUploads[optionalUploads[0].key]?.[0]?.url && Boolean(repeatUploads[optionalUploads[1].key]?.[0]?.url)
+  const repeatBlocked = Boolean(repeatPending) || Boolean(repeatSlots
+    && (!repeatSlots.available || missingRepeatUploads || frameOrderInvalid || repeatError))
 
   const isGeminiOmni = selectedModel === 'gemini_omni'
   const isOmniAudio = selectedModel === 'gemini_omni_audio' || (isGeminiOmni && selectedScenario === 'audio')
@@ -286,7 +303,8 @@ export function VideoGeneratorForm({
   // A verified quote includes incoming video seconds. Dividing by the
   // generated length alone would display a fake 2x per-second tariff.
   const perSecondCost = cost / Math.max(confirmedVideoQuote?.billable_seconds ?? selectedDuration, 1)
-  const canAfford = priceAvailable && (hasAttachedVideo && !confirmedVideoQuote ? true : credits >= cost)
+  const quoteIsFree = confirmedVideoQuote?.admin_free === true
+  const canAfford = priceAvailable && (isAdmin || quoteIsFree || (hasAttachedVideo && !confirmedVideoQuote ? true : credits >= cost))
   const parseAssetIds = (value: string) =>
     value
       .split(/[\s,;]+/)
@@ -310,7 +328,9 @@ export function VideoGeneratorForm({
   
   // Image-to-video uses the same photo-reference picker as every other photo input.
   // The backend promotes the first selected reference to the provider's primary image slot.
-  const needsPhotoReference = selectedScenario === 'imgtxt' && !isOmniVideo && !sourceFeedGenId && photoReferences.length === 0
+  const needsPhotoReference = needsCatalogPersonalPhoto
+    ? (photoReferences.length !== 1 || !photoReferences[0]?.url || photoReferences[0].uploading === true)
+    : (selectedScenario === 'imgtxt' && !isOmniVideo && !sourceFeedGenId && photoReferences.length === 0)
   const needsCharacterImage = !repeatSlots && selectedScenario === 'character' && startImage.length === 0
   const needsVideoRef = selectedScenario === 'video' && !isOmniVideo && !isWanPrime && !sourceFeedGenId && videoReferences.length === 0
   const needsWanEditSource = isWanPrime && selectedScenario === 'edit' && !sourceFeedGenId && videoReferences.length === 0
@@ -415,7 +435,11 @@ export function VideoGeneratorForm({
     if (promptPreset.duration) {
       setSelectedDuration(promptPreset.duration)
     }
-    if (slots) {
+    if (slots || (promptPreset.sourceFeedGenId && promptPreset.repeatUserFields?.some(
+      (field) => Boolean(field.image_choices?.length),
+    ))) {
+      // Do not silently count an owner's original source picture as a photo
+      // explicitly chosen for this repeat. Saved references remain selectable.
       setStartImage([])
       setPhotoReferences([])
     } else if (promptPreset.scenario === 'character' || promptPreset.scenario === 'avatar') {
@@ -617,7 +641,13 @@ export function VideoGeneratorForm({
           ? null
           : startImage[0]?.url || null,
       references:
-        repeatSlots ? typedSlots.filter((slot) => slot.type === 'image' && slot.binding === 'upload').map((slot) => repeatUploads[slot.key][0].url) : isOmniAudio || isOmniCharacter
+        repeatSlots ? [
+          ...(needsCatalogPersonalPhoto ? photoReferences.map((item) => item.url) : []),
+          ...uploadSlots.filter((slot) => slot.type === 'image').flatMap((slot) => {
+            const url = repeatUploads[slot.key]?.[0]?.url
+            return url ? [url] : []
+          }),
+        ] : isOmniAudio || isOmniCharacter
           ? []
           : selectedScenario === 'imgtxt' || (model?.max_image_references ?? 8) > 0
             ? photoReferences.map((item) => item.url)
@@ -643,7 +673,8 @@ export function VideoGeneratorForm({
     await onSubmit({ ...request, ...(hasAttachedVideo ? { pricingQuoteHash: confirmedVideoQuote?.quote_hash } : {}) })
     } catch (error) {
       if (hasAttachedVideo && confirmedVideoQuote) setApprovedVideoQuote(null)
-      setVideoQuoteError(error instanceof Error ? error.message : 'Не удалось рассчитать цену видео.')
+      setVideoQuoteError(personalizationError(error, hasAttachedVideo && !confirmedVideoQuote
+        ? 'Не удалось рассчитать цену видео.' : 'Не удалось запустить видео. Попробуйте ещё раз.'))
       if (submittedSession === repeatSession.current) {
         if (isVideoStatusPending(error)) setRepeatPending(getPendingVideoRepeat(sourceFeedGenId))
         else if (repeatSlots && error instanceof MiniAppApiError
@@ -908,7 +939,7 @@ export function VideoGeneratorForm({
           <div className="grid gap-3 lg:grid-cols-2">
             {model.supports_negative_prompt ? (
               <div className="space-y-2">
-                <label className="text-sm font-medium text-foreground">Negative prompt</label>
+                <label className="text-sm font-medium text-foreground">Что исключить</label>
                 <Input
                   value={klingNegativePrompt}
                   onChange={(e) => setKlingNegativePrompt(e.target.value)}
@@ -989,7 +1020,7 @@ export function VideoGeneratorForm({
 
               {model.supports_translation ? (
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-foreground">Перевод prompt</label>
+                  <label className="text-sm font-medium text-foreground">Перевод описания</label>
                   <button
                     type="button"
                     onClick={() => setVeoTranslation((prev) => !prev)}
@@ -1103,7 +1134,7 @@ export function VideoGeneratorForm({
                 </span>
               </div>
               <p className="mt-1">
-                Фото: {omniImageCount} · Видео: {omniVideoCount}×2 · Character ID: {parsedOmniCharacterIds.length}
+                Фото: {omniImageCount} · Видео: {omniVideoCount}×2 · Персонажи: {parsedOmniCharacterIds.length}
               </p>
               {omniHasVideoReference ? (
                 <p className="mt-1 text-cyan">
@@ -1269,11 +1300,11 @@ export function VideoGeneratorForm({
           </div>
         ) : null}
 
-        {!repeatSlots && !isOmniAudio && !isOmniCharacter && ((model?.max_image_references ?? 8) > 0 || selectedScenario === 'imgtxt' || selectedScenario === 'first_last') ? (
+        {(!repeatSlots || needsCatalogPersonalPhoto) && !isOmniAudio && !isOmniCharacter && (needsCatalogPersonalPhoto || (model?.max_image_references ?? 8) > 0 || selectedScenario === 'imgtxt' || selectedScenario === 'first_last') ? (
           <div className="space-y-2">
             <label className="text-sm font-medium text-foreground">
               Фото-референсы
-              {(selectedScenario === 'imgtxt' || selectedScenario === 'first_last') && !isOmniVideo && !sourceFeedGenId ? (
+              {needsCatalogPersonalPhoto || ((selectedScenario === 'imgtxt' || selectedScenario === 'first_last') && !isOmniVideo && !sourceFeedGenId) ? (
                 <span className="text-destructive ml-1">*</span>
               ) : (
                 <span className="text-xs text-muted-foreground ml-2">(опционально)</span>
@@ -1283,6 +1314,7 @@ export function VideoGeneratorForm({
               files={photoReferences}
               onFilesChange={setPhotoReferences}
               maxFiles={
+                needsCatalogPersonalPhoto ? 1 :
                 selectedScenario === 'first_last'
                   ? 1
                   : selectedScenario === 'imgtxt'
@@ -1290,7 +1322,7 @@ export function VideoGeneratorForm({
                     : model?.max_image_references || 8
               }
               accept="image/*"
-              required={(selectedScenario === 'imgtxt' || selectedScenario === 'first_last') && !isOmniVideo && !sourceFeedGenId}
+              required={needsCatalogPersonalPhoto || ((selectedScenario === 'imgtxt' || selectedScenario === 'first_last') && !isOmniVideo && !sourceFeedGenId)}
               onUpload={onUploadImageReference}
               libraryFiles={savedImageReferences}
               libraryLabel="Сохранённые фото-референсы"
@@ -1314,25 +1346,26 @@ export function VideoGeneratorForm({
                   ? 'Модель исходной публикации сейчас недоступна. Попробуйте позже или выберите другой тренд.'
                   : repeatError
                     ? 'Повтор недоступен: разрешение автора или исходные файлы изменились. Откройте публикацию заново.'
-                    : 'Повтор недоступен: сервер не подтвердил сохранённый рецепт или разрешённые референсы. Откройте публикацию заново, попросите автора обновить её или выберите другой тренд.'}
+                    : 'Не удалось подготовить повтор. Откройте работу заново или выберите другую.'}
               </p>
             ) : (
               <>
                 <p className="text-xs text-muted-foreground">Сохранено автором: {typedSlots.filter((slot) => slot.binding === 'fixed').length}</p>
-                <p className="text-xs text-muted-foreground">Сохранённые референсы используются скрыто. Загрузите свои файлы для остальных позиций.</p>
+                <p className="text-xs text-muted-foreground">Готовые варианты выбираются отдельно ниже. Загрузите только свои фото для свободных позиций.</p>
                 {typedSlots.map((slot) => {
                   const label = `${slot.role === 'first_frame' ? 'Первый кадр · ' : slot.role === 'last_frame' ? 'Последний кадр · ' : ''}${slot.type === 'image' ? 'Фото' : 'Видео'} ${slot.index + 1}`
-                  return slot.binding === 'fixed' ? (
+                  return slot.binding === 'choice' ? null : slot.binding === 'fixed' ? (
                     <p key={slot.key} className="text-xs text-muted-foreground">{label} · Сохранён автором</p>
                   ) : (
                     <fieldset key={`${slotSession}-${slot.key}`} aria-label={label} className="min-w-0 space-y-2" disabled={isSubmitting}>
                       <legend className="text-sm font-medium">{label} · Ваш файл</legend>
                       <UploadArea files={repeatUploads[slot.key] || []}
+                        diagnosticContext={`repeat-video:${slot.key}`}
                         onFilesChange={(files) => {
                           if (slotSession !== repeatSession.current) return
                           setRepeatUploads((current) => ({ ...current, [slot.key]: files }))
                         }}
-                        maxFiles={1} accept={`${slot.type}/*`} required
+                        maxFiles={1} accept={`${slot.type}/*`} required={!optionalFrame(slot)}
                         onUpload={slot.type === 'image' ? onUploadImageReference : onUploadVideoReference
                           ? (file) => onUploadVideoReference(file, selectedModel) : undefined}
                         libraryFiles={(slot.type === 'image' ? savedImageReferences : savedVideoReferences).filter((file) =>
@@ -1347,6 +1380,12 @@ export function VideoGeneratorForm({
           </div>
         ) : null}
 
+        {framesOptional && (!repeatSlots || (repeatSlots.available && typedSlots.some(optionalFrame))) ? (
+          <p className="text-xs text-muted-foreground">
+            {frameOrderInvalid ? 'Добавьте первый кадр, чтобы использовать последний.'
+              : 'Если нужного кадра нет, повтор может запуститься без него. Цена сохраняется, результат может отличаться от оригинала.'}
+          </p>
+        ) : null}
         <div className="space-y-2">
           <RepeatPersonalizationFields key={sourceFeedGenId}
             fields={repeatUserFields}
@@ -1362,7 +1401,9 @@ export function VideoGeneratorForm({
                 {repeatTitle || 'Повторить видео из ленты'}
               </p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                {repeatSlots ? 'Промпт и сохранённые референсы подставляются на сервере. Заполните позиции своими файлами.' : 'Настройки и промпт подставлены. Можно поменять длительность, формат или добавить свои референсы.'}
+                {needsCatalogPersonalPhoto
+                   ? 'Выбранные варианты не заменяют ваше фото. Добавьте своё фото перед запуском.'
+                   : repeatSlots ? 'Детали работы автора сохранятся. Добавьте свои файлы в отмеченные места.' : 'Работа готова к повтору. Можно изменить длительность, формат и добавить свои фото.'}
               </p>
             </div>
           ) : null}
@@ -1394,10 +1435,12 @@ export function VideoGeneratorForm({
                   ? 'Стоимость пока недоступна'
                 : repeatBlocked
                 ? !repeatSlots?.available || repeatError ? 'Повтор нужно открыть заново' : 'Заполните референсы для повтора'
+                : needsCatalogPersonalPhoto && needsPhotoReference
+                ? 'Сначала добавьте своё фото для повтора'
                 : sourceFeedGenId
                 ? prompt.trim().length > 0
-                  ? 'Промпт из ленты готов к запуску'
-                  : 'Промпт скрыт автором, запуск доступен'
+                  ? 'Всё готово к повтору'
+                  : 'Описание автора скрыто. Можно запускать повтор'
                 : scenarioSupported
                 ? 'Сценарий поддерживается выбранной моделью'
                 : 'Выбранный сценарий для модели недоступен'}
@@ -1435,7 +1478,7 @@ export function VideoGeneratorForm({
           <div className="rounded-xl bg-secondary/40 p-3">
             <p className="text-muted-foreground mb-1">Референсы</p>
             <p className="text-foreground font-medium">
-              {repeatSlots ? typedSlots.length : startImage.length + photoReferences.length + videoReferences.length + audioReference.length}
+              {repeatSlots ? typedSlots.length + (needsCatalogPersonalPhoto ? photoReferences.length : 0) : startImage.length + photoReferences.length + videoReferences.length + audioReference.length}
             </p>
             <p className="text-muted-foreground mt-1">
               {model?.grok_modes?.length
@@ -1450,10 +1493,12 @@ export function VideoGeneratorForm({
                       ? `Голос: ${omniBaseVoice}`
                       : isOmniCharacter
                         ? 'Character ID'
-                  : selectedScenario === 'video'
+                  : needsCatalogPersonalPhoto
+                    ? 'Своё фото обязательно'
+                    : selectedScenario === 'video'
                     ? 'Видео-режим активен'
-                    : selectedScenario === 'imgtxt' && !isOmniVideo && !sourceFeedGenId
-                      ? 'Фото-референс обязателен'
+                    : (selectedScenario === 'imgtxt' && !isOmniVideo && !sourceFeedGenId)
+                      ? 'Своё фото обязательно'
                       : 'Фото-референсы опциональны'}
             </p>
           </div>
@@ -1461,7 +1506,7 @@ export function VideoGeneratorForm({
 
         {!priceAvailable ? <p className="text-sm text-muted-foreground">Стоимость недоступна</p> : hasAttachedVideo && !confirmedVideoQuote ? (
           <p className="text-sm text-muted-foreground" role="status">
-            Точная стоимость входящих видеореференсов появится после проверки файлов на сервере. Цена не умножается на два.
+            Точная стоимость появится после проверки выбранных видео.
           </p>
         ) : <div className="flex items-center justify-between">
           <div>
@@ -1496,6 +1541,16 @@ export function VideoGeneratorForm({
             </p>
           </div>
         )}
+
+        {priceAvailable && (!hasAttachedVideo || confirmedVideoQuote) ? (
+          <GenerationFundingOffer
+            key={sourceFeedGenId ? `repeat-funding-${repeatSession.current}` : 'generation-funding'}
+            cost={cost}
+            credits={credits}
+            adminFree={isAdmin || quoteIsFree}
+            autoOpenKey={sourceFeedGenId ? `${repeatSession.current}:${sourceFeedGenId}` : null}
+          />
+        ) : null}
 
         {needsPhotoReference && (
           <div className="flex items-center gap-2 p-3 rounded-xl bg-cyan/10 border border-cyan/30">

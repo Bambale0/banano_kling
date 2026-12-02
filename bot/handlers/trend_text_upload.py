@@ -23,7 +23,8 @@ TREND_TAG = "trend"
 TREND_PREVIEW_MAX_BYTES = 20 * 1024 * 1024
 TREND_IMAGE_MODELS: tuple[tuple[str, str], ...] = (
     ("banana_pro", "Nano Banana Pro"),
-    ("banana_2", "Nano Banana 2"),
+    ("banana_2", "Nano Banana 2.1"),
+    ("banana_2_classic", "Nano Banana 2"),
     ("nano-banana-2-lite", "Nano Banana 2 Lite"),
     ("seedream_5_pro", "Seedream 5 Pro"),
     ("seedream_edit", "Seedream 4.5"),
@@ -47,7 +48,7 @@ class TrendTextUploadStates(StatesGroup):
 
 def _build_image_generation_settings(model: str) -> dict[str, Any]:
     normalized_model = str(model or "banana_pro").strip() or "banana_pro"
-    quality = "2K" if normalized_model in {"banana_pro", "banana_2"} else "basic"
+    quality = "2K" if normalized_model in {"banana_pro", "banana_2", "banana_2_classic"} else "basic"
     return {
         "kind": "image",
         "user_input": "photo",

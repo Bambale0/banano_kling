@@ -14,6 +14,7 @@ from typing import Any
 from bot import database
 from bot import db as db_backend
 from bot import trend_catalog_audit as audit
+from bot.services.trend_catalog_media_cache import enrich_cards
 from bot.trend_visibility import sanitize_prompt_for_public
 
 
@@ -124,6 +125,8 @@ async def _category_row(db: Any, category_id: int) -> Any:
 
 def _card(row: Any, *, tariff: str, is_admin: bool = False) -> dict[str, Any]:
     from bot.services.trend_preview_service import cached_trend_preview_assets
+    from bot.shared_accounts.vk_trend_contract import supports_native_vk_image_trend
+    from bot.shared_accounts.vk_video_trends import supports_native_vk_video_trend
     from bot.trend_api import with_trend_repeat_cost
 
     raw = database._prompt_to_dict(database._row_to_user_prompt(row))
@@ -131,10 +134,19 @@ def _card(row: Any, *, tariff: str, is_admin: bool = False) -> dict[str, Any]:
         raise CatalogNotFound("Тренд не найден")
     priced = with_trend_repeat_cost(raw, tariff=tariff)
     public = sanitize_prompt_for_public(priced, include_repeat_stats=is_admin)
+    # Eligibility needs the private recipe; only its boolean may leave this
+    # boundary. Reconstructing it from the sanitized card always loses model
+    # and quality and silently hides every native VK repeat button.
+    public['vk_native_image_repeat_supported'] = supports_native_vk_image_trend(priced)
+    public['vk_native_video_repeat_supported'] = supports_native_vk_video_trend(priced)
     # Always use the same public serializer, even for an administrative list.
-    media = cached_trend_preview_assets(public.get("preview_url"))
-    public["preview_url"] = media["preview_url"]
+    # Public card retains the original URL for full-view and repeat workflows.
+    # Legacy local compact copies are used only for the muted grid animation.
+    source_url = public.get("preview_url")
+    media = cached_trend_preview_assets(source_url)
     public["preview_poster_url"] = media["preview_poster_url"]
+    if media["preview_url"] and media["preview_url"] != source_url:
+        public["preview_video_url"] = media["preview_url"]
     # sqlite3.Row.__contains__ checks VALUES, not keys: use column names explicitly.
     columns = set(row.keys())
     badge = str(row["showcase_badge"] or "") if "showcase_badge" in columns else ""
@@ -150,6 +162,45 @@ def _card(row: Any, *, tariff: str, is_admin: bool = False) -> dict[str, Any]:
     if is_admin:
         public["badge_until"] = expiry or None
     return public
+
+
+async def public_trend_by_id(trend_id: int, *, tariff: str = "standard") -> dict[str, Any] | None:
+    """Open an approved, visible editorial trend from a signed deep link.
+
+    Use the exact public catalog serializer; never expose a hidden category,
+    private recipe, provider references or an unpublished prompt by ID.
+    """
+    if type(trend_id) is not int or trend_id < 1:
+        return None
+    async with db_backend.connect(database.DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            """
+            SELECT p.*, '' AS showcase_badge, '' AS showcase_badge_until
+            FROM user_prompts p
+            WHERE p.id = ?
+              AND """ + _PUBLIC_TREND_WHERE + """
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM trend_category_items ti
+                      WHERE ti.prompt_id = p.id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM trend_category_items ti
+                      JOIN trend_categories tc ON tc.id = ti.category_id
+                      WHERE ti.prompt_id = p.id AND tc.is_visible = 1
+                  )
+              )
+            LIMIT 1
+            """,
+            (trend_id,),
+        )
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    result = _card(row, tariff=tariff)
+    await enrich_cards([result])
+    return result
 
 
 async def _attach_successful_repeat_counts(items: list[dict[str, Any]]) -> None:
@@ -259,10 +310,10 @@ async def list_catalog(
                     "items": items,
                 }
             )
+    all_cards = [item for category in result for item in category["items"]]
     if is_admin:
-        await _attach_successful_repeat_counts([
-            item for category in result for item in category["items"]
-        ])
+        await _attach_successful_repeat_counts(all_cards)
+    await enrich_cards(all_cards)
     return result
 
 
@@ -303,6 +354,7 @@ async def category_page(
         )
     if is_admin:
         await _attach_successful_repeat_counts(items)
+    await enrich_cards(items)
     return {
         "category": meta,
         "items": items,

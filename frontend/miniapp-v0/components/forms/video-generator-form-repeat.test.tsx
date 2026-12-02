@@ -56,6 +56,38 @@ const measuredVideoQuote = {
 }
 
 describe('VideoGeneratorForm repeat photo references', () => {
+  it('always submits a paid Seedance repeat without the missing frame', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    render(<VideoGeneratorForm
+      models={models}
+      onSubmit={onSubmit} isSubmitting={false} credits={100}
+      promptPreset={{ ...preset, prompt: '', promptHidden: true, repeatReferenceSlots: {
+        version: 1, available: true, cost_multiplier: 1, duration_costs: { '5': 5 },
+        pricing_quality: '720p', images: [{ index: 0, role: 'first_frame', binding: 'upload' }], videos: [],
+      } }}
+      onPromptPresetConsumed={() => undefined}
+    />)
+    const launch = screen.getByRole('button', { name: /Запустить видео/i })
+    await waitFor(() => expect(launch).toBeEnabled())
+    fireEvent.click(launch)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      sourceFeedGenId: 42, references: [],
+    })))
+  })
+
+  it('discloses the paid fallback even when the author supplied the frame', async () => {
+    render(<VideoGeneratorForm
+      models={models}
+      onSubmit={jest.fn()} isSubmitting={false} credits={100}
+      promptPreset={{ ...preset, prompt: '', promptHidden: true, repeatReferenceSlots: {
+        version: 1, available: true, cost_multiplier: 1, duration_costs: { '5': 5 },
+        pricing_quality: '720p', images: [{ index: 0, role: 'first_frame', binding: 'fixed' }], videos: [],
+      } }}
+      onPromptPresetConsumed={() => undefined}
+    />)
+    expect(await screen.findByText(/Если нужного кадра нет.*Цена сохраняется/)).toBeInTheDocument()
+  })
+
   it('uses a saved photo reference without a separate start-image field', async () => {
     const onSubmit = jest.fn().mockResolvedValue(undefined)
     const firstConsumed = jest.fn()
@@ -249,7 +281,7 @@ describe('video repeat slot lifecycle', () => {
   it('blocks unavailable or unknown descriptors and resets for a fresh publication', () => {
     const props = { models, onSubmit: jest.fn(), isSubmitting: false, credits: 100 }
     const view = render(<VideoGeneratorForm {...props} promptPreset={{ ...fixed, repeatReferenceSlots: { ...fixed.repeatReferenceSlots!, available: false } }} />)
-    expect(screen.getByRole('alert')).toHaveTextContent('Откройте публикацию заново')
+    expect(screen.getByRole('alert')).toHaveTextContent('Откройте работу заново')
     expect(screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i })).toBeDisabled()
     view.rerender(<VideoGeneratorForm {...props} promptPreset={fixed} />)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -367,7 +399,8 @@ describe('retriable errors never masquerade as revoked author consent', () => {
     const button = screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость/ })
     expect(button).toBeEnabled()
     fireEvent.click(button)
-    await screen.findByText('Провайдер временно недоступен')
+    await screen.findByText('Не удалось запустить видео. Попробуйте ещё раз.')
+    expect(screen.queryByText('Провайдер временно недоступен')).not.toBeInTheDocument()
     expect(screen.queryByText(/Повтор недоступен\. Откройте публикацию/)).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Референсы повтора' })).toHaveTextContent('Сохранено автором: 1')
     expect(button).toBeEnabled()
@@ -395,4 +428,161 @@ describe('retriable errors never masquerade as revoked author consent', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Модель исходной публикации сейчас недоступна')
     expect(screen.getByRole('button', { name: /Запустить видео/ })).toBeDisabled()
   })
+})
+
+
+it('shows one personal face upload plus three photo-option grids for a four-image foreign repeat', async () => {
+  const onSubmit = jest.fn().mockResolvedValue(undefined)
+  const makeChoice = (key: string, label: string) => ({
+    key, label, type: 'text' as const,
+    required: true,
+    image_choices: [{ id: key, label: `Выбрать ${label}`, image_url: `https://catalog.test/${key}.jpg` }],
+    allow_custom_image: true,
+  })
+  const curatedPreset: VideoPromptPreset = {
+    ...preset, scenario: 'video', prompt: '', promptHidden: true,
+    repeatReferenceSlots: {
+      version: 1, available: true, cost_multiplier: 1,
+      duration_costs: { '5': 10, '10': 20 }, pricing_quality: '720p',
+      images: [
+        { index: 0, role: 'reference', binding: 'upload' },
+        { index: 1, role: 'reference', binding: 'choice' },
+        { index: 2, role: 'reference', binding: 'choice' },
+        { index: 3, role: 'reference', binding: 'choice' },
+      ],
+      videos: [],
+    },
+    repeatUserFields: [
+      makeChoice('car', 'Машина'),
+      makeChoice('outfit', 'Одежда'),
+      makeChoice('cake', 'Торт'),
+    ],
+  }
+  const { container } = render(<VideoGeneratorForm models={models} promptPreset={curatedPreset}
+    onSubmit={onSubmit} credits={100} isSubmitting={false} savedImageReferences={[savedFrame]} />)
+  const launch = screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i })
+  expect(launch).toBeDisabled()
+  expect(screen.getByRole('group', { name: 'Фото 1' })).toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'Фото 2' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'Фото 3' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'Фото 4' })).not.toBeInTheDocument()
+  expect(container.innerHTML).not.toContain('https://private.test/source-')
+  for (const label of ['Машина', 'Одежда', 'Торт']) {
+    fireEvent.click(screen.getByRole('button', { name: `Выбрать ${label}` }))
+  }
+  expect(launch).toBeDisabled()
+  fireEvent.click(within(screen.getByRole('group', { name: 'Фото 1' })).getByRole('button', { name: 'saved-frame.jpg' }))
+  expect(launch).toBeEnabled()
+  fireEvent.click(launch)
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    sourceFeedGenId: 42, references: [savedFrame.url],
+    repeatUserValues: { car: 'car', outfit: 'outfit', cake: 'cake' },
+  })))
+})
+
+describe('curated video choices still require a personal photo', () => {
+  const carChoice = {
+    key: 'car', label: 'Машина', type: 'text' as const, required: true,
+    image_choices: [{ id: 'black', label: 'Чёрная машина', image_url: 'https://catalog.test/car.jpg' }],
+  }
+  const noSourceSlots = {
+    version: 1 as const, available: true, cost_multiplier: 1,
+    pricing_quality: '720p' as const, duration_costs: { '5': 5, '10': 10 },
+    images: [], videos: [],
+  }
+
+  it('blocks the owner after selecting catalog variants until their own photo is added', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    render(<VideoGeneratorForm models={models} promptPreset={{
+      ...preset, prompt: '', promptHidden: true, repeatUserFields: [carChoice],
+      // Original owner picture must not become this repeat's uploaded face.
+      initialPhotoReferences: [savedFrame],
+    }} onSubmit={onSubmit} credits={100} isSubmitting={false} savedImageReferences={[savedFrame]} />)
+    const launch = screen.getByRole('button', { name: /Запустить видео/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Чёрная машина' }))
+    expect(screen.getByText('Своё фото обязательно')).toBeInTheDocument()
+    expect(launch).toBeDisabled()
+    fireEvent.click(launch)
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'saved-frame.jpg' }))
+    expect(launch).toBeEnabled()
+    fireEvent.click(launch)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      sourceFeedGenId: 42, references: [savedFrame.url], repeatUserValues: { car: 'black' },
+    })))
+  })
+
+  it('blocks a foreign zero-source-slot repeat and submits a separate visitor photo', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    render(<VideoGeneratorForm models={models} promptPreset={{
+      ...preset, prompt: '', promptHidden: true,
+      repeatUserFields: [carChoice], repeatReferenceSlots: noSourceSlots,
+    }} onSubmit={onSubmit} credits={100} isSubmitting={false} savedImageReferences={[savedFrame]} />)
+    const launch = screen.getByRole('button', { name: /Запустить видео/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Чёрная машина' }))
+    expect(launch).toBeDisabled()
+    expect(screen.getByText('Своё фото обязательно')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'saved-frame.jpg' }))
+    expect(launch).toBeEnabled()
+    fireEvent.click(launch)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      references: [savedFrame.url], repeatUserValues: { car: 'black' },
+    })))
+  })
+})
+
+
+it('preserves both uploaded personal photos when the Seedance repeat has two outfit choices', async () => {
+  const onSubmit = jest.fn().mockResolvedValue(undefined)
+  const onUploadImageReference = jest.fn(async (file: File): Promise<UploadedFile> => ({
+    id: file.name, name: file.name, url: `https://example.test/refs/${file.name}`,
+    type: 'image', size: file.size,
+  }))
+  const makeChoice = (key: string, label: string) => ({
+    key, label, type: 'text' as const, required: true, allow_custom_image: true,
+    image_choices: [{ id: key + '-option', label: label + ' вариант',
+      image_url: `https://example.test/catalog/${key}.jpg` }],
+  })
+  const presetWithTwoPhotos: VideoPromptPreset = {
+    ...preset, sourceFeedGenId: 383875, prompt: '', promptHidden: true,
+    repeatReferenceSlots: {
+      version: 1, available: true, cost_multiplier: 1, pricing_quality: '720p',
+      duration_costs: { '5': 40, '10': 80 },
+      images: [
+        { index: 0, role: 'reference', binding: 'upload' },
+        { index: 1, role: 'reference', binding: 'upload' },
+        { index: 2, role: 'reference', binding: 'choice' },
+        { index: 3, role: 'reference', binding: 'choice' },
+      ], videos: [],
+    },
+    repeatUserFields: [
+      makeChoice('woman', 'Одежда на женщине'),
+      makeChoice('man', 'Одежда на мужчине'),
+    ],
+  }
+  const props = { models, promptPreset: presetWithTwoPhotos,
+    onSubmit, onUploadImageReference, credits: 100, isSubmitting: false }
+  const view = render(<VideoGeneratorForm {...props} savedImageReferences={[]} />)
+  for (const [i, filename] of ['first.jpg', 'second.jpg'].entries()) {
+    const group = screen.getByRole('group', { name: `Фото ${i + 1}` })
+    const input = within(group).getByText(/Нажмите или перетащите/).parentElement!
+      .querySelector('input[type=file]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['image'], filename, { type: 'image/jpeg' })] } })
+    await within(group).findByText(filename)
+    // Library updates after a successful upload must not reset the other slot.
+    view.rerender(<VideoGeneratorForm {...props} savedImageReferences={[{
+      id: 'new-library-item', name: filename, url: `https://example.test/refs/${filename}`,
+      type: 'image', size: 5,
+    }]} />)
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Одежда на женщине вариант' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Одежда на мужчине вариант' }))
+  expect(within(screen.getByRole('group', { name: 'Фото 1' })).getByText('first.jpg')).toBeInTheDocument()
+  expect(within(screen.getByRole('group', { name: 'Фото 2' })).getByText('second.jpg')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i }))
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    sourceFeedGenId: 383875,
+    references: ['https://example.test/refs/first.jpg', 'https://example.test/refs/second.jpg'],
+    repeatUserValues: { woman: 'woman-option', man: 'man-option' },
+  })))
 })

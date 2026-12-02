@@ -8,7 +8,6 @@ import os
 import random
 import re
 import subprocess
-import time
 import uuid
 from datetime import datetime
 from typing import Any, Optional
@@ -92,6 +91,8 @@ from bot.services.nano_banana_2_service import nano_banana_2_service
 from bot.services.nano_banana_pro_service import nano_banana_pro_service
 from bot.services.preset_manager import preset_manager
 from bot.services.reference_storage_service import save_reference_file
+from bot.services.seedream55_pricing import image_generation_cost as seedream55_cost
+from bot.services.seedream55_service import seedream55_service
 from bot.services.seedream_service import seedream_service
 from bot.services.telegram_transport import telegram_api_call
 from bot.services.veo_service import veo_service
@@ -104,7 +105,6 @@ from bot.utils.help_texts import (
     get_reference_images_help,
 )
 from bot.utils.user_facing_errors import make_user_friendly_generation_error
-from bot.utils.validators import detect_explicit_prompt_policy_violation
 from bot.video_reference_policy import (
     choose_video_reference_model,
     get_max_video_image_references,
@@ -426,6 +426,7 @@ SENSITIVE_FASHION_KEYWORDS = {
 BANANA_IMAGE_SERVICES = {
     "banana_pro",
     "banana_2",
+    "banana_2_classic",
     "nanobanana",
     "nano-banana-2-lite",
 }
@@ -435,12 +436,16 @@ def _get_image_provider_model(img_service: str, reference_images: list[str]) -> 
     """Return provider-facing model identifier for routing logs."""
     if img_service == "nano-banana-2-lite":
         return "nano-banana-2-lite"
-    if img_service == "banana_2":
+    if img_service in {"banana_2", "banana_2_classic"}:
         return "nano-banana-2"
     if img_service in {"banana_pro", "nanobanana"}:
         return "nano-banana-pro"
     if img_service == "seedream_edit":
         return "seedream/4.5-edit"
+    if img_service == "seedream_55":
+        return "seedream/5-5-image-to-image" if reference_images else "seedream/5-5-text-to-image"
+    if img_service == "seedream_55_layers":
+        return "seedream/5-5-layer-decomposition"
     if img_service == "seedream_5_pro":
         return (
             "seedream/5-pro-image-to-image"
@@ -500,6 +505,16 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 
 def _get_max_image_references(img_service: str | None) -> int:
     normalized = str(img_service or "").strip()
+    if normalized == "banana_2":
+        from bot.services.neironych_nano_banana_admin_service import (
+            NeironychNanoBananaAdminService,
+        )
+
+        return NeironychNanoBananaAdminService.MAX_REFERENCES
+    if normalized == "seedream_55":
+        return 10
+    if normalized == "seedream_55_layers":
+        return 1
     if normalized == "seedream_5_pro":
         return 5
     if normalized in {"seedream_edit", "flux_pro", "wan_27", "grok_imagine_i2i"}:
@@ -528,6 +543,22 @@ def _classify_image_generation_result(result) -> tuple[str, Optional[str]]:
 def _enforce_generation_prompt_policy(prompt: str, *, medium: str) -> Optional[str]:
     """Local prompt moderation is disabled; let the upstream provider decide."""
     return None
+
+
+def _image_prompt_precharge_error(img_service: str, prompt: str) -> str | None:
+    """Reject unsupported Seedream 5.5 prompt lengths before credit deduction.
+
+    Layer generation deliberately accepts its own 'auto' empty prompt, so
+    only the ordinary Seedream 5.5 image service uses this constraint.
+    """
+    if img_service != "seedream_55":
+        return None
+    if 5 <= len(str(prompt or "").strip()) <= 5000:
+        return None
+    return (
+        "Для Seedream 5.5 описание должно содержать от 5 до 5000 символов. "
+        "Исправьте текст и отправьте его снова — бананы не списаны."
+    )
 
 
 def _enforce_image_prompt_policy(prompt: str) -> Optional[str]:
@@ -1230,9 +1261,14 @@ def _prepare_banana_reference_images(
     img_service: str, reference_images: list[str] | None, prompt: str = ""
 ) -> list[str]:
     normalized = _snapshot_reference_images(reference_images)
-    if img_service not in {*BANANA_IMAGE_SERVICES, "seedream_edit", "seedream_5_pro"}:
+    if img_service not in {*BANANA_IMAGE_SERVICES, "seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         return normalized
-    max_refs = 5 if img_service in {"seedream_edit", "seedream_5_pro"} else 8
+    max_refs = (
+        5 if img_service in {"seedream_edit", "seedream_5_pro"}
+        else _get_max_image_references(img_service)
+        if img_service in {"seedream_55", "seedream_55_layers", "banana_2"}
+        else 8
+    )
     direct_refs = [
         ref for ref in normalized if not is_reference_contact_sheet_url(ref)
     ]
@@ -1244,7 +1280,15 @@ def _resolve_image_unit_cost(
     img_quality: str,
     *,
     tariff: str = "standard",
+    reference_count: int = 0,
+    max_images: int = 30,
 ) -> float:
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return seedream55_cost(
+            img_service, img_quality,
+            reference_count=reference_count, max_images=max_images,
+            tariff=tariff,
+        )
     if tariff == "creator":
         from bot.creator_tariff import resolve_image_unit_cost
 
@@ -1260,6 +1304,7 @@ def _resolve_image_unit_cost(
         "nano_banana_pro",
         "nano-banana-pro",
         "banana_2",
+        "banana_2_classic",
         "nanobanana",
     }:
         return QUALITY_COSTS.get(quality_upper, 2)
@@ -1271,22 +1316,50 @@ def _resolve_image_unit_cost(
     return preset_manager.get_generation_cost(img_service)
 
 
+def _seedream55_repeat_quote_options(
+    img_service: str, reference_images: list[str], request_data: dict,
+) -> dict:
+    """Match repeat quotes to the selected refs and the original layer limit."""
+    if img_service not in {"seedream_55", "seedream_55_layers"}:
+        return {}
+    return {
+        "reference_count": (
+            max(1, len(reference_images))
+            if img_service == "seedream_55_layers"
+            else len(reference_images)
+        ),
+        "max_images": int(request_data.get("img_layers_max_images", 30)),
+    }
+
+
+def _seedream55_repeat_launch_options(img_service: str, request_data: dict) -> dict:
+    if img_service not in {"seedream_55", "seedream_55_layers"}:
+        return {}
+    return {
+        "img_output_format": str(request_data.get("img_output_format", "png")),
+        "img_background": str(request_data.get("img_background", "auto")),
+        "img_layers_max_images": int(request_data.get("img_layers_max_images", 30)),
+        "img_layers_text_recognition": bool(request_data.get("img_layers_text_recognition", False)),
+    }
+
+
 async def _resolve_repeat_image_unit_cost(
     actor_id: int,
     img_service: str,
     img_quality: str,
     historical_cost: float | None,
+    *,
+    reference_count: int = 0,
+    max_images: int = 30,
 ) -> float:
-    """Requote Creator-supported image repeats; preserve legacy price otherwise."""
-    historical = historical_cost or 0
+    """Price a new repeat for its actor; source debit is historical accounting."""
     tariff = await get_actor_tariff(actor_id)
-    if tariff != "creator":
-        return historical
-
-    from bot.creator_tariff import image_quality_rates
-
-    if not image_quality_rates(img_service, tariff=tariff):
-        return historical
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return _resolve_image_unit_cost(
+            img_service, img_quality, tariff=tariff,
+            reference_count=reference_count, max_images=max_images,
+        )
+    # Keep the original call signature for all legacy model families.
     return _resolve_image_unit_cost(img_service, img_quality, tariff=tariff)
 
 
@@ -1301,6 +1374,10 @@ async def _start_image_generation_task(
     unit_cost: int,
     private_repeat_reference_images: list[str] | None = None,
     img_quality: str = "basic",
+    img_output_format: str = "png",
+    img_background: str = "auto",
+    img_layers_max_images: int = 30,
+    img_layers_text_recognition: bool = False,
     img_nsfw_checker: bool = False,
     nsfw_enabled: bool = False,
     callback_url: Optional[str] = None,
@@ -1310,10 +1387,23 @@ async def _start_image_generation_task(
     action_type: Optional[str] = None,
     prompt_source_id: Optional[int] = None,
     private_recipe: bool = False,
+    origin_platform: str = "telegram",
+    origin_vk_user_id: int | None = None,
+    origin_account_id: str | None = None,
+    vk_chat_delivery_requested: bool = False,
     on_task_created=None,
 ):
     """Launch one image generation task and persist enough data for repeats."""
     runtime_img_service = img_service
+    if origin_platform not in {"telegram", "vk"}:
+        return {"status": "failed", "task_id": None,
+                "runtime_img_service": runtime_img_service, "error": "invalid_origin_platform"}
+    if origin_platform == "vk" and (
+        type(origin_vk_user_id) is not int or origin_vk_user_id <= 0
+        or not isinstance(origin_account_id, str) or not re.fullmatch(r"[0-9a-f]{32}", origin_account_id)
+    ):
+        return {"status": "failed", "task_id": None,
+                "runtime_img_service": runtime_img_service, "error": "invalid_vk_recipient"}
     private_refs = _snapshot_reference_images(private_repeat_reference_images or [])
     try:
         if source_feed_gen_id and private_repeat_reference_images is None:
@@ -1356,6 +1446,21 @@ async def _start_image_generation_task(
             "error": policy_error,
         }
     img_ratio = _resolve_image_aspect_ratio(runtime_img_service, img_ratio, prompt)
+    seedream55_tariff = "standard"
+    if runtime_img_service in {"seedream_55", "seedream_55_layers"}:
+        try:
+            seedream55_tariff = await get_actor_tariff(telegram_id)
+            calculated_cost = seedream55_cost(
+                runtime_img_service, img_quality,
+                reference_count=len(reference_images),
+                max_images=img_layers_max_images, tariff=seedream55_tariff,
+            )
+            if abs(float(unit_cost) - calculated_cost) > 0.00001:
+                logger.error("Seedream 5.5 charge mismatch: task model=%s expected=%s actual=%s",
+                             runtime_img_service, calculated_cost, unit_cost)
+                return {"status": "failed", "task_id": None, "error": "price_mismatch"}
+        except (ValueError, TypeError) as exc:
+            return {"status": "failed", "task_id": None, "error": str(exc)}
     reference_images, missing_reference_images = _available_reference_images(
         reference_images
     )
@@ -1376,6 +1481,9 @@ async def _start_image_generation_task(
         ref for ref in reference_images if not is_reference_contact_sheet_url(ref)
     ]
     original_reference_count = len(reference_images)
+    if runtime_img_service in {"banana_2", "banana_2_classic"} and len(source_reference_images) > _get_max_image_references(runtime_img_service):
+        return {"status": "failed", "task_id": None, "runtime_img_service": runtime_img_service,
+                "error": "reference_limit_exceeded"}
     reference_images = _prepare_banana_reference_images(
         runtime_img_service, reference_images, prompt
     )
@@ -1398,6 +1506,10 @@ async def _start_image_generation_task(
     local_task_id = f"img_{uuid.uuid4().hex[:12]}"
     request_snapshot = {
         "img_service": img_service,
+        "origin_platform": origin_platform,
+        **({"origin_vk_user_id": origin_vk_user_id, "origin_account_id": origin_account_id,
+            "vk_chat_delivery_requested": vk_chat_delivery_requested is True}
+           if origin_platform == "vk" else {}),
         "prompt": prompt,
         "img_ratio": img_ratio,
         "reference_images": reference_images,
@@ -1408,6 +1520,26 @@ async def _start_image_generation_task(
         **({"private_repeat_permission_source_id": private_repeat_permission_source_id}
            if private_repeat_permission_source_id else {}),
         "img_quality": img_quality,
+        **({
+            "img_output_format": img_output_format,
+            "img_background": img_background,
+            "img_layers_max_images": img_layers_max_images,
+            "img_layers_text_recognition": img_layers_text_recognition,
+            "seedream55_reserved_cost": float(unit_cost),
+            "seedream55_tariff": seedream55_tariff,
+            "seedream55_output_unit_cost": seedream55_cost(
+                "seedream_55", img_quality, reference_count=0,
+                tariff=seedream55_tariff,
+            ),
+            "seedream55_input_unit_cost": seedream55_cost(
+                "seedream_55", img_quality, reference_count=1,
+                tariff=seedream55_tariff,
+            ) - seedream55_cost(
+                "seedream_55", img_quality, reference_count=0,
+                tariff=seedream55_tariff,
+            ),
+            "seedream55_charge_exempt": bool(config.is_admin(telegram_id)),
+        } if runtime_img_service in {"seedream_55", "seedream_55_layers"} else {}),
         "img_nsfw_checker": img_nsfw_checker,
         "nsfw_enabled": nsfw_enabled,
         "provider_model": provider_model,
@@ -1435,7 +1567,7 @@ async def _start_image_generation_task(
         action_type=action_type,
     )
     logger.info(
-        "Image route: local_task_id=%s selected_model=%s runtime_model=%s provider_model=%s references=%s ratio=%s prompt_len=%s",
+        "Image route: local_task_id=%s selected_model=%s runtime_model=%s provider_model=%s references=%s ratio=%s prompt_len=%s origin_platform=%s",
         local_task_id,
         img_service,
         runtime_img_service,
@@ -1443,6 +1575,7 @@ async def _start_image_generation_task(
         len(reference_images),
         img_ratio,
         len(prompt or ""),
+        origin_platform,
     )
 
     if on_task_created:
@@ -1451,7 +1584,33 @@ async def _start_image_generation_task(
         except Exception:
             logger.exception("Image local task notification failed: local_task_id=%s", local_task_id)
 
-    if runtime_img_service in {"banana_2", "nano-banana-2-lite"}:
+    async def persist_native_image_intent(provider_task_id: str) -> None:
+        # Keep the canonical local ID until normal queue binding; aliases make
+        # a submitted native job recoverable by the poller after process loss.
+        async with db_backend.connect() as db:
+            db.row_factory = db_backend.Row
+            row = await (await db.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=? AND user_id=? AND status='pending'",
+                (local_task_id, user.id),
+            )).fetchone()
+            if not row:
+                raise RuntimeError("native_image_intent_missing")
+            metadata = _merge_task_id_aliases(
+                json.loads(row["request_data"] or "{}"), local_task_id, provider_task_id,
+            )
+            metadata.update(
+                provider="neironych", provider_model="nano-banana-2.1",
+                provider_task_id=provider_task_id,
+            )
+            updated = await db.execute(
+                "UPDATE generation_tasks SET request_data=? WHERE task_id=? AND user_id=? AND status='pending'",
+                (json.dumps(metadata, ensure_ascii=False), local_task_id, user.id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("native_image_intent_not_persisted")
+            await db.commit()
+
+    if runtime_img_service in {"banana_2", "banana_2_classic", "nano-banana-2-lite"}:
         image_callback_url = (
             config.kie_market_notification_url
             if runtime_img_service == "nano-banana-2-lite" and config.WEBHOOK_HOST
@@ -1464,6 +1623,10 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=image_callback_url,
             model=_get_image_provider_model(runtime_img_service, reference_images),
+            **({
+                "local_task_id": local_task_id,
+                "before_submit": persist_native_image_intent,
+            } if runtime_img_service == "banana_2" and nano_banana_2_service.neironych_primary_active else {}),
         )
     elif runtime_img_service in {"banana_pro", "nanobanana"}:
         result = await nano_banana_pro_service.generate_image(
@@ -1473,6 +1636,28 @@ async def _start_image_generation_task(
             image_input=reference_images,
             callback_url=callback_url,
         )
+    elif runtime_img_service == "seedream_55_layers":
+        result = await seedream55_service.generate_layers(
+            image_url=reference_images[0], prompt=prompt,
+            size=img_quality, output_format=img_output_format,
+            max_images=img_layers_max_images,
+            text_recognition=img_layers_text_recognition,
+            nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+        )
+    elif runtime_img_service == "seedream_55":
+        if reference_images:
+            result = await seedream55_service.generate_image(
+                prompt=prompt, image_urls=reference_images,
+                aspect_ratio=img_ratio, size=img_quality,
+                output_format=img_output_format, background=img_background,
+                nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+            )
+        else:
+            result = await seedream55_service.generate_text_to_image(
+                prompt=prompt, aspect_ratio=img_ratio, size=img_quality,
+                output_format=img_output_format, background=img_background,
+                nsfw_checker=img_nsfw_checker, callBackUrl=callback_url,
+            )
     elif runtime_img_service in {"seedream_edit", "seedream_5_pro"}:
         if runtime_img_service == "seedream_edit" or reference_images:
             result = await seedream_service.generate_image(
@@ -1831,6 +2016,7 @@ async def _restore_image_task_to_state(
         "img_count": 1,
         "reference_images": reference_images,
         "img_quality": img_quality,
+        **_seedream55_repeat_launch_options(img_service, request_data),
         "img_nsfw_checker": img_nsfw_checker,
         "nsfw_enabled": nsfw_enabled,
         "preset_id": "new",
@@ -2508,6 +2694,10 @@ async def _show_repeat_image_screen(
             str(data.get("img_service") or "banana_pro"),
             str(data.get("img_quality") or "2K"),
             data.get("repeat_unit_cost"),
+            **_seedream55_repeat_quote_options(
+                str(data.get("img_service") or "banana_pro"),
+                list(data.get("reference_images") or []), data,
+            ),
         )
         if unit_cost != data.get("repeat_unit_cost"):
             await state.update_data(repeat_unit_cost=unit_cost)
@@ -2779,6 +2969,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         img_service,
         img_quality,
         task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
     )
 
     if missing_reference_images:
@@ -2814,7 +3005,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         await state.set_state(GenerationStates.uploading_reference_images)
         return
 
-    if img_service in {"grok_imagine_i2i", "seedream_edit"} and not reference_images:
+    if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели сначала отправьте фото.", show_alert=True)
         await state.set_state(GenerationStates.uploading_reference_images)
         return
@@ -2866,6 +3057,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             reference_images=reference_images,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            **_seedream55_repeat_launch_options(img_service, request_data),
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=callback_url,
@@ -2995,13 +3187,6 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     img_quality = request_data.get("img_quality", "2K")
     is_admin = config.is_admin(callback.from_user.id)
-    unit_cost = await _resolve_repeat_image_unit_cost(
-        callback.from_user.id,
-        img_service,
-        img_quality,
-        task.cost or 0,
-    )
-
     if task.user_id == user.id:
         reference_images = _source_reference_images_from_request(request_data)
     else:
@@ -3009,6 +3194,13 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
     reference_images, missing_reference_images = _available_reference_images(reference_images)
     if missing_reference_images:
         reference_images = []
+    unit_cost = await _resolve_repeat_image_unit_cost(
+        callback.from_user.id,
+        img_service,
+        img_quality,
+        task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
+    )
 
     cost_line = "бесплатно" if unit_cost <= 0 or is_admin else f"{unit_cost}🍌"
     warning_line = ""
@@ -3081,13 +3273,6 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
     img_quality = request_data.get("img_quality", "2K")
     img_nsfw_checker = bool(request_data.get("img_nsfw_checker", False))
     nsfw_enabled = bool(request_data.get("nsfw_enabled", False))
-    unit_cost = await _resolve_repeat_image_unit_cost(
-        callback.from_user.id,
-        img_service,
-        img_quality,
-        task.cost or 0,
-    )
-
     if task.user_id == user.id:
         reference_images = _source_reference_images_from_request(request_data)
     else:
@@ -3109,13 +3294,20 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Часть исходных фото уже недоступна. Добавьте фото заново.", show_alert=True)
         return
 
-    if img_service in {"grok_imagine_i2i", "seedream_edit"} and not reference_images:
+    if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели нужны референсы, а они уже не доступны.", show_alert=True)
         return
 
     if len(reference_images) > _get_max_image_references(img_service):
         await callback.answer("Слишком много референсов для выбранной модели.", show_alert=True)
         return
+    unit_cost = await _resolve_repeat_image_unit_cost(
+        callback.from_user.id,
+        img_service,
+        img_quality,
+        task.cost or 0,
+        **_seedream55_repeat_quote_options(img_service, reference_images, request_data),
+    )
     is_admin = config.is_admin(callback.from_user.id)
     if unit_cost > 0 and not is_admin:
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
@@ -3161,6 +3353,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
             reference_images=reference_images,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            **_seedream55_repeat_launch_options(img_service, request_data),
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=callback_url,
@@ -3396,7 +3589,18 @@ async def show_main_img_banana_pro(callback: types.CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data == "main_img_banana_2")
 async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    await _open_image_model_from_main(callback, state, model="banana_2")
+    """Start a fresh public Banana 2.1 photo flow from the main menu."""
+    await state.set_data({
+        **_default_image_flow_data(img_flow_step="upload_refs"),
+        "img_service": "banana_2",
+    })
+    await _show_image_references_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "main_img_banana_2_classic")
+async def show_main_img_banana_2_classic(callback: types.CallbackQuery, state: FSMContext):
+    await _open_image_model_from_main(callback, state, model="banana_2_classic")
 
 
 @router.callback_query(F.data == "main_img_nano_banana_2_lite")
@@ -4325,31 +4529,45 @@ def _build_image_creation_text(
     img_nsfw_checker = data.get("img_nsfw_checker", False)
     ratio_label = current_ratio.replace(":", "∶")
     # nano_quality_cost_display_v1
+    seedream55_quote_options = (
+        {
+            "reference_count": len(reference_images),
+            "max_images": int(data.get("img_layers_max_images", 30)),
+        }
+        if current_service in {"seedream_55", "seedream_55_layers"} else {}
+    )
     unit_cost = (
-        _resolve_image_unit_cost(
-            current_service,
-            img_quality,
-            tariff=tariff,
-        )
+        _resolve_image_unit_cost(current_service, img_quality, tariff=tariff, **seedream55_quote_options)
         if tariff == "creator"
-        else _resolve_image_unit_cost(current_service, img_quality)
+        else _resolve_image_unit_cost(current_service, img_quality, **seedream55_quote_options)
     )
 
     info_lines = [
         f"• Модель: <code>{get_image_model_label(current_service)}</code>",
         f"• Формат: <code>{ratio_label}</code>",
-        "• Результат: <code>1 изображение</code>",
+        ("• Результат: <code>несколько слоёв</code>" if current_service == "seedream_55_layers"
+         else "• Результат: <code>1 изображение</code>"),
         f"• Стоимость: <code>{unit_cost}🍌</code>",
     ]
     if reference_images:
         info_lines.append(f"• Референсы: <code>{len(reference_images)}</code>")
-    elif current_service in {"flux_pro", "seedream_5_pro"}:
+    elif current_service in {"flux_pro", "seedream_5_pro", "seedream_55"}:
         info_lines.append("• Референсы: <code>0 (text-to-image)</code>")
-    if current_service in {"seedream_edit", "seedream_5_pro"}:
+    if current_service in {"seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         info_lines.append(f"• Quality: <code>{img_quality}</code>")
+    if current_service in {"seedream_55", "seedream_55_layers"}:
+        info_lines.append(f"• Файл: <code>{data.get('img_output_format', 'png')}</code>")
+    if current_service == "seedream_55":
+        info_lines.append(f"• Фон: <code>{data.get('img_background', 'auto')}</code>")
+    if current_service == "seedream_55_layers":
+        info_lines.append(f"• Лимит слоёв: <code>{data.get('img_layers_max_images', 30)}</code>")
+        info_lines.append(f"• Распознавание текста: <code>{'да' if data.get('img_layers_text_recognition') else 'нет'}</code>")
+        info_lines.append("• Стоимость — резерв до подтверждения числа слоёв")
 
     prompt_hint = (
-        "Опишите, что нужно изменить на загруженном изображении."
+        "Опишите, какие части исходной картинки нужно отделить. Или отправьте «Авто»."
+        if current_service == "seedream_55_layers"
+        else "Опишите, что нужно изменить на загруженном изображении."
         if current_service == "seedream_edit"
         else (
             "Опишите, что хотите создать с нуля или как переработать загруженные фото."
@@ -4450,7 +4668,7 @@ async def _show_image_references_screen(
             else (
                 "Для <b>Seedream 5 Pro</b> фото не обязательны.\n"
                 "Без фото модель работает как text-to-image, а с фото переключается в image-to-image.\n\n"
-                if current_service == "seedream_5_pro"
+                if current_service in {"seedream_5_pro", "seedream_55"}
                 else (
                 "Для <b>Seedream 4.5 Edit</b> нужно хотя бы одно исходное фото.\n"
                 "Можно добавить и дополнительные фото, если это поможет.\n\n"
@@ -4462,6 +4680,16 @@ async def _show_image_references_screen(
         )
         + f"<i>Можно загрузить до {max_refs} фото. Когда всё готово, нажмите «Продолжить».</i>"
     )
+
+    if current_service == "seedream_55_layers":
+        text = (
+            "🖼 <b>Создание фото</b>\n"
+            f"🍌 Баланс: <code>{user_credits}</code> бананов\n\n"
+            "<b>Шаг 2. Референс для режима слоёв</b>\n"
+            "Модель: <code>Seedream 5.5</code>\n\n"
+            "Нужно загрузить <b>ровно одно исходное фото</b>.\n"
+            "Оно будет разложено на независимые слои."
+        )
 
     try:
         if isinstance(message_or_callback, types.CallbackQuery):
@@ -4883,7 +5111,7 @@ async def handle_img_ref_continue_new(callback: types.CallbackQuery, state: FSMC
 
     if (
         generation_type == "image"
-        and current_service == "seedream_edit"
+        and current_service in {"seedream_edit", "seedream_55_layers"}
         and not reference_images
     ):
         await callback.answer(
@@ -5887,8 +6115,20 @@ async def handle_model_banana_pro(callback: types.CallbackQuery, state: FSMConte
 
 @router.callback_query(F.data == "model_banana_2")
 async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext):
-    """Выбор модели Banana 2."""
+    """Выбор модели Nano Banana 2.1."""
     await state.update_data(img_service="banana_2")
+    data = await state.get_data()
+    if data.get("img_flow_step") == "select_model":
+        await state.update_data(img_flow_step="upload_refs")
+        await _show_image_references_screen(callback, state)
+    else:
+        await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "model_banana_2_classic")
+async def handle_model_banana_2_classic(callback: types.CallbackQuery, state: FSMContext):
+    await state.update_data(img_service="banana_2_classic")
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
         await state.update_data(img_flow_step="upload_refs")
@@ -5945,6 +6185,24 @@ async def handle_model_seedream_5_pro(
         img_ratio="1:1",
         img_quality="basic",
         img_nsfw_checker=False,
+    )
+    data = await state.get_data()
+    if data.get("img_flow_step") == "select_model":
+        await state.update_data(img_flow_step="upload_refs")
+        await _show_image_references_screen(callback, state)
+    else:
+        await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"model_seedream_55", "model_seedream_55_layers"}))
+async def handle_model_seedream_55(callback: types.CallbackQuery, state: FSMContext):
+    model = "seedream_55_layers" if callback.data.endswith("_layers") else "seedream_55"
+    await state.update_data(
+        img_service=model, img_ratio="1:1", img_quality="2K",
+        img_nsfw_checker=False, reference_images=[],
+        img_layers_max_images=30, img_layers_text_recognition=False,
+        img_output_format="png", img_background="auto",
     )
     data = await state.get_data()
     if data.get("img_flow_step") == "select_model":
@@ -6068,6 +6326,80 @@ async def handle_img_count(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Обычная генерация создаёт 1 фото")
 
 
+@router.callback_query(F.data == "img_quality_1_5k")
+async def handle_seedream55_quality_1_5k(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if data.get("img_service") not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Этот формат недоступен", show_alert=True)
+        return
+    await state.update_data(img_quality="1.5K")
+    await _show_image_creation_screen(callback, state)
+    await callback.answer("1.5K")
+
+
+@router.callback_query(F.data == "seedream55_toggle_layers_mode")
+async def handle_seedream55_toggle_layers_mode(
+    callback: types.CallbackQuery, state: FSMContext,
+):
+    """Toggle layers inside Seedream 5.5 without a second model-selection button."""
+    data = await state.get_data()
+    current = data.get("img_service")
+    if current not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Режим недоступен для этой модели", show_alert=True)
+        return
+
+    if current == "seedream_55_layers":
+        await state.update_data(img_service="seedream_55", img_ratio="1:1")
+        await _show_image_creation_screen(callback, state)
+    else:
+        reference_images = data.get("reference_images") or []
+        if len(reference_images) > 1:
+            await callback.answer(
+                "Для разделения на слои оставьте ровно одно исходное фото.",
+                show_alert=True,
+            )
+            return
+        await state.update_data(img_service="seedream_55_layers", img_ratio="1:1")
+        if not reference_images:
+            await state.update_data(img_flow_step="upload_refs")
+            await _show_image_references_screen(callback, state)
+        else:
+            await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({
+    "seedream55_toggle_format", "seedream55_cycle_background",
+    "seedream55_cycle_layers", "seedream55_toggle_text",
+}))
+async def handle_seedream55_options(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    model = data.get("img_service")
+    if model not in {"seedream_55", "seedream_55_layers"}:
+        await callback.answer("Настройка недоступна", show_alert=True)
+        return
+    if callback.data == "seedream55_toggle_format":
+        new_format = "jpeg" if data.get("img_output_format", "png") == "png" else "png"
+        await state.update_data(img_output_format=new_format,
+                                img_background="auto" if new_format == "jpeg" else data.get("img_background", "auto"))
+    elif callback.data == "seedream55_cycle_background":
+        if model == "seedream_55":
+            current = str(data.get("img_background", "auto"))
+            backgrounds = ("auto", "transparent", "opaque")
+            next_bg = backgrounds[(backgrounds.index(current) + 1) % len(backgrounds)] if current in backgrounds else "auto"
+            await state.update_data(img_background=next_bg,
+                                    img_output_format="png" if next_bg == "transparent" else data.get("img_output_format", "png"))
+    elif callback.data == "seedream55_cycle_layers":
+        if model == "seedream_55_layers":
+            values = (5, 10, 30, 100)
+            old = data.get("img_layers_max_images", 30)
+            await state.update_data(img_layers_max_images=values[(values.index(old) + 1) % len(values)] if old in values else 30)
+    elif callback.data == "seedream55_toggle_text" and model == "seedream_55_layers":
+        await state.update_data(img_layers_text_recognition=not bool(data.get("img_layers_text_recognition", False)))
+    await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
 @router.callback_query(F.data == "img_quality_basic")
 async def handle_img_quality_basic(callback: types.CallbackQuery, state: FSMContext):
     """Seedream quality: basic."""
@@ -6101,24 +6433,20 @@ def save_uploaded_file(file_bytes: bytes, file_ext: str = "png") -> Optional[str
             )
             return None
 
-        # Создаём поддиректорию по дате
+        safe_ext = str(file_ext or "bin").lower().strip(".")
+        if not safe_ext.isalnum() or len(safe_ext) > 10:
+            safe_ext = "bin"
+
+        # Создаём ключ по дате
         date_str = datetime.now().strftime("%Y%m%d")
-        upload_dir = os.path.join("static", "uploads", date_str)
-        os.makedirs(upload_dir, exist_ok=True)
 
         # Генерируем уникальное имя файла
         file_id = str(uuid.uuid4())[:8]
-        filename = f"{file_id}.{file_ext}"
-        filepath = os.path.join(upload_dir, filename)
+        filename = f"{file_id}.{safe_ext}"
+        relative_path = f"{date_str}/{filename}"
+        from bot.services.media_storage import persist_upload_bytes
 
-        # Сохраняем файл
-        with open(filepath, "wb") as f:
-            f.write(bytes(file_bytes))
-
-        # Формируем публичный URL
-        # nginx настроен на /uploads/ -> static/uploads/
-        base_url = config.static_base_url
-        public_url = f"{base_url}/uploads/{date_str}/{filename}"
+        public_url = persist_upload_bytes(relative_path, bytes(file_bytes))
 
         logger.info(f"Saved uploaded file: {public_url}")
         return public_url
@@ -6176,10 +6504,12 @@ async def _send_original_document(
 
 async def _send_download_link(send_callable, saved_url: str):
     """Send a small message with an inline URL button to download the original file."""
+    from bot.services.original_download import original_download_url
+
     try:
         kb = types.InlineKeyboardMarkup(
             inline_keyboard=[
-                [types.InlineKeyboardButton(text="📥 Скачать оригинал", url=saved_url)]
+                [types.InlineKeyboardButton(text="📥 Скачать оригинал", url=original_download_url(saved_url))]
             ]
         )
         await send_callable(
@@ -6228,7 +6558,7 @@ async def start_image_generation(callback: types.CallbackQuery, state: FSMContex
         model_name = "🚀 Z-Image Turbo LoRA"
         model_cost = str(preset_manager.get_generation_cost("z_image_turbo"))
     else:  # banana_2 / fallback banana family
-        model_name = "🍌 Nano Banana 2"
+        model_name = "🍌 " + get_image_model_label("banana_2")
         model_cost = str(preset_manager.get_generation_cost("banana_2"))
 
     # Шаг 1: Загрузка референсов
@@ -8961,7 +9291,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         return  # Not for images, let other handlers catch
 
     prompt, confirmed_no_reference = _extract_no_reference_confirmation(message.text)
-    if not prompt:
+    if data.get("img_service") == "seedream_55_layers" and prompt.strip().lower() in {"авто", "auto", "-"}:
+        prompt = ""
+    if not prompt and data.get("img_service") != "seedream_55_layers":
         await message.answer(
             "Нужен текстовый промпт — опишите, какое изображение хотите получить.",
             reply_markup=get_main_menu_button_keyboard(),
@@ -8969,6 +9301,13 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         return
 
     img_service = data.get("img_service", "nanobanana")
+    precharge_error = _image_prompt_precharge_error(img_service, prompt)
+    if precharge_error:
+        await message.answer(
+            precharge_error,
+            reply_markup=get_main_menu_button_keyboard(),
+        )
+        return
     img_ratio = data.get("img_ratio", "1:1")
     previous_img_count = data.get("img_count", 1)
     img_count = 1
@@ -9025,20 +9364,30 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
             reply_markup=get_main_menu_button_keyboard(),
         )
         return
-    if img_service == "seedream_edit" and not reference_images:
+    if img_service in {"seedream_edit", "seedream_55_layers"} and not reference_images:
         await message.answer(
-            "Для Seedream 4.5 Edit сначала добавьте хотя бы одно исходное изображение.",
+            "Для этой модели сначала добавьте исходное изображение.",
             reply_markup=get_main_menu_button_keyboard(),
         )
         return
 
     user = await get_or_create_user(message.from_user.id)
     tariff = await get_actor_tariff(message.from_user.id)
-    unit_cost = (
-        _resolve_image_unit_cost(img_service, img_quality, tariff=tariff)
-        if tariff == "creator"
-        else _resolve_image_unit_cost(img_service, img_quality)
-    )
+    try:
+        seedream55_quote_options = (
+            {
+                "reference_count": len(reference_images),
+                "max_images": int(data.get("img_layers_max_images", 30)),
+            }
+            if img_service in {"seedream_55", "seedream_55_layers"} else {}
+        )
+        unit_cost = _resolve_image_unit_cost(
+            img_service, img_quality, **({"tariff": tariff} if tariff == "creator" else {}),
+            **seedream55_quote_options,
+        )
+    except (ValueError, TypeError):
+        await message.answer("Проверьте настройки стоимости и параметры выбранной модели.")
+        return
     total_cost = unit_cost
 
     if user.credits < total_cost:
@@ -9117,6 +9466,10 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
                 reference_images=task_reference_images,
                 unit_cost=unit_cost,
                 img_quality=img_quality,
+                img_output_format=str(data.get("img_output_format", "png")),
+                img_background=str(data.get("img_background", "auto")),
+                img_layers_max_images=int(data.get("img_layers_max_images", 30)),
+                img_layers_text_recognition=bool(data.get("img_layers_text_recognition", False)),
                 img_nsfw_checker=img_nsfw_checker,
                 nsfw_enabled=nsfw_enabled,
                 callback_url=callback_url,

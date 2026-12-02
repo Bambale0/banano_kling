@@ -55,6 +55,69 @@ async def test_miniapp_share_rejects_malformed_reference_selection(monkeypatch):
     assert "Некорректный выбор референсов" in json.loads(response.text)["error"]
 
 
+@pytest.mark.asyncio
+async def test_vk_scoped_publication_returns_vk_link(monkeypatch):
+    from aiohttp import web
+
+    from bot.miniapp_links import feed_link
+
+    publication_scope = _load_publication_scope_module()
+    module = SimpleNamespace(
+        _miniapp_payload=AsyncMock(return_value={
+            "task_id": "vk-publication",
+            "publication_scope": "feed",
+        }),
+        _payload_bool=lambda value, default: default if value is None else bool(value),
+        _optional_reference_indices=lambda _body, _key: None,
+        _get_user_context=AsyncMock(return_value=(
+            123456,
+            {
+                "user": SimpleNamespace(id=7),
+                "platform": "vk",
+                "vk_app_id": 54880352,
+            },
+        )),
+        _miniapp_link_kwargs=lambda ctx: {
+            "platform": ctx["platform"],
+            "vk_app_id": ctx["vk_app_id"],
+        },
+        build_feed_link=feed_link,
+        config=SimpleNamespace(mini_app_url="https://t.me/testbot/app"),
+        web=web,
+        _miniapp_error_response=lambda error, **_kwargs: web.json_response(
+            {"ok": False, "error": str(error)},
+            status=500,
+        ),
+    )
+    monkeypatch.setattr(
+        publication_scope,
+        "share_to_feed_scoped",
+        AsyncMock(return_value={
+            "id": 42,
+            "author_referral_code": "AUTHOR",
+        }),
+    )
+    monkeypatch.setattr(
+        publication_scope,
+        "_invalidate_publication_caches",
+        lambda: None,
+    )
+    request = SimpleNamespace(app={
+        "bot": SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(username="testbot")),
+        ),
+    })
+
+    response = await publication_scope._miniapp_generation_share_scoped(module, request)
+
+    assert response.status == 200
+    payload = json.loads(response.text)
+    assert payload["feed_item"]["publication_link"] == (
+        "https://vk.com/app54880352#feed_42_ref_AUTHOR"
+    )
+    assert "t.me" not in payload["feed_item"]["publication_link"]
+
+
 @pytest.mark.parametrize("scope", ["private", "profile", "feed"])
 def test_publication_result_uses_one_stable_publish_action(scope):
     publication_scope = _load_publication_scope_module()
@@ -369,3 +432,88 @@ async def test_miniapp_feed_remix_falls_back_to_profile_only_source(monkeypatch)
         viewer_user_id=7,
         include_unavailable=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_fastpath_is_read_only_under_concurrent_requests(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    publication = _load_publication_scope_module()
+    monkeypatch.setattr(publication.database, "DATABASE_PATH", "pg-publication-fastpath-test")
+    monkeypatch.setattr(publication.db_backend, "is_postgres", lambda: True)
+
+    columns = [
+        ("is_profile_visible",),
+        ("profile_published_at",),
+        ("feed_reference_selection",),
+        ("feed_repeat_reference_selection",),
+    ]
+    queries = []
+    connections = []
+
+    class Cursor:
+        async def fetchall(self):
+            return columns
+
+    class DB:
+        async def execute(self, statement, *args):
+            queries.append(statement)
+            assert "information_schema.columns" in statement, (
+                "existing PostgreSQL schema must not run ALTER TABLE / full-table backfill"
+            )
+            await asyncio.sleep(0.01)
+            return Cursor()
+
+        async def commit(self):
+            raise AssertionError("read-only existing schema must not commit")
+
+    @asynccontextmanager
+    async def connection(*args, **kwargs):
+        connections.append((args, kwargs))
+        yield DB()
+
+    monkeypatch.setattr(publication.db_backend, "connect", connection)
+    await asyncio.gather(*(publication._ensure_publication_scope_schema() for _ in range(12)))
+    assert len(connections) == 1
+    assert len(queries) == 1
+    assert "pg-publication-fastpath-test" in publication._SCHEMA_READY_PATHS
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_missing_column_still_migrates(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    publication = _load_publication_scope_module()
+    monkeypatch.setattr(publication.database, "DATABASE_PATH", "pg-publication-migration-test")
+    monkeypatch.setattr(publication.db_backend, "is_postgres", lambda: True)
+    queries = []
+    committed = []
+
+    class Cursor:
+        async def fetchall(self):
+            return [
+                ("is_profile_visible",),
+                ("profile_published_at",),
+                ("feed_reference_selection",),
+            ]
+
+    class DB:
+        async def execute(self, statement, *args):
+            queries.append(statement)
+            return Cursor()
+
+        async def commit(self):
+            committed.append(True)
+
+    @asynccontextmanager
+    async def connection(*args, **kwargs):
+        yield DB()
+
+    monkeypatch.setattr(publication.db_backend, "connect", connection)
+    await publication._ensure_publication_scope_schema()
+    ddl = [query for query in queries if query.startswith("DO $$")]
+    assert len(ddl) == 1
+    assert "ADD COLUMN feed_repeat_reference_selection" in ddl[0]
+    assert any("UPDATE generation_tasks" in query for query in queries)
+    assert committed == [True]

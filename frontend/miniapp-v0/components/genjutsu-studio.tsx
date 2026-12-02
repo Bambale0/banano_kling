@@ -31,6 +31,8 @@ const operationCopy: Record<Operation, { title: string; description: string; exa
   motion_transfer: { title: 'Перенос движения', description: 'Сохраните движение и камеру, создайте новую сцену.', example: 'Новый образ', icon: Clapperboard },
   object_swap: { title: 'Замена объектов', description: 'Замените героя, одежду, предмет или окружение.', example: 'Другой герой или предмет', icon: ArrowLeftRight },
   restyle: { title: 'Стилизация', description: 'Измените визуальный стиль видео с готовым пресетом.', example: 'Новый стиль', icon: WandSparkles },
+  motion_transfer_light: { title: 'Перенос движения Light', description: 'Быстрый перенос движений по фото. Фрагмент от 4 до 15 секунд.', example: 'Движение · Light', icon: Clapperboard },
+  object_swap_light: { title: 'Замена объектов Light', description: 'Быстрая замена героя, одежды или предметов. Фрагмент от 4 до 15 секунд.', example: 'Замена · Light', icon: ArrowLeftRight },
 }
 const terminal = new Set(['completed', 'failed', 'canceled', 'partial'])
 const moderationErrors = new Set(['provider_nsfw', 'provider_moderation'])
@@ -379,11 +381,54 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
   const shownPresets = presets.filter(p => (!favoritesOnly || favorites.includes(p.id)) && p.name.toLowerCase().includes(presetSearch.toLowerCase()))
   const primaryStep = plan.steps[0]
   const primaryCaps = bootstrap?.catalog[primaryStep?.operation]
+  const verified = bootstrap?.limits.verified_operations
+  const verifiedOperations: string[] = Array.isArray(verified) ? verified : []
+  // Keep legacy choices available for existing drafts. New Light models stay
+  // hidden from public selection until live verification in the admin panel.
+  const visibleOperations = (Object.keys(bootstrap?.catalog || {}) as Operation[]).filter(
+    op => !op.endsWith('_light') || bootstrap?.is_admin
+      || op === primaryStep?.operation || verifiedOperations.includes(op),
+  )
+  const modelFamily = primaryStep.operation.endsWith('_light') ? 'light' : 'legacy'
+  const lightAvailable = visibleOperations.some(op => op.endsWith('_light'))
+  const familyOperations = visibleOperations.filter(op =>
+    op.endsWith('_light') === (modelFamily === 'light'),
+  )
+  function selectModel(family: 'legacy' | 'light') {
+    if (family === modelFamily || recipe || !bootstrap || blocked) return
+    if (family === 'light' && !lightAvailable) return
+    const matching: Partial<Record<Operation, Operation>> = {
+      motion_transfer: 'motion_transfer_light',
+      object_swap: 'object_swap_light',
+      motion_transfer_light: 'motion_transfer',
+      object_swap_light: 'object_swap',
+    }
+    const candidates = visibleOperations.filter(op => op.endsWith('_light') === (family === 'light'))
+    const desired = matching[primaryStep.operation]
+    const operation = desired && candidates.includes(desired) ? desired : candidates[0]
+    if (!operation) return
+    const caps = bootstrap.catalog[operation]
+    const resolution = caps.resolutions.includes(primaryStep.resolution)
+      ? primaryStep.resolution : caps.resolutions[0]
+    patchStep(0, { operation, resolution, preset_id: null })
+  }
 
   return <section className="mx-auto min-w-0 w-full max-w-2xl space-y-5 overflow-x-clip pb-28" aria-label="Студия Genjutsu">
-    <header className="sticky top-0 z-20 flex min-w-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-background/90 px-1 py-3 backdrop-blur-xl sm:px-2">
+    <header className="flex min-w-0 items-center justify-between gap-3 border-b border-white/[0.06] px-1 py-3 sm:px-2">
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-white/[0.035] px-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Higgsfield</span><span className="text-lg font-semibold tracking-tight">Genjutsu</span></div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-white/[0.035] px-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Higgsfield</span>
+          <span className="text-lg font-semibold tracking-tight">Genjutsu</span>
+          <span className="mx-1 hidden h-5 w-px bg-white/20 sm:block" aria-hidden="true" />
+          <label className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/[0.07] px-2.5 py-1 text-xs font-medium text-amber-200">
+            <Layers3 className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span className="shrink-0">Модель:</span>
+            <select aria-label="Модель Genjutsu" className="min-w-0 max-w-[136px] cursor-pointer bg-transparent font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-default" value={modelFamily} disabled={!bootstrap || blocked || Boolean(recipe) || tab !== 'editor'} onChange={e => selectModel(e.target.value as 'legacy' | 'light')}>
+              <option value="legacy">Genjutsu</option>
+              <option value="light" disabled={!lightAvailable}>Genjutsu Light</option>
+            </select>
+          </label>
+        </div>
         <p className="mt-1 truncate text-xs text-muted-foreground">Редактирование видео по референсам</p>
       </div>
       <Button className="shrink-0 rounded-full px-4" variant="ghost" aria-label="Закрыть студию" disabled={blocked} onClick={() => void action('close', async () => { if (plan.source_asset_id && bootstrap?.enabled) await saveCurrent(); onClose() })}>Закрыть</Button>
@@ -456,8 +501,8 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
             <h3 className="text-lg font-semibold tracking-tight">Что можно изменить</h3>
             <p className="mt-1 text-sm text-muted-foreground">Выберите сценарий — остальные поля подстроятся автоматически.</p>
           </div>
-          <div data-testid="genjutsu-operation-grid" className="grid min-w-0 grid-cols-3 gap-2">
-            {(Object.keys(bootstrap.catalog) as Operation[]).map(op => {
+          <div data-testid="genjutsu-operation-grid" className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+            {familyOperations.map(op => {
               const copy = operationCopy[op]
               const Icon = copy.icon
               const active = primaryStep.operation === op
@@ -468,7 +513,7 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
             })}
           </div>
           <p className="px-1 text-sm text-muted-foreground">{operationCopy[primaryStep.operation].description}</p>
-          <label className="sr-only">Операция шага 1<select value={primaryStep.operation} onChange={e => patchStep(0, { operation: e.target.value as Operation, preset_id: null })}>{(Object.keys(bootstrap.catalog) as Operation[]).map(op => <option key={op} value={op}>{operationLabels[op]}</option>)}</select></label>
+          <label className="sr-only">Операция шага 1<select value={primaryStep.operation} onChange={e => patchStep(0, { operation: e.target.value as Operation, preset_id: null })}>{familyOperations.map(op => <option key={op} value={op}>{operationLabels[op]}</option>)}</select></label>
         </section>
 
         <details className="group rounded-[22px] border border-white/[0.06] bg-white/[0.02] px-4 py-3">
@@ -514,7 +559,7 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
           {primaryStep.operation === 'restyle' && <section className="space-y-3"><div><h3 className="font-semibold">Стиль</h3><p className="mt-1 text-xs text-muted-foreground">Выберите визуальный пресет</p></div><label className={label}>Поиск стиля<input className={field} value={presetSearch} onChange={e => setPresetSearch(e.target.value)} /></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={favoritesOnly} onChange={e => setFavoritesOnly(e.target.checked)} />Только избранные</label><div className="grid max-h-80 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3">{shownPresets.map(p => <div key={p.id} className={`overflow-hidden rounded-[20px] border p-2 ${primaryStep.preset_id === p.id ? 'border-white/30 bg-white/[0.06]' : 'border-white/[0.08]'}`}><button type="button" aria-pressed={primaryStep.preset_id === p.id} className="w-full text-left text-xs" onClick={() => patchStep(0, { preset_id: p.id })}><img src={p.preview_url} alt="" loading="lazy" className="mb-2 aspect-video w-full rounded-[14px] object-cover" /><span className="font-medium">{p.name}</span></button><button type="button" className="mt-2 text-xs text-muted-foreground" onClick={() => favorite(p.id)}>{favorites.includes(p.id) ? '★ В избранном' : '☆ В избранное'}</button></div>)}</div>{!presets.length && <p className="text-sm text-muted-foreground">Каталог стилей пока недоступен.</p>}{primaryStep.preset_id && !presets.some(p => p.id === primaryStep.preset_id) && <p role="alert" className="text-sm text-destructive">Сохранённый стиль не найден. Выберите доступный стиль.</p>}</section>}
 
           <section className="space-y-3">
-            <label className="block space-y-2"><span className="text-base font-semibold">Что изменить?</span><textarea className={`${field} min-h-[138px] resize-none`} rows={4} maxLength={primaryCaps?.max_prompt_length || 4000} value={primaryStep.prompt} onChange={e => patchStep(0, { prompt: e.target.value })} placeholder={primaryStep.operation === 'motion_transfer' ? 'Например, перенесите движения героя на персонажа с фото. Сохраните композицию и камеру.' : primaryStep.operation === 'object_swap' ? 'Например, замените одежду героя на образ с фото, сохранив лицо, позу и движение.' : 'Опишите желаемый стиль и то, что важно сохранить.'} /></label>
+            <label className="block space-y-2"><span className="text-base font-semibold">Что изменить?</span><textarea className={`${field} min-h-[138px] resize-none`} rows={4} maxLength={primaryCaps?.max_prompt_length || 4000} value={primaryStep.prompt} onChange={e => patchStep(0, { prompt: e.target.value })} placeholder={(primaryStep.operation === 'motion_transfer' || primaryStep.operation === 'motion_transfer_light') ? 'Например, перенесите движения героя на персонажа с фото. Сохраните композицию и камеру.' : (primaryStep.operation === 'object_swap' || primaryStep.operation === 'object_swap_light') ? 'Например, замените одежду героя на образ с фото, сохранив лицо, позу и движение.' : 'Опишите желаемый стиль и то, что важно сохранить.'} /></label>
           </section>
 
           {primaryCaps && <section className="space-y-3">
@@ -528,7 +573,7 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
           {plan.steps.slice(1).map((step, offset) => {
             const index = offset + 1
             const caps = bootstrap.catalog[step.operation]
-            return <section key={index} className={section}><div className="flex items-center justify-between"><div><p className="text-xs text-muted-foreground">Дополнительный шаг {index + 1}</p><h3 className="font-medium">{operationLabels[step.operation]}</h3></div><Button size="sm" variant="ghost" onClick={() => edit({ ...plan, steps: plan.steps.filter((_, i) => i !== index) })}>Убрать</Button></div><div className="grid gap-3 sm:grid-cols-2"><label className={label}>Операция шага {index + 1}<select className={field} value={step.operation} onChange={e => patchStep(index, { operation: e.target.value as Operation, preset_id: null })}>{(Object.keys(bootstrap.catalog) as Operation[]).map(op => <option key={op} value={op}>{operationLabels[op]}</option>)}</select></label><label className={label}>Качество шага {index + 1}<select className={field} value={step.resolution} onChange={e => patchStep(index, { resolution: e.target.value })}>{caps.resolutions.map(v => <option key={v}>{v}</option>)}</select></label></div><label className={label}>Что изменить — шаг {index + 1}<textarea className={field} rows={3} value={step.prompt} onChange={e => patchStep(index, { prompt: e.target.value })} /></label></section>
+            return <section key={index} className={section}><div className="flex items-center justify-between"><div><p className="text-xs text-muted-foreground">Дополнительный шаг {index + 1}</p><h3 className="font-medium">{operationLabels[step.operation]}</h3></div><Button size="sm" variant="ghost" onClick={() => edit({ ...plan, steps: plan.steps.filter((_, i) => i !== index) })}>Убрать</Button></div><div className="grid gap-3 sm:grid-cols-2"><label className={label}>Операция шага {index + 1}<select className={field} value={step.operation} onChange={e => patchStep(index, { operation: e.target.value as Operation, preset_id: null })}>{visibleOperations.map(op => <option key={op} value={op}>{operationLabels[op]}</option>)}</select></label><label className={label}>Качество шага {index + 1}<select className={field} value={step.resolution} onChange={e => patchStep(index, { resolution: e.target.value })}>{caps.resolutions.map(v => <option key={v}>{v}</option>)}</select></label></div><label className={label}>Что изменить — шаг {index + 1}<textarea className={field} rows={3} value={step.prompt} onChange={e => patchStep(index, { prompt: e.target.value })} /></label></section>
           })}
         </fieldset>
 
@@ -553,7 +598,28 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
             <p className="text-xs text-muted-foreground">Резерв {step.reserved_credits} 🍌 · возврат {step.refunded_credits} 🍌{step.actual_credits !== null ? ` · расчёт ${step.actual_credits} 🍌` : ''}</p>
             {step.error_code && <div className="rounded-xl border border-destructive/20 bg-destructive/5 p-3 text-xs"><p className="font-medium text-destructive">{stepFailure(step.error_code).title}</p><p className="mt-1 text-muted-foreground">{stepFailure(step.error_code).detail}</p></div>}
             <div className={compare ? 'grid gap-2 sm:grid-cols-2' : ''}>{compare && step.source_asset?.url && <div><p className="text-xs">Исходник</p><video src={step.source_asset.url} controls playsInline preload="metadata" className="max-h-80 w-full rounded-xl bg-black" /></div>}{step.output_asset?.url && <div><p className="text-xs">Результат</p><video src={step.output_asset.url} controls playsInline preload="metadata" className="max-h-80 w-full rounded-xl bg-black" /></div>}</div>
-            {step.output_asset?.url && <div className="flex flex-wrap gap-2"><a className="rounded-lg border border-border px-3 py-2 text-sm" href={`${step.output_asset.url}&download=1`} target="_blank" rel="noreferrer">Скачать оригинал</a><Button variant="outline" size="sm" disabled={blocked} onClick={() => void action('edit-result', async () => { const output = step.output_asset!; await newWork({ ...freshPlan(), source_asset_id: output.id }, output) })}>Редактировать результат</Button><Button size="sm" variant="ghost" disabled={blocked} onClick={() => void action('redeliver', () => runAction('redeliver', step.id))}>Отправить ещё раз</Button></div>}
+            {step.output_asset?.url && <div className="flex flex-wrap gap-2"><a className="rounded-lg border border-border px-3 py-2 text-sm" href={`${step.output_asset.url}&download=1`} target="_blank" rel="noreferrer">Скачать оригинал</a><Button variant="outline" size="sm" disabled={blocked} onClick={() => void action('edit-result', async () => {
+              const output = step.output_asset!
+              // Reuse only the completed step (not the whole multi-step
+              // pipeline). Protected recipes never expose their hidden plan.
+              const previous = !run.private_recipe ? run.plan?.steps[step.ordinal] : undefined
+              const next: Plan = previous
+                ? {
+                    ...freshPlan(),
+                    source_asset_id: output.id,
+                    steps: [{ ...previous, references: previous.references.map(ref => ({ ...ref })) }],
+                    variants: run.plan?.variants ?? 1,
+                  }
+                : {
+                    ...freshPlan(),
+                    source_asset_id: output.id,
+                    // These two fields are already disclosed by run_view for
+                    // private recipes. Hidden prompts/references stay private.
+                    steps: [{ ...freshStep(), operation: step.spec.operation, resolution: step.spec.resolution }],
+                  }
+              await newWork(next, output)
+              if (previous) setNotice('Промпт, модель и референсы перенесены. Проверьте параметры перед расчётом.')
+            })}>Редактировать результат</Button><Button size="sm" variant="ghost" disabled={blocked} onClick={() => void action('redeliver', () => runAction('redeliver', step.id))}>Отправить ещё раз</Button></div>}
             <GenjutsuFeedPublisher key={run.id + ':' + step.id} run={run} step={step} disabled={blocked} />
             {step.delivery_status && <p className="text-xs text-muted-foreground">Telegram: {statusLabels[step.delivery_status] || step.delivery_status}. Файл доступен в этой работе независимо от чата.</p>}
             {step.status === 'awaiting_confirmation' && <Button disabled={blocked} onClick={() => void action('continue', () => runAction('continue', step.id))}>Продолжить этот шаг</Button>}

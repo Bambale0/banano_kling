@@ -111,6 +111,11 @@ CREATE TABLE IF NOT EXISTS transactions (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor (
+    scope TEXT PRIMARY KEY,
+    last_transaction_id BIGINT NOT NULL
+);
+
 -- ============================================================
 -- GENERATION TASKS
 -- ============================================================
@@ -451,6 +456,35 @@ CREATE TABLE IF NOT EXISTS feed_generation_likes (
 );
 
 -- ============================================================
+-- VK NATIVE PUBLIC FEED LIKES
+-- VK actor IDs are independent of legacy Telegram users.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS vk_feed_generation_likes (
+    vk_user_id BIGINT NOT NULL,
+    generation_task_id BIGINT NOT NULL REFERENCES generation_tasks(id) ON DELETE CASCADE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (vk_user_id, generation_task_id)
+);
+
+-- ============================================================
+-- NATIVE VK PUBLIC FEED COMMENTS
+-- Actor-neutral author, additive to legacy Telegram feed_comments.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS vk_feed_comments (
+    id BIGSERIAL PRIMARY KEY,
+    generation_id BIGINT NOT NULL REFERENCES generation_tasks(id) ON DELETE CASCADE,
+    vk_user_id BIGINT NOT NULL,
+    text TEXT NOT NULL,
+    client_request_id TEXT NOT NULL,
+    cooldown_bucket BIGINT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (vk_user_id, client_request_id),
+    UNIQUE (vk_user_id, cooldown_bucket)
+);
+CREATE INDEX IF NOT EXISTS idx_vk_feed_comments_generation_created
+    ON vk_feed_comments(generation_id, created_at DESC, id DESC);
+
+-- ============================================================
 -- FEED REMIX EVENTS
 -- ============================================================
 CREATE TABLE IF NOT EXISTS feed_remix_events (
@@ -721,6 +755,21 @@ DO $$ BEGIN
            FOR EACH STATEMENT EXECUTE FUNCTION partner_commission_audit_append_only();
        END IF;
        END $$;
+
+-- Second-line recipient/branch overrides and immutable invoice snapshots.
+CREATE TABLE IF NOT EXISTS partner_l2_commission_settings (
+        recipient_telegram_id BIGINT NOT NULL REFERENCES users(telegram_id),
+        branch_telegram_id BIGINT NOT NULL DEFAULT 0 CHECK(branch_telegram_id >= 0),
+        basis_points INTEGER CHECK(basis_points >= 0 AND basis_points <= 10000 AND basis_points = CAST(basis_points AS INTEGER)),
+        revision BIGINT NOT NULL CHECK(revision > 0),
+        updated_by_telegram_id BIGINT NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(recipient_telegram_id, branch_telegram_id)
+    );
+CREATE TABLE IF NOT EXISTS partner_l2_payment_terms (
+        order_id TEXT PRIMARY KEY REFERENCES partner_payment_terms(order_id),
+        overrides_json TEXT NOT NULL
+    );
 
 -- Durable referral receipts; no historical rows are enrolled.
 CREATE TABLE IF NOT EXISTS referral_notification_outbox (

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useApp } from '@/lib/app-context'
+import { DeferredVideoPreview } from '@/components/deferred-video-preview'
 import { hydrateSeedance25IdentityPreset } from '@/lib/seedance25-repeat'
 import { openGenjutsu } from '@/lib/genjutsu-api'
 import type { FeedComment, FeedItem, ScenarioType, UploadedFile } from '@/lib/types'
@@ -13,7 +14,8 @@ import {
   videoPreviewFrameUrl,
 } from '@/lib/media-url'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { isNavigableShareLink, telegramForwardLink, tryOpenTelegramShareLink } from '@/lib/share-link-navigation'
+import { isNavigableShareLink, platformForwardLink, tryOpenTelegramShareLink } from '@/lib/share-link-navigation'
+import { currentAccountPlatform } from '@/lib/account-platform'
 import { mergePendingPublication } from '@/lib/feed-events'
 import { Button } from '@/components/ui/button'
 import {
@@ -172,11 +174,10 @@ function FeedVideoPreview({ src, aspectRatio, blurred, onError }: {
           {!loaded ? (
             <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-secondary via-muted to-secondary/70" />
           ) : null}
-          <video
+          <DeferredVideoPreview
             src={videoPreviewFrameUrl(src)}
             muted
             playsInline
-            preload="metadata"
             onLoadedData={() => setLoaded(true)}
             onLoadedMetadata={() => setLoaded(true)}
             onError={onError}
@@ -225,9 +226,11 @@ export function FeedTab() {
   const shareRequest = useRef(0)
   useEffect(() => () => { shareRequest.current += 1 }, [])
   const [previewItem, setPreviewItem] = useState<FeedItem | null>(null)
+  const [previewMediaFailedId, setPreviewMediaFailedId] = useState<number | null>(null)
   const dismissPreview = useCallback(() => {
     repeatRequest.current += 1
     setBusyId(null)
+    setPreviewMediaFailedId(null)
     setPreviewItem(null)
   }, [])
   useEffect(() => {
@@ -373,8 +376,9 @@ export function FeedTab() {
     })
     if (feedDeepLink.action === 'preview') {
       repeatRequest.current += 1
-    setBusyId(null)
-    setPreviewItem(feedDeepLink.item)
+      setBusyId(null)
+      setPreviewMediaFailedId(null)
+      setPreviewItem(feedDeepLink.item)
     }
     consumeFeedDeepLink()
   }, [consumeFeedDeepLink, feedDeepLink, isLive])
@@ -688,18 +692,18 @@ export function FeedTab() {
                 </a>
               </Button>
             )}
-            {telegramForwardLink(shareLink) && (
+            {platformForwardLink(shareLink, currentAccountPlatform()) && (
               <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto">
                 <a
-                  href={telegramForwardLink(shareLink)!}
+                  href={platformForwardLink(shareLink, currentAccountPlatform())!}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(event) => {
                     if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-                      && tryOpenTelegramShareLink(telegramForwardLink(shareLink)!)) event.preventDefault()
+                      && tryOpenTelegramShareLink(platformForwardLink(shareLink, currentAccountPlatform())!)) event.preventDefault()
                   }}
                 >
-                  Поделиться в Telegram
+                  {currentAccountPlatform() === 'vk' ? 'Поделиться в ВК' : 'Поделиться в Telegram'}
                 </a>
               </Button>
             )}
@@ -760,7 +764,7 @@ export function FeedTab() {
                   <div className="relative overflow-hidden bg-secondary/50">
                     <button
                       type="button"
-                      onClick={() => { repeatRequest.current += 1; setBusyId(null); setPreviewItem(item) }}
+                      onClick={() => { repeatRequest.current += 1; setBusyId(null); setPreviewMediaFailedId(null); setPreviewItem(item) }}
                       className="group block w-full text-left"
                       aria-label={item.gen_type === 'video' ? 'Открыть видео' : 'Открыть фото'}
                     >
@@ -824,7 +828,7 @@ export function FeedTab() {
                   <div className="space-y-2.5 px-2.5 pb-3 pt-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-foreground">{item.model}</p>
+                        <p className="truncate text-xs font-semibold text-foreground">{modelTabs.find((entry) => entry.id === item.model)?.label || item.model}</p>
                         <button
                           type="button"
                           className={cn(
@@ -935,17 +939,23 @@ export function FeedTab() {
       )}
 
       {previewItem ? (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 px-3 py-6">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 miniapp-fullscreen-viewer">
           <button
             type="button"
             onClick={() => dismissPreview()}
-            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-secondary/80 text-foreground"
+            className="absolute miniapp-fullscreen-viewer-close flex h-10 w-10 items-center justify-center rounded-full bg-secondary/80 text-foreground"
             aria-label="Закрыть"
           >
             <X className="h-5 w-5" />
           </button>
-          {isHttpUrl(feedMediaUrl(previewItem.result_url)) ? (
-            previewItem.gen_type === 'video' ? (
+          {previewMediaFailedId === previewItem.id || !isHttpUrl(feedMediaUrl(previewItem.result_url)) ? (
+            <div role="status" className="flex max-w-sm flex-col items-center gap-3 px-6 text-center text-sm text-muted-foreground">
+              <ImageOff className="h-8 w-8" aria-hidden="true" />
+              <span>{previewItem.gen_type === 'video'
+                ? 'Видео не загрузилось, но его можно повторить.'
+                : 'Изображение не загрузилось, но его можно повторить.'}</span>
+            </div>
+          ) : previewItem.gen_type === 'video' ? (
               <video
                 src={feedMediaUrl(previewItem.result_url)}
                 className={cn(
@@ -958,7 +968,7 @@ export function FeedTab() {
                 preload="auto"
                 onError={() => {
                   handleMediaError(previewItem)
-                  dismissPreview()
+                  setPreviewMediaFailedId(previewItem.id)
                 }}
               />
             ) : (
@@ -967,19 +977,14 @@ export function FeedTab() {
                 alt=""
                 onError={() => {
                   handleMediaError(previewItem)
-                  dismissPreview()
+                  setPreviewMediaFailedId(previewItem.id)
                 }}
                 className={cn(
                   'max-h-full w-auto max-w-full object-contain',
                   previewBlurActive && 'blur-xl'
                 )}
               />
-            )
-          ) : (
-            <div className="flex h-48 w-full items-center justify-center text-muted-foreground">
-              <ImageOff className="h-8 w-8" />
-            </div>
-          )}
+            )}
           {previewBlurActive && previewItem ? (
             <button
               type="button"
@@ -1050,11 +1055,11 @@ export function FeedTab() {
       ) : null}
 
       {referencePreview ? (
-        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-background/95 px-3 py-6">
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-background/95 miniapp-fullscreen-viewer">
           <button
             type="button"
             onClick={() => setReferencePreview(null)}
-            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-secondary/85 text-foreground"
+            className="absolute miniapp-fullscreen-viewer-close flex h-10 w-10 items-center justify-center rounded-full bg-secondary/85 text-foreground"
             aria-label="Закрыть референс"
           >
             <X className="h-5 w-5" />

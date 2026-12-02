@@ -1,6 +1,8 @@
 'use client'
 
 import { forgetPendingPublication } from './feed-events'
+import { containsAccountLink } from './account-launch-security'
+import { startParamFromLocation } from './start-params'
 import { getPendingVideoRepeat, getPendingVideoTaskIds, isVideoStatusPending, markVideoRepeatPending, reconcilePendingVideoDetail, reconcilePendingVideoRepeats } from './video-repeat-pending'
 
 import type {
@@ -29,6 +31,7 @@ declare global {
         initDataUnsafe?: { start_param?: string }
         ready?: () => void
         expand?: () => void
+        isVersionAtLeast?: (version: string) => boolean
         requestWriteAccess?: (callback?: (allowed: boolean) => void) => void
         openTelegramLink?: (url: string) => void
         openInvoice?: (url: string, callback?: (status: string) => void) => void
@@ -43,6 +46,9 @@ declare global {
       search?: string
     }
     __BANANO_TG_INIT_DATA__?: string
+    __BANANO_PLATFORM_INIT_DATA__?: string
+    /** Blocks WebView/initData rehydration between browser logout and navigation. */
+    __BANANO_BROWSER_SIGNOUT__?: boolean
   }
 }
 
@@ -108,7 +114,26 @@ function getInitDataFromLocation(): string {
   return ''
 }
 
+export function setPlatformSessionToken(token: string): void {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Некорректная сессия ВК.')
+  if (typeof window === 'undefined') throw new Error('Сессия ВК недоступна.')
+  // Intentionally memory-only: never expose the opaque bearer in URLs or storage.
+  window.__BANANO_PLATFORM_INIT_DATA__ = `vk_session:${token}`
+}
+
+export function clearPlatformSessionToken(): void {
+  if (typeof window !== 'undefined') delete window.__BANANO_PLATFORM_INIT_DATA__
+}
+
 export function getInitData(): string {
+  // Other mounted components can keep calling getInitData while logout navigates.
+  // A browser-signed credential must never be re-cached after it was cleared.
+  if (typeof window !== 'undefined' && window.__BANANO_BROWSER_SIGNOUT__) return ''
+  const platformSession = typeof window !== 'undefined'
+    ? String(window.__BANANO_PLATFORM_INIT_DATA__ || '').trim()
+    : ''
+  if (/^vk_session:[A-Za-z0-9_-]{43}$/.test(platformSession)) return platformSession
+
   // Prefer initData from location hash (tgWebAppData) — it's available
   // before window.Telegram.WebApp is fully initialized. This is critical
   // on slow networks/VPN where the Telegram SDK CDN may be delayed.
@@ -122,7 +147,11 @@ export function getInitData(): string {
   if (initData && typeof window !== 'undefined') {
     try {
       window.__BANANO_TG_INIT_DATA__ = initData
-      window.sessionStorage.setItem(INIT_DATA_STORAGE_KEY, initData)
+      if (containsAccountLink(initData)) {
+        for (const key of [INIT_DATA_STORAGE_KEY, '__banano_initial_href', '__banano_initial_hash', '__banano_initial_search', '__telegram__initParams']) window.sessionStorage.removeItem(key)
+      } else {
+        window.sessionStorage.setItem(INIT_DATA_STORAGE_KEY, initData)
+      }
     } catch {}
     return initData
   }
@@ -221,6 +250,8 @@ export function getStartParamFallback(): string {
 
   // 5. Fallback: parse current URL hash/search params
   const launchParams = getLaunchParams()
+  const locationStart = startParamFromLocation(window.location.search, window.location.hash)
+  if (locationStart) return locationStart
   const tg = String(launchParams.get("tgWebAppStartParam") || launchParams.get("startapp") || "").trim()
   if (tg) return tg
 
@@ -294,8 +325,9 @@ function rewriteBackendUploadUrl(value: string): string {
     const url = new URL(value)
     const host = url.hostname.toLowerCase()
     if (
-      (host === 'tanyapi.chillcreative.ru' || host === 'tanyapp.xn--e1aikcel5c5a.online' || host === 'neuromixbot.com')
-      && url.pathname.startsWith('/uploads/feed/thumbs/')
+      (host === 'tanyapi.chillcreative.ru' || host === 'tanyapp.chillcreative.ru'
+        || host === 'tanyapp.xn--e1aikcel5c5a.online' || host === 'neuromixbot.com')
+      && url.pathname.startsWith('/uploads/')
     ) {
       return `${window.location.origin}${url.pathname}${url.search}${url.hash}`
     }
@@ -338,10 +370,12 @@ function rewriteTemporaryMedia(value: unknown): unknown {
 
   const taskId = typeof source.task_id === 'string' ? source.task_id.trim() : ''
   if (!taskId) return rewritten
-  const originalUrls = Array.isArray(source.result_urls)
-    ? source.result_urls.filter((item): item is string => typeof item === 'string')
+  // Keep the same-origin upload URLs produced by the recursive pass above.
+  // Reusing source here would put an unreachable historical host back in arrays.
+  const originalUrls = Array.isArray(rewritten.result_urls)
+    ? rewritten.result_urls.filter((item): item is string => typeof item === 'string')
     : []
-  const primaryUrl = typeof source.result_url === 'string' ? source.result_url : ''
+  const primaryUrl = typeof rewritten.result_url === 'string' ? rewritten.result_url : ''
   if (primaryUrl && !originalUrls.includes(primaryUrl)) originalUrls.unshift(primaryUrl)
   const proxyUrl = (index: number) =>
     `${getApiBasePath()}/media/${encodeURIComponent(taskId)}/${index}`
@@ -447,7 +481,7 @@ export async function bootstrapApp(signal?: AbortSignal): Promise<BootstrapRespo
   return response
 }
 
-export async function confirmTelegramWriteAccess(): Promise<{
+export async function confirmTelegramWriteAccess(signal?: AbortSignal): Promise<{
   ok: true
   chat_available: boolean
   confirmation_sent: boolean
@@ -460,7 +494,7 @@ export async function confirmTelegramWriteAccess(): Promise<{
   return postJson('write-access', {
     init_data: initData,
     granted: true,
-  })
+  }, signal)
 }
 
 export async function createPayment(payload: {
@@ -468,16 +502,7 @@ export async function createPayment(payload: {
   provider: PaymentProvider
   promoCode?: string
 }): Promise<CreatePaymentResponse> {
-  const initData = getInitData()
-  if (!initData) {
-    throw new Error('Откройте mini app из Telegram и попробуйте снова.')
-  }
-  return postJson<CreatePaymentResponse>('create-payment', {
-    init_data: initData,
-    package_id: payload.packageId,
-    provider: payload.provider,
-    promo_code: payload.promoCode || '',
-  })
+  return (await import('./payment-api')).createPayment(payload)
 }
 
 export async function fetchTaskHistory(cursor?: string, signal?: AbortSignal): Promise<{ recent_tasks: Task[]; next_cursor: string | null }> {
@@ -917,6 +942,10 @@ export async function generateImage(payload: {
   model: string
   ratio: string
   quality: string
+  outputFormat?: string
+  background?: string
+  layersMaxImages?: number
+  layersTextRecognition?: boolean
   nsfwChecker?: boolean
   nsfwEnabled?: boolean
   promptId?: number | null
@@ -950,6 +979,10 @@ export async function generateImage(payload: {
     img_service: payload.model,
     img_ratio: payload.ratio,
     img_quality: payload.quality,
+    img_output_format: payload.outputFormat || 'png',
+    img_background: payload.background || 'auto',
+    img_layers_max_images: payload.layersMaxImages ?? 30,
+    img_layers_text_recognition: payload.layersTextRecognition ?? false,
     img_nsfw_checker: payload.nsfwChecker ?? false,
     nsfw_enabled: payload.nsfwEnabled ?? false,
     prompt: payload.prompt,
@@ -1364,6 +1397,10 @@ export async function remixFeedItem(payload: {
   model: string
   ratio: string
   quality: string
+  outputFormat?: string
+  background?: string
+  layersMaxImages?: number
+  layersTextRecognition?: boolean
   prompt?: string
   repeatUserValues?: Record<string, string>
   references?: string[]
@@ -1393,6 +1430,10 @@ export async function remixFeedItem(payload: {
     img_service: payload.model,
     img_ratio: payload.ratio,
     img_quality: payload.quality,
+    img_output_format: payload.outputFormat || 'png',
+    img_background: payload.background || 'auto',
+    img_layers_max_images: payload.layersMaxImages ?? 30,
+    img_layers_text_recognition: payload.layersTextRecognition ?? false,
     prompt: payload.prompt || '',
     ...(payload.repeatUserValues ? { repeat_user_values: payload.repeatUserValues } : {}),
     reference_images: restoreProviderUploadUrls(payload.references || []),
@@ -1907,6 +1948,7 @@ export async function fetchPartnerOverview(): Promise<{
   is_partner: boolean
   percent?: number
   level2_percent?: number
+  level2_has_branch_overrides?: boolean
   referrals_count: number
   balance_rub: number
   prompt_repeat_balance_rub: number
@@ -1925,6 +1967,7 @@ export async function fetchPartnerOverview(): Promise<{
     is_partner: boolean
   percent?: number
   level2_percent?: number
+  level2_has_branch_overrides?: boolean
     referrals_count: number
     balance_rub: number
     prompt_repeat_balance_rub: number
@@ -1940,6 +1983,7 @@ export async function fetchPartnerOverview(): Promise<{
     is_partner: response.is_partner,
     percent: response.percent,
     level2_percent: response.level2_percent,
+    level2_has_branch_overrides: response.level2_has_branch_overrides,
     referrals_count: response.referrals_count,
     balance_rub: response.balance_rub,
     prompt_repeat_balance_rub: response.prompt_repeat_balance_rub || 0,

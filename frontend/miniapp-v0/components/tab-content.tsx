@@ -3,6 +3,8 @@
 import dynamic from 'next/dynamic'
 import { useEffect, type ComponentType } from 'react'
 import { useApp } from '@/lib/app-context'
+import { currentAccountPlatform } from '@/lib/account-platform'
+import { ASTRO_TAB_ID, effectiveTabId } from '@/lib/astro-access'
 import { AnimatePresence, motion } from 'framer-motion'
 import { StudioTab } from './tabs/studio-tab'
 
@@ -28,12 +30,27 @@ const FeedTab = dynamicTab(() => import('./tabs/feed-tab').then((module) => ({ d
 const TrendsTab = dynamicTab(() => import('./tabs/trends-tab').then((module) => ({ default: module.TrendsTab })))
 const ServicesTab = dynamicTab(() => import('./tabs/services-tab').then((module) => ({ default: module.ServicesTab })))
 const ProfileTab = dynamicTab(() => import('./tabs/profile-tab').then((module) => ({ default: module.ProfileTab })))
+const AstroTab = dynamic(() => import('./tabs/astro-tab').then((module) => module.AstroTab), { loading: TabLoading })
 
-const tabComponents = [StudioTab, PhotoTab, VideoTab, MotionTab, FeedTab, TrendsTab, ServicesTab, ProfileTab]
+function AstroTabContent() {
+  const { state } = useApp()
+  return <AstroTab pricesAllowed={state.mode === 'live' && (state.user.isAdmin === true || state.user.astroFactsEnabled === true)} reportsAllowed={state.mode === 'live' && state.user.isAdmin === true} />
+}
+
+const tabComponents = [StudioTab, PhotoTab, VideoTab, MotionTab, FeedTab, TrendsTab, ServicesTab, ProfileTab, AstroTabContent]
 
 export function TabContent() {
-  const { activeTab } = useApp()
-  const ActiveComponent = tabComponents[activeTab] || StudioTab
+  const { activeTab, setActiveTab, state } = useApp()
+  const isVk = currentAccountPlatform() === 'vk'
+  const guardedTab = effectiveTabId(activeTab, state)
+  // VK remains independent of Telegram-only Motion and Astro.
+  const effectiveTab = isVk && guardedTab === 3 ? 2 : isVk && guardedTab === ASTRO_TAB_ID ? 0 : guardedTab
+  const ActiveComponent = tabComponents[effectiveTab] || StudioTab
+
+  useEffect(() => {
+    if (isVk && activeTab === 3) setActiveTab(2)
+    if (isVk && activeTab === ASTRO_TAB_ID) setActiveTab(0)
+  }, [isVk, activeTab, setActiveTab])
 
   useEffect(() => {
     const prefetchTimer = window.setTimeout(() => {
@@ -46,7 +63,7 @@ export function TabContent() {
     <div className="relative">
       <AnimatePresence mode="wait">
         <motion.div
-          key={activeTab}
+          key={effectiveTab}
           initial={false}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -8 }}

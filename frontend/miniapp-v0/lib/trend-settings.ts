@@ -27,7 +27,7 @@ function legacyTagValue(tags: string[], key: string): string {
 
 function firstImageQuality(model?: ImageModel): string {
   if (!model) return 'basic'
-  if (model.id === 'banana_pro' || model.id === 'banana_2') return '2K'
+  if (model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic') return '2K'
   return model.qualities?.[0] || 'basic'
 }
 
@@ -84,7 +84,7 @@ export function resolveTrendSettings(
         ? String(stored.ratio)
         : model?.ratios[0] || '1:1'
     const allowedQualities =
-      model?.id === 'banana_pro' || model?.id === 'banana_2'
+      model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic'
         ? ['1K', '2K', '4K']
         : model?.qualities || []
     const configuredQuality = String(stored.quality || '')

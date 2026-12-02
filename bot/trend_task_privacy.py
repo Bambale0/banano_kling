@@ -88,18 +88,34 @@ async def _protected_task_ids(task_ids: list[str]) -> set[str]:
             legacy_candidates[task_id] = (prompt, row["user_id"])
 
     if legacy_candidates:
-        # Privacy only needs recipes, not public cards, settings or success metrics.
-        # Do not paginate: historical matches must remain protected beyond page one.
-        async with db_backend.connect() as db:
-            cursor = await db.execute(
-                """SELECT prompt_text, author_id FROM user_prompts
-                   WHERE status = 'approved' AND is_public = 1 AND tags LIKE ?""",
-                ('%"trend"%',),
-            )
-            recipes = await cursor.fetchall()
+        # Fetch all matching authors, not the whole global trend catalog on
+        # every bootstrap. Batch for SQLite variable limits while preserving
+        # the historical privacy check beyond any catalog page boundary.
+        candidate_prompts = list(dict.fromkeys(
+            prompt for prompt, _owner_id in legacy_candidates.values()
+        ))
         trend_authors: dict[str, set[int]] = {}
-        for recipe in recipes:
-            trend_authors.setdefault(str(recipe[0] or "").strip(), set()).add(recipe[1])
+        async with db_backend.connect() as db:
+            for offset in range(0, len(candidate_prompts), 200):
+                batch = candidate_prompts[offset:offset + 200]
+                # The historical classifier compares stripped strings. An
+                # equality filter would miss approved recipes with leading or
+                # trailing whitespace, potentially exposing a legacy secret.
+                # LIKE is only a conservative prefilter; Python still checks
+                # stripped exact equality and original author ownership.
+                patterns = [
+                    "%" + prompt.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+                    for prompt in batch
+                ]
+                predicate = " OR ".join("prompt_text LIKE ? ESCAPE '!'" for _ in patterns)
+                cursor = await db.execute(
+                    f"""SELECT prompt_text, author_id FROM user_prompts
+                       WHERE status = 'approved' AND is_public = 1
+                         AND tags LIKE ? AND ({predicate})""",
+                    ('%"trend"%', *patterns),
+                )
+                for recipe in await cursor.fetchall():
+                    trend_authors.setdefault(str(recipe[0] or "").strip(), set()).add(recipe[1])
         # Publishing a trend must not retroactively turn its author's ordinary
         # originals into foreign repeats. Explicit privacy markers above win.
         protected.update(
@@ -170,10 +186,21 @@ async def sanitize_task_api_payload(payload: Any) -> Any:
         return result
 
     task_ids = [str(task.get("task_id") or "").strip() for task in tasks]
+    # A task explicitly marked private is already redacted below. Re-reading
+    # its entire generation row (and all approved trend recipes) brings no
+    # additional protection, and adds avoidable PostgreSQL load to bootstrap.
+    unresolved_ids = [
+        task_id
+        for task, task_id in zip(tasks, task_ids, strict=True)
+        if task_id and not generation_has_private_recipe(task)
+    ]
     try:
-        protected = await _protected_task_ids(task_ids)
+        protected = (
+            await _protected_task_ids(unresolved_ids) if unresolved_ids else set()
+        )
     except Exception:
         logger.exception("Unable to resolve protected trend task prompts")
+        # Fail closed even when the database cannot classify legacy recipes.
         protected = {task_id for task_id in task_ids if task_id}
 
     def redact(task: dict[str, Any]) -> dict[str, Any]:

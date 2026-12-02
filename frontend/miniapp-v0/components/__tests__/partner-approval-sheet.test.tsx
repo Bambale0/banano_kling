@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { PartnerApprovalSheet } from '@/components/partner-approval-sheet'
@@ -63,7 +64,7 @@ describe('PartnerApprovalSheet', () => {
       mockedFetchPartnerOverview.mockResolvedValue(overview(status))
       render(<PartnerApprovalSheet />)
       expect(await screen.findByText('Ваш партнёрский кабинет')).toBeTruthy()
-      expect(screen.getByText(overview().referral_link)).toBeTruthy()
+      expect(screen.getByText('http://localhost/login?web=1&ref=TESTCODE')).toBeTruthy()
       expect(screen.getByText(/1 уровня: 30%/)).toBeTruthy()
       expect(screen.getByRole('button', { name: /скопировать ссылку/i })).toBeTruthy()
       expect(screen.queryByRole('button', { name: /активировать|подать заявку/i })).toBeNull()
@@ -71,11 +72,32 @@ describe('PartnerApprovalSheet', () => {
     },
   )
 
+  it('never falls back to a Telegram link or an untrusted URL for malformed platform referral', async () => {
+    mockedFetchPartnerOverview.mockResolvedValue({
+      ...overview(), referral_link: 'https://t.me/other_bot?startapp=bad_token',
+    })
+    render(<PartnerApprovalSheet />)
+    expect(await screen.findByText('Ваш партнёрский кабинет')).toBeTruthy()
+    expect(screen.getByText('Ссылка временно недоступна')).toBeTruthy()
+    expect(screen.queryByText(/https:\/\/t\.me/)).toBeNull()
+    expect(screen.getByRole('button', { name: /скопировать ссылку/i })).toBeDisabled()
+  })
+
   it.each([0, 30, 40])('uses the server-provided individual commission %s without fallback', async (percent) => {
     mockedFetchPartnerOverview.mockResolvedValue({ ...overview(), percent })
     render(<PartnerApprovalSheet />)
     expect(await screen.findByText(new RegExp(`1 уровня: ${percent}%`))).toBeTruthy()
     expect(screen.getByText(/2 уровня: 7%/)).toBeTruthy()
+  })
+
+  it('displays an explicit zero L2 rate and branch exceptions from the server', async () => {
+    mockedFetchPartnerOverview.mockResolvedValue({
+      ...overview(), level2_percent: 0, level2_has_branch_overrides: true,
+    })
+    render(<PartnerApprovalSheet />)
+    expect(await screen.findByText(/2 уровня: 0%/)).toBeTruthy()
+    expect(screen.getByText('Для отдельных реферальных веток действуют индивидуальные ставки.')).toBeTruthy()
+    expect(screen.queryByText(/2 уровня: 7%/)).toBeNull()
   })
 
   it('shows an error and retries without offering activation', async () => {

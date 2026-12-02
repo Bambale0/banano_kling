@@ -1,4 +1,4 @@
-"""Admin-preview personalization for repeats of ordinary publications.
+"""Gated personalization for repeats of ordinary publications.
 
 The browser only receives labels and validation metadata. Source bindings and the
 assembled prompt stay behind the authenticated server boundary.
@@ -22,6 +22,21 @@ from bot.trend_user_fields import (
 )
 
 FEATURE_FLAG = "REPEAT_PERSONALIZATION_ADMIN_PREVIEW_ENABLED"
+PUBLIC_FEATURE_FLAG = "REPEAT_PERSONALIZATION_PUBLIC_ENABLED"
+
+
+def public_enabled() -> bool:
+    return str(os.getenv(PUBLIC_FEATURE_FLAG, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def personalization_allowed(telegram_id: int) -> bool:
+    if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
+        return False
+    if public_enabled():
+        return True
+    from bot.config import config
+    return admin_preview_enabled() and config.is_admin(telegram_id)
+
 MAX_CHOICES = 12
 MAX_CHOICE_LENGTH = 80
 
@@ -70,7 +85,14 @@ def save_repeat_choice_image(raw: bytes) -> str:
             temporary.replace(directory / name)
         finally:
             temporary.unlink(missing_ok=True)
-    return f"{config.static_base_url.rstrip('/')}/uploads/repeat-choices/{name}"
+    from bot.services.media_storage import persist_upload_file
+
+    return persist_upload_file(
+        f"repeat-choices/{name}",
+        directory / name,
+        content_type="image/jpeg",
+        cache_control="public, max-age=31536000, immutable",
+    )
 
 
 def _image_choices(raw: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -133,11 +155,27 @@ def admin_preview_enabled() -> bool:
     }
 
 
+def _validate_image_group_labels(fields: Sequence[Mapping[str, Any]]) -> None:
+    """Image roles are identified by their names, not by source prompt spans."""
+    labels = [str(field.get("label") or "").strip().casefold() for field in fields]
+    for index, field in enumerate(fields):
+        if field.get("image_choices") and labels.count(labels[index]) > 1:
+            raise ValueError("Названия групп с изображениями не должны повторяться")
+
+
 def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, Any]]:
     if raw_fields == []:
         return []
+    # An image choice is bound to an actual @ImageN reference, not to source
+    # text. Ignore stale source fragments from older image-choice editors.
+    # Text-only choices keep their exact original-prompt validation.
+    raw_for_trend = [
+        {key: value for key, value in item.items() if key != "original_value"}
+        if isinstance(item, Mapping) and item.get("image_choices") else item
+        for item in raw_fields
+    ] if isinstance(raw_fields, list) else raw_fields
     settings = normalize_user_fields_settings(
-        {"user_fields": raw_fields},
+        {"user_fields": raw_for_trend},
         prompt=str(prompt or ""),
     )
     fields = configured_user_fields(settings, prompt=str(prompt or ""))
@@ -154,6 +192,11 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, A
                 raise ValueError("Изображения доступны только для текстовых параметров")
             field["image_choices"] = images
             field["allow_custom_image"] = raw.get("allow_custom_image") is True
+            slot_index = raw.get("image_slot_index")
+            if slot_index is not None and slot_index != "":
+                if type(slot_index) is not int or slot_index < 0:
+                    raise ValueError("Выберите корректное фото для параметра")
+                field["image_slot_index"] = slot_index
         raw_choices = raw_by_key.get(str(field["key"]), {}).get("choices", [])
         if raw_choices in (None, ""):
             raw_choices = []
@@ -172,10 +215,22 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, A
                     str(prompt or ""), {"user_fields": [field]}, {field["key"]: choice},
                 )
             field["choices"] = choices
-    if any(not str(field.get("original_value") or "").strip() for field in fields):
-        raise ValueError("Для каждого параметра укажите точный исходный фрагмент промпта")
+    _validate_image_group_labels(fields)
+    explicit_slots = [
+        field["image_slot_index"] for field in fields
+        if field.get("image_choices") and "image_slot_index" in field
+    ]
+    if len(set(explicit_slots)) != len(explicit_slots):
+        raise ValueError("Выберите разные фото для групп вариантов")
+    if any(
+        not str(field.get("original_value") or "").strip()
+        for field in fields if not field.get("image_choices")
+    ):
+        raise ValueError("Укажите слова из описания, которые можно заменить")
     spans: list[list[tuple[int, int]]] = []
     for field in fields:
+        if field.get("image_choices"):
+            continue
         binding = str(field["original_value"]).strip()
         pattern = (
             re.compile(r"(?<![\w:.])" + re.escape(binding) + r"(?![\w:]|\.\d)", re.IGNORECASE)
@@ -196,9 +251,92 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, A
 
 def public_repeat_fields(fields: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [
-        {key: value for key, value in dict(field).items() if key != "original_value"}
+        {key: value for key, value in dict(field).items()
+         if key not in {"original_value", "image_slot_index"}}
         for field in fields
     ]
+
+
+def assign_catalog_image_slots(
+    slots: Sequence[Mapping[str, Any]],
+    fields: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Bind curated image groups to existing *replaceable* source-image positions.
+
+    Owner's hidden source media are never reused by implication. A curated
+    option replaces a specific upload slot, it is not another required upload
+    or an extra provider image. In a four-photo recipe with three image groups,
+    the remaining single slot accepts the visitor's face. Authors may explicitly
+    map groups to source positions; older groups bind rightmost free positions
+    in display order. If there are too few eligible positions, keep the previous
+    append-only behavior instead of silently rewriting an unrelated recipe.
+    """
+    result = [dict(slot) for slot in slots]
+    image_fields = [field for field in fields if field.get("image_choices")]
+    if not image_fields:
+        return result
+    # "index" in a Wan frame slot can be zero just like image:0.
+    # Use the absolute ordinal among image slots, not the per-field index.
+    image_positions = [
+        pos for pos, slot in enumerate(result)
+        if slot.get("kind", "image") in {"image", "images"}
+    ]
+    candidates = {
+        ordinal: position for ordinal, position in enumerate(image_positions)
+        if result[position].get("role") == "reference"
+        and result[position].get("binding") == "upload"
+    }
+    if len(candidates) < len(image_fields):
+        if any(field.get("image_slot_index") is not None for field in image_fields):
+            raise ValueError("Для выбранных вариантов не хватает заменяемых фото")
+        return result
+    claimed: set[int] = set()
+    mappings: list[tuple[Mapping[str, Any], int]] = []
+    for field in image_fields:
+        explicit = field.get("image_slot_index")
+        if explicit is None:
+            continue
+        if type(explicit) is not int or explicit not in candidates or explicit in claimed:
+            raise ValueError("Группы вариантов должны заменять разные доступные фото")
+        claimed.add(explicit)
+        mappings.append((field, candidates[explicit]))
+    free = [(ordinal, pos) for ordinal, pos in candidates.items() if ordinal not in claimed]
+    automatic = [field for field in image_fields if field.get("image_slot_index") is None]
+    # Reserve the leading source slots for the person's own photo(s).
+    for field, (_, position) in zip(automatic, free[-len(automatic):] if automatic else []):
+        mappings.append((field, position))
+    for field, position in mappings:
+        result[position]["binding"] = "choice"
+        result[position]["choice_key"] = str(field["key"])
+    return result
+
+
+def validate_catalog_slots(source, fields, grant):
+    if source.get("type") != "video" or not any(field.get("image_choices") for field in fields):
+        return
+    from bot.video_repeat_reference_contract import (
+        build_video_repeat_plan,
+        foreign_video_repeat_task,
+    )
+
+    candidate = {**source, "feed_repeat_reference_selection": grant}
+    plan = build_video_repeat_plan(foreign_video_repeat_task(candidate))
+    if plan is None:
+        raise ValueError("Для этой работы не удалось подготовить повтор")
+    assign_catalog_image_slots(plan["images"], fields)
+
+
+async def validate_saved_catalog_slots(db, source, grant):
+    """Recheck the latest groups while the publication transaction holds its parent lock."""
+    if source["type"] != "video":
+        return
+    cursor = await db.execute(
+        "SELECT fields_json FROM generation_repeat_personalization WHERE generation_id = ?",
+        (int(source["id"]),),
+    )
+    row = await cursor.fetchone()
+    if row:
+        validate_catalog_slots(dict(source), _decode_fields(row["fields_json"]), grant)
 
 
 def render_repeat_base(
@@ -209,9 +347,15 @@ def render_repeat_base(
     image_start_index: int = 1,
     image_indices: Sequence[int] | None = None,
 ) -> str:
+    _validate_image_group_labels(fields)
     values = dict(raw_values) if isinstance(raw_values, Mapping) else {}
     image_index = image_start_index
     image_ordinal = 0
+    image_overrides: list[tuple[str, int]] = []
+    if image_indices is not None and len(image_indices) != sum(
+        bool(field.get("image_choices")) for field in fields
+    ):
+        raise ValueError("Не удалось применить выбранные изображения. Выберите их заново")
     for field in fields:
         if field.get("image_choices"):
             value = str(values.get(field["key"]) or "")
@@ -220,7 +364,9 @@ def render_repeat_base(
             ):
                 raise ValueError(f"Выберите изображение для «{field['label']}»")
             selected_index = image_indices[image_ordinal] if image_indices is not None else image_index
-            values[field["key"]] = f"{field['label']} from @Image{selected_index}"
+            if type(selected_index) is not int or selected_index < 1:
+                raise ValueError("Не удалось применить выбранное изображение. Выберите его заново")
+            image_overrides.append((str(field["label"]), selected_index))
             image_ordinal += 1
             image_index += 1
             continue
@@ -239,6 +385,8 @@ def render_repeat_base(
     private_values = {}
     source = str(source_prompt or "")
     for field in fields:
+        if field.get("image_choices"):
+            continue
         binding = str(field.get("original_value") or "").strip()
         pattern = (
             re.compile(r"(?<![\w:.])" + re.escape(binding) + r"(?![\w:]|\.\d)", re.IGNORECASE)
@@ -259,7 +407,25 @@ def render_repeat_base(
             raise ValueError("Исходные фрагменты параметров не должны пересекаться")
         masked = masked[:start] + token + masked[end:]
         previous_start = start
-    return render_trend_prompt(masked, {"user_fields": private_fields}, private_values)
+    rendered = (
+        render_trend_prompt(masked, {"user_fields": private_fields}, private_values)
+        if private_fields else masked.strip()
+    )
+    if image_overrides:
+        directives = "\n".join(
+            f"- «{label}»: используйте @Image{index} как главный визуальный "
+            f"референс для этой детали, замените только «{label}» в исходной сцене."
+            for label, index in image_overrides
+        )
+        rendered = (
+            f"{rendered}\n\n"
+            "ПРИОРИТЕТ ПОЛЬЗОВАТЕЛЬСКИХ ИЗОБРАЖЕНИЙ: следующие референсы "
+            "выбраны пользователем и имеют приоритет над описанием этих деталей "
+            "в исходном промпте и на исходных изображениях. Сохраните остальных "
+            "персонажей, сценарий, ракурс, освещение и движения.\n"
+            f"{directives}"
+        )
+    return rendered.strip()
 
 
 def append_repeat_images(existing: list[str], images: Sequence[str]) -> list[int]:
@@ -416,8 +582,13 @@ def _decode_fields(raw: Any) -> list[dict[str, Any]]:
             raw = next((item for item in value if isinstance(item, Mapping) and item.get("key") == field["key"]), {})
             images = _image_choices(raw)
             if images:
+                # Previously stored image-choice bindings are no longer source-text matches.
+                field.pop("original_value", None)
                 field["image_choices"] = images
                 field["allow_custom_image"] = raw.get("allow_custom_image") is True
+                slot_index = raw.get("image_slot_index")
+                if type(slot_index) is int and slot_index >= 0:
+                    field["image_slot_index"] = slot_index
         return fields
     except ValueError:
         return []

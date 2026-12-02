@@ -411,7 +411,6 @@ class Wan3PrimeStorage:
         ext = (info.extension or Path(filename).suffix).lower()
         media_key = upload_id or uuid.uuid4().hex
         dest = canonical_child_path(UPLOAD_ROOT, f"{actor.user_id}/{media_key}{ext}")
-        public_url = _public_url_for_path(dest)
         async with db_backend.connect(_sqlite_path()) as db:
             db.row_factory = db_backend.Row
             await lock_storage(db)
@@ -430,6 +429,22 @@ class Wan3PrimeStorage:
                     raise Wan3PrimeValidationError("Upload assembly lease changed", status=409)
             await assert_capacity(db, actor.user_id, info.size_bytes, exclude_upload_id=upload_id or "")
             digest = await asyncio.to_thread(copy_atomic, path, dest)
+            # Production references live under static/uploads. Isolated storage
+            # harnesses can use a separate root with their own URL resolver.
+            uploads_root = Path("static/uploads").resolve()
+            resolved_dest = dest.resolve()
+            if resolved_dest.is_relative_to(uploads_root):
+                from bot.services.media_storage import persist_upload_file
+
+                public_url = await asyncio.to_thread(
+                    persist_upload_file,
+                    resolved_dest.relative_to(uploads_root).as_posix(),
+                    dest,
+                    content_type=content_type,
+                    cache_control="private, max-age=0",
+                )
+            else:
+                public_url = _public_url_for_path(dest)
             await db.execute(
                 "INSERT INTO wan3_prime_media "
                 "(user_id, telegram_id, kind, public_url, local_path, filename, content_type, size_bytes, sha256, media_info, source) "
@@ -573,10 +588,23 @@ class ActualWan3PrimeProbe:
                     raise Wan3PrimeValidationError("This media belongs to another user", status=403)
                 if row["kind"] != kind:
                     raise Wan3PrimeValidationError("Media type does not match the selected field")
-                local = Path(row["local_path"]).resolve()
+                stored_path = Path(row["local_path"])
+                local = stored_path.resolve()
                 base = UPLOAD_ROOT.resolve()
-                if base not in local.parents or not local.is_file():
-                    raise Wan3PrimeValidationError("Owned media is no longer available")
+                if base not in local.parents or stored_path.is_symlink():
+                    raise Wan3PrimeValidationError("Invalid stored media path", status=409)
+                if not local.is_file():
+                    # S3 retention may evict a valid uploaded reference from the
+                    # local disk. Restore only the exact DB-owned key, after
+                    # checking ownership and the references/ path boundary.
+                    from bot.services.media_storage import materialize_upload
+
+                    relative = local.relative_to(Path("static/uploads").resolve()).as_posix()
+                    restored = await asyncio.to_thread(materialize_upload, relative)
+                    if not restored or Path(restored).resolve() != local or not local.is_file():
+                        raise Wan3PrimeValidationError(
+                            "Owned media is temporarily unavailable", status=503
+                        )
                 from bot.services.wan3_prime_probe_cache import verified_metadata
 
                 return await verified_metadata(row, local, _sha256_file)

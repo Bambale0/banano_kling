@@ -1,0 +1,414 @@
+.astro-shell {
+  --astro-gold: #f5b44d;
+  --astro-gold-deep: #b57525;
+  position: relative;
+  isolation: isolate;
+  min-height: calc(100svh - 170px);
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 39% 17% at 7% 12%, rgba(81, 42, 100, .64), transparent 90%),
+    radial-gradient(ellipse 55% 26% at 88% 32%, rgba(31, 26, 82, .85), transparent 85%),
+    radial-gradient(ellipse 63% 20% at 70% 85%, rgba(76, 32, 100, .7), transparent 87%),
+    radial-gradient(ellipse 54% 22% at 26% 91%, rgba(17, 52, 104, .65), transparent 86%),
+    linear-gradient(175deg, #050814 0%, #0b0920 43%, #050815 100%);
+}
+.astro-shell::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  opacity: .75;
+  background-image:
+    radial-gradient(2px 2px at 8% 9%, #f6b763 98%, transparent),
+    radial-gradient(2px 2px at 89% 8%, #f9dba4 98%, transparent),
+    radial-gradient(1px 1px at 17% 26%, #a1a4eb 98%, transparent),
+    radial-gradient(2px 2px at 93% 43%, #ffc86f 98%, transparent),
+    radial-gradient(1px 1px at 52% 24%, #e7c28d 98%, transparent),
+    radial-gradient(1px 1px at 75% 59%, #a5b5fa 98%, transparent),
+    radial-gradient(2px 2px at 36% 74%, #de9f5a 98%, transparent),
+    radial-gradient(1px 1px at 61% 84%, #fff2b7 98%, transparent),
+    radial-gradient(2px 2px at 14% 91%, #f7cb78 98%, transparent);
+  background-size: 280px 350px, 370px 300px, 210px 240px, 480px 410px,
+    190px 180px, 325px 270px, 490px 520px, 250px 240px, 410px 430px;
+}
+.astro-shell::after {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  content: "";
+  width: 100%;
+  height: 230px;
+  bottom: 0;
+  left: 0;
+  opacity: .7;
+  background:
+    radial-gradient(ellipse 55% 18% at 39% 63%, #a05e2e 0, transparent 85%),
+    radial-gradient(ellipse 70% 27% at 63% 81%, #4634a0 0, transparent 83%),
+    radial-gradient(ellipse 58% 18% at 21% 81%, #2552ab 0, transparent 80%);
+  filter: blur(21px);
+}
+.astro-menu, .astro-detail {
+  position: relative;
+  z-index: 1;
+  max-width: 730px;
+  margin-inline: auto;
+  padding: 12px 19px 42px;
+}
+.astro-mark {
+  width: fit-content;
+  margin: 0 auto;
+  color: #ffb93f;
+  filter: drop-shadow(0 0 9px #e89b31);
+}
+.astro-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin: 8px auto 23px;
+  color: #f9b64b;
+  letter-spacing: .38em;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.5;
+  text-indent: .38em;
+}
+.astro-kicker > span {
+  width: 50px;
+  max-width: 13vw;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #ffbc53 20%, #ffbc53 80%, transparent);
+  box-shadow: 0 0 7px #f4b350;
+}
+.astro-menu { padding-top: 7px; }
+.astro-menu .astro-kicker { margin-bottom: 15px; }
+.astro-menu-list { display: grid; gap: 9px; }
+.astro-menu-card {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 61px;
+  padding: 4px 14px 4px 8px;
+  color: #f6ecdc;
+  background: linear-gradient(90deg, rgba(12, 12, 20, .96), rgba(14, 13, 23, .96));
+  border: 1px solid #e4a440;
+  border-radius: 36px;
+  box-shadow: 0 0 3px #edb34c, inset 0 0 12px rgba(200, 125, 36, .11),
+    0 6px 14px rgba(0, 0, 0, .33);
+  text-align: left;
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
+  cursor: pointer;
+}
+.astro-menu-card:hover, .astro-menu-card:focus-visible {
+  border-color: #ffdc87;
+  box-shadow: 0 0 13px rgba(248, 174, 70, .6), inset 0 0 14px rgba(200, 125, 36, .2);
+}
+.astro-menu-card:active { transform: scale(.987); }
+.astro-card-visual {
+  display: grid;
+  place-items: center;
+  flex: 0 0 80px;
+  height: 53px;
+  margin-right: 10px;
+  overflow: hidden;
+  border-radius: 28px;
+  background: radial-gradient(ellipse, rgba(208, 116, 27, .32), rgba(45, 18, 36, .45) 43%, transparent 76%);
+  filter: drop-shadow(0 0 7px rgba(252, 160, 46, .48));
+}
+.astro-card-visual svg { width: 78px; height: 54px; }
+.astro-card-visual .astro-zodiac-wheel { width: 61px; height: 61px; }
+.astro-card-label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(17px, 5.3vw, 24px);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+}
+.astro-card-label small {
+  margin-top: 3px;
+  color: #b9b5ba;
+  font: 400 11px/1.1 system-ui, sans-serif;
+  letter-spacing: 0;
+}
+.astro-card-chevron { flex: none; color: #ffb34b; margin-left: 4px; }
+.astro-menu-footer {
+  display: grid;
+  place-items: center;
+  margin-top: 44px;
+  color: rgba(245, 167, 66, .6);
+  filter: drop-shadow(0 0 12px #e49c46);
+}
+.astro-detail { padding-top: 8px; text-align: center; }
+.astro-detail .astro-kicker { margin-bottom: 11px; }
+.astro-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  position: fixed;
+  z-index: 55;
+  left: max(16px, var(--miniapp-safe-left));
+  top: auto;
+  bottom: calc(6rem + var(--miniapp-safe-bottom));
+  min-height: 44px;
+  padding: 10px 14px;
+  color: #ffe2a1;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid rgba(242, 183, 95, .8);
+  border-radius: 16px;
+  background: rgba(20, 20, 34, .96);
+  box-shadow: 0 5px 28px rgba(0, 0, 0, .6);
+}
+.astro-back:hover, .astro-back:focus-visible { color: #ffd184; outline-color: #ffd184; }
+.astro-detail-title {
+  margin: 4px auto 7px;
+  color: #f2e9d8;
+  font: 500 clamp(32px, 8.3vw, 49px)/1.17 Georgia, 'Times New Roman', serif;
+  letter-spacing: -.03em;
+  text-shadow: 0 1px 12px rgba(228, 173, 90, .1);
+}
+.astro-detail-description {
+  max-width: 440px;
+  margin: 0 auto;
+  padding-inline: 6px;
+  color: #c3c0c9;
+  font-size: clamp(13px, 3.7vw, 17px);
+  line-height: 1.45;
+}
+.astro-wheel-scene {
+  height: 195px;
+  display: grid;
+  justify-items: center;
+  position: relative;
+  margin-top: 3px;
+  overflow: hidden;
+}
+.astro-wheel-scene .astro-zodiac-wheel {
+  width: min(380px, 98vw);
+  height: auto;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 0 13px rgba(211, 132, 48, .22));
+}
+.astro-orbit {
+  position: absolute;
+  z-index: 1;
+  top: 58px;
+  color: #eeb45d;
+  font-size: 36px;
+  text-shadow: 0 0 16px rgba(240, 166, 60, .7);
+}
+.astro-orbit-left { left: 2%; }
+.astro-orbit-right { right: 2%; }
+.astro-form-panel {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  gap: 9px;
+  margin-top: -4px;
+  padding: 14px 14px 13px;
+  border: 1px solid rgba(226, 162, 67, .65);
+  border-radius: 29px;
+  background: linear-gradient(120deg, rgba(24, 23, 31, .96), rgba(15, 15, 25, .98));
+  box-shadow: 0 -12px 33px rgba(213, 150, 59, .12), 0 18px 34px rgba(0,0,0,.45);
+  text-align: left;
+}
+.astro-birth-fields { display: grid; gap: 8px; }
+.astro-form-heading {
+  padding: 3px 10px 0;
+  color: #ebc88d;
+  font: 500 18px/1.5 Georgia, serif;
+}
+.astro-field {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 13px;
+  padding: 6px 13px;
+  border: 1px solid rgba(123, 122, 135, .48);
+  border-radius: 28px;
+  background: rgba(7, 9, 19, .82);
+}
+.astro-field:focus-within {
+  border-color: #eab157;
+  box-shadow: 0 0 0 2px rgba(242, 174, 70, .14);
+}
+.astro-field-icon { flex: 0 0 24px; width: 24px; height: 24px; stroke: #e8a23c; stroke-width: 1.9; }
+.astro-field-body { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.astro-field-label { font-size: 12px; color: #f0edf0; line-height: 1.1; }
+.astro-field-body input {
+  width: 100%;
+  min-height: 21px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #d5d3dc;
+  font-size: 14px;
+  outline: none;
+}
+.astro-field-body input::placeholder { color: #858392; opacity: 1; }
+.astro-field-body input[type=time], .astro-field-body input[type=month] { color-scheme: dark; }
+.astro-field-trailing { flex: 0 0 21px; width: 21px; height: 21px; color: #f0c788; }
+.astro-picker-wrap { position: relative; }
+.astro-native-picker { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.astro-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 46px;
+  gap: 9px;
+  margin-top: 7px;
+  padding: 9px 10px;
+  background: linear-gradient(180deg, #f9c65f, #eea836);
+  color: #1b150e;
+  border-radius: 19px;
+  box-shadow: 0 2px 12px rgba(232, 151, 41, .18);
+  font-size: clamp(12px, 3.4vw, 16px);
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.astro-submit span { flex: 1; text-align: center; }
+.astro-submit:hover, .astro-submit:focus-visible { filter: brightness(1.07); }
+.astro-form-message {
+  padding: 9px 11px;
+  color: #ffce86;
+  background: rgba(225, 163, 68, .09);
+  border: 1px solid rgba(225, 163, 68, .3);
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.astro-disclaimer {
+  margin: 14px 0;
+  color: #a7a2b4;
+  font-size: 11px;
+}
+@media (min-width: 700px) {
+  .astro-menu { padding-top: 22px; }
+  .astro-menu-card { height: 78px; }
+  .astro-card-visual { flex-basis: 99px; height: 66px; }
+  .astro-card-visual svg { width: 94px; height: 65px; }
+  .astro-card-label { font-size: 25px; }
+  .astro-wheel-scene { height: 233px; }
+  .astro-wheel-scene .astro-zodiac-wheel { width: 445px; }
+  .astro-form-panel { max-width: 530px; margin-inline: auto; }
+}
+@media (max-width: 360px) {
+  .astro-menu, .astro-detail { padding-inline: 12px; }
+  .astro-card-visual { flex-basis: 68px; margin-right: 6px; }
+  .astro-card-label { font-size: 16px; }
+  .astro-menu-card { padding-right: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .astro-menu-card { transition: none; }
+}
+
+/* Real astronomical calendar, intentionally distinct from decorative wheel. */
+.astro-lunar-result { margin: 18px 14px 28px; padding: 18px; border: 1px solid rgba(218,161,80,.52); border-radius: 14px; background: rgba(14,14,29,.78); color: #f1e4ce; line-height: 1.5; }
+.astro-lunar-result h2 { margin: 0 0 12px; font-size: 1.15rem; color: #ffd68a; }
+.astro-lunar-result p { margin: 12px 0; font-size: .9rem; }
+.astro-lunar-result ul { margin: 0; padding-left: 20px; }
+.astro-lunar-result li { padding: 8px 0; border-bottom: 1px solid rgba(218,161,80,.16); font-size: .87rem; overflow-wrap: anywhere; }
+.astro-submit:disabled { cursor: wait; opacity: .65; }
+
+
+/* Admin-only Astro GeoNames picker: inline list, no overlay on Telegram keyboard. */
+.astro-place-picker { min-width: 0; }
+.astro-city-search {
+  display: block;
+  margin: 7px 0 4px;
+  padding: 6px 10px;
+  color: #f6c271;
+  background: rgba(47, 29, 58, .8);
+  border: 1px solid rgba(246, 194, 113, .45);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.astro-city-search:disabled { opacity: .55; cursor: wait; }
+.astro-city-results { display: grid; gap: 5px; margin-top: 7px; }
+.astro-city-option {
+  width: 100%;
+  padding: 9px 10px;
+  text-align: left;
+  border: 1px solid rgba(246, 194, 113, .35);
+  border-radius: 9px;
+  color: #ffda91;
+  background: #19152d;
+  font-size: 13px;
+}
+.astro-city-option:focus-visible, .astro-city-search:focus-visible {
+  outline: 2px solid #ffe2a7;
+  outline-offset: 2px;
+}
+.astro-city-credit { margin: 4px 0 0; color: #b1a2b4; font-size: 11px; }
+
+.astro-city-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.astro-city-option small { font-size: 11px; color: #c3b8ce; }
+.astro-city-option[aria-selected="true"] { border-color: #ffd487; background: #332340; }
+
+/* Admin long-form AI report queue: explicit consent, recoverable history. */
+.astro-ai-panel { margin: 18px 14px; padding: 18px; border: 1px solid rgba(226,162,67,.5); border-radius: 18px; background: rgba(20,19,34,.94); color: #f1e4ce; line-height: 1.5; }
+.astro-ai-panel > h2 { color: #ffd68a; font-size: 1.15rem; margin: 0 0 9px; }
+.astro-ai-panel > p { font-size: .9rem; margin: 9px 0; }
+.astro-ai-consent { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.5; padding: 12px 0; }
+.astro-ai-consent input { accent-color: #eab759; width: 20px; height: 20px; flex-shrink: 0; margin-top: 2px; }
+.astro-ai-action { width: 100%; min-height: 48px; background: linear-gradient(180deg,#f8c56c,#e6a235); color: #191321; border: 0; border-radius: 13px; font-weight: 700; cursor: pointer; }
+.astro-ai-action:disabled { opacity: .55; cursor: not-allowed; }
+.astro-ai-history-action { margin: 14px 0 8px; width: 100%; background: transparent; border: 1px solid #c49155; color: #ffd68a; border-radius: 12px; min-height: 40px; cursor: pointer; }
+.astro-ai-history-action:disabled { opacity: .6; cursor: wait; }
+.astro-ai-privacy, .astro-ai-disclaimer { color: #cbbbac; font-size: 12px !important; }
+.astro-ai-history { margin-top: 12px; }
+.astro-ai-history h3 { color: #f6c882; font-size: 1rem; }
+.astro-ai-history ul { list-style: none; margin: 0; padding: 0; }
+.astro-ai-history li { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 9px 0; font-size: 12px; }
+.astro-ai-history li button { margin-left: auto; border: 1px solid #c49155; border-radius: 8px; background: transparent; color: #ffd68a; padding: 6px 11px; }
+.astro-ai-state { font-size: 13px; color: #ffd68a; }
+.astro-ai-progress { display: flex; align-items: center; gap: 14px; margin: 14px 0; padding: 16px; border: 1px solid rgba(248,197,108,.48); border-radius: 14px; background: linear-gradient(120deg,rgba(248,197,108,.09),rgba(77,54,103,.16),rgba(248,197,108,.09)); background-size: 220% 100%; animation: astro-progress-shimmer 2.6s ease-in-out infinite; color: #f8d497; }
+.astro-ai-progress-spinner { display: block; flex: 0 0 28px; width: 28px; height: 28px; border: 3px solid rgba(248,197,108,.22); border-top-color: #f8c56c; border-radius: 50%; animation: astro-progress-spin 1.1s linear infinite; }
+.astro-ai-progress > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.astro-ai-progress strong { font-size: 14px; font-weight: 650; }
+.astro-ai-progress div > span { font-size: 12px; color: #d7c7b0; }
+@keyframes astro-progress-spin { to { transform: rotate(360deg); } }
+@keyframes astro-progress-shimmer { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+@media (prefers-reduced-motion: reduce) { .astro-ai-progress, .astro-ai-progress-spinner { animation: none; } }
+.astro-ai-report { margin-top: 18px; }
+.astro-ai-report > h2 { color: #ffd68a; font-size: 1.05rem; }
+.astro-ai-report-section { padding: 12px 0; border-top: 1px solid rgba(226,162,67,.3); }
+.astro-ai-report-section h3 { margin: 4px 0 12px; font-size: 1rem; color: #f4c77b; }
+.astro-ai-section-text { font-size: .91rem; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+
+
+/* Ephemeris-backed natal wheel within Telegram Mini App. */
+.astro-calculated-chart { margin: 14px auto 24px; width: min(100%, 440px); color: #d6c3a3; }
+.astro-calculated-wheel { display: block; width: 100%; height: auto; aspect-ratio: 1; overflow: visible; }
+.astro-calculated-wheel text { font-family: 'DejaVu Sans', 'Noto Sans Symbols 2', 'Segoe UI Symbol', Arial, sans-serif; }
+.astro-calculated-chart figcaption { padding: 4px 10px; font-size: 12px; text-align: center; line-height: 1.45; }
+
+
+/* Runtime tariff text follows the existing Astro gold palette. */
+.astro-menu-card { height: auto; min-height: 61px; }
+.astro-card-label { white-space: normal; padding-block: 4px; }
+.astro-card-label .astro-card-price {
+  color: #ffcf83;
+  font: 600 12px/1.3 system-ui, sans-serif;
+  letter-spacing: 0;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.astro-price-note { color: #d6bd9a; font: 400 12px/1.4 system-ui, sans-serif; text-align: center; margin: 0 0 12px; }
+.astro-detail-price { color: #ffcf83; text-align: center; font-weight: 600; }
+.astro-detail-price small { display: block; color: #b9b5ba; font-size: 12px; margin-top: 4px; font-weight: 400; }
+.astro-ai-price { display: block; font-size: 12px; padding-top: 2px; }
+@media (min-width: 600px) { .astro-menu-card { min-height: 78px; } }

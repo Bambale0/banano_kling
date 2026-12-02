@@ -90,6 +90,16 @@ def test_video_share_converts_miniapp_post_link_to_remix_link() -> None:
     )
 
 
+def test_video_share_converts_vk_post_link_to_vk_remix_link() -> None:
+    payload = {
+        "miniapp_post_link": "https://vk.com/app54880352#feed_123_ref_PARTNER",
+    }
+
+    assert _video_remix_link(payload) == (
+        "https://vk.com/app54880352#remix_123_ref_PARTNER"
+    )
+
+
 def test_regular_image_to_video_repeat_restores_private_start_frame() -> None:
     source_task = {
         "prompt": "animate this frame",
@@ -684,6 +694,34 @@ def video_repeat_entrypoint(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_legacy_seedance_photo_text_repeat_restores_first_frame_before_launch(
+    video_repeat_entrypoint,
+):
+    """The exact old image-to-video launch path must not degrade into text."""
+    entry = video_repeat_entrypoint
+    first_frame = "https://example.test/legacy-first-frame.png"
+    entry.source.return_value.update({
+        "id": 42, "user_id": 501, "type": "video",
+        "status": "completed", "is_public_feed": True,
+        "model": "seedance_2_5",
+        "prompt": "Animate the original frame",
+        "request_data": {"v_type": "imgtxt", "v_image_url": first_frame},
+    })
+    request = entry.request({
+        "source_feed_gen_id": 42,
+        "v_model": "seedance_2_5",
+        "v_type": "imgtxt",
+        "reference_images": [],
+    })
+    response = await entry.call(request)
+    assert response.status == 200
+    restored = await request.json()
+    assert restored["seedance25_scenario"] == "first_frame"
+    assert restored["seedance25_first_frame_url"] == first_frame
+    entry.delegate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure,expected_status", [
     ("transient_source", 503), ("missing_source", 404), ("missing_card", 404),
     ("invalid_auth", 401), ("forbidden", 403),
@@ -731,9 +769,12 @@ async def test_restored_video_media_is_validated_before_launch(
     private_url = "/uploads/synthetic-private-reference.bin"
     value = [private_url] if list_value else private_url
     entry.source.return_value["user_id"] = 501  # This test validates the original owner's media.
-    entry.source.return_value["request_data"] = {
+    source_request = {
         "seedance25_scenario": scenario, field: value,
     }
+    if scenario == "first_last":
+        source_request["seedance25_first_frame_url"] = "/uploads/synthetic-first-frame.bin"
+    entry.source.return_value["request_data"] = source_request
     entry.availability.side_effect = (
         lambda values: [private_url] if missing and private_url in values else []
     )
@@ -741,7 +782,7 @@ async def test_restored_video_media_is_validated_before_launch(
     response = await entry.call(request)
     entry.availability.assert_called_once()
     assert private_url in entry.availability.call_args.args[0]
-    if missing:
+    if missing and scenario == "multimodal":
         assert response.status == 400
         assert json.loads(response.text)["code"] == "repeat_reference_incomplete"
         assert private_url not in response.text
@@ -749,7 +790,14 @@ async def test_restored_video_media_is_validated_before_launch(
     else:
         assert response.status == 200
         entry.delegate.assert_awaited_once()
-        assert (await request.json())[field] == value
+        restored = await request.json()
+        if missing:
+            assert restored[field] is None
+            assert restored["seedance25_scenario"] == (
+                "first_frame" if scenario == "first_last" else "text"
+            )
+        else:
+            assert restored[field] == value
 
 
 @pytest.mark.asyncio

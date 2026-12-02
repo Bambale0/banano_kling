@@ -11,9 +11,11 @@ from typing import Any
 
 from bot.services.media_input_utils import (
     canonicalize_local_upload_url,
+    reference_source_identity,
     reference_upload_owner_telegram_id,
     resolve_reference_source,
 )
+from bot.services.seedance_reference_binding import missing_seedance_reference_tags
 
 IMAGE_LIST_KEYS = ("reference_images", "reference_image_urls")
 VIDEO_LIST_KEYS = ("v_reference_videos", "reference_videos", "reference_video_urls", "video_references")
@@ -28,6 +30,18 @@ MEDIA_KEYS = set(IMAGE_LIST_KEYS + VIDEO_LIST_KEYS + AUDIO_LIST_KEYS + FIRST_KEY
 
 class VideoRepeatContractError(ValueError):
     """A safe, user-facing repeat-consent or recipe validation error."""
+
+
+def is_owned_personal_image_reference(source: str, telegram_id: Any) -> bool:
+    """Allow only a current viewer's local image upload, never their video/audio."""
+    if not isinstance(telegram_id, int) or telegram_id <= 0:
+        return False
+    kind, path = reference_source_identity(source)
+    return (
+        kind == "local"
+        and path.startswith("static/uploads/refs/image/")
+        and reference_upload_owner_telegram_id(source) == telegram_id
+    )
 
 
 def parse_video_repeat_grant(raw: Any) -> dict[str, Any] | None:
@@ -124,14 +138,33 @@ def active_video_recipe(task: dict[str, Any]) -> dict[str, Any]:
     videos: list[dict[str, Any]] = []
     audio: list[str] = []
     if model == "seedance_2_5":
+        legacy_images = _list(data, IMAGE_LIST_KEYS)
         if not scenario:
-            scenario = "multimodal" if _list(data, IMAGE_LIST_KEYS) or _list(data, VIDEO_LIST_KEYS) else "first_frame" if _first(data, FIRST_KEYS) else "text"
+            scenario = (
+                "multimodal"
+                if legacy_images or _list(data, VIDEO_LIST_KEYS)
+                else "first_frame"
+                if _first(data, FIRST_KEYS)
+                else "text"
+            )
+        if scenario == "imgtxt" and not declared_scenario and legacy_images:
+            missing_without_images = missing_seedance_reference_tags(
+                str(task.get("prompt") or ""),
+                image_count=0,
+                video_count=0,
+                audio_count=0,
+            )
+            if any(tag.startswith("@Image") for tag in missing_without_images):
+                # Old generic Seedance records used ``imgtxt`` even when the
+                # provider prompt explicitly bound the selected photo as
+                # @Image1. Replaying that photo as a first frame leaves the tag
+                # unbound, so retain the original multimodal provider contract.
+                scenario = "multimodal"
         if scenario in {"imgtxt", "video"}:
             scenario = "first_frame" if scenario == "imgtxt" else "multimodal"
         if scenario in {"first_frame", "first_last"}:
             first = _first(data, FIRST_KEYS)
             # Generic I2V promotes a sole selected photo to the start frame.
-            legacy_images = _list(data, IMAGE_LIST_KEYS)
             if not first and not declared_scenario and data.get("v_type") == "imgtxt" and len(legacy_images) == 1:
                 first = legacy_images[0]
             last = _first(data, LAST_KEYS)
@@ -330,6 +363,7 @@ def video_repeat_descriptors(
 
 def merge_typed_video_inputs(
     task: dict[str, Any], body: dict[str, Any], normalized: dict[str, Any],
+    *, allow_missing_seedance_frames: bool = False,
 ) -> dict[str, Any]:
     if any(body.get(key) for key in PROVIDER_ASSET_KEYS):
         raise VideoRepeatContractError("Сохранённые аудио и персонажи провайдера не входят в этот договор повтора.")
@@ -341,6 +375,40 @@ def merge_typed_video_inputs(
                                   allow_audio_replacement=bool(explicit_audio or (identity and len(replaced) == 2)))
     if plan is None:
         return normalized
+    # Author-curated image groups replace source positions; the remaining
+    # positions alone require fresh visitor photos. The original source URLs
+    # are neither published nor reused unless explicitly granted as fixed.
+    fields = task.get("_repeat_choice_fields") or []
+    image_fields = [item for item in fields if item.get("image_choices")]
+    frames_optional = (
+        allow_missing_seedance_frames and not identity and not image_fields
+        and plan["model"] == "seedance_2_5" and plan["scenario"] in {"first_frame", "first_last"}
+        and normalized.get("seedance25_video_editing", False) is False
+    )
+    selected_by_key: dict[str, str] = {}
+    if image_fields:
+        from bot.repeat_personalization import (
+            assign_catalog_image_slots,
+            repeat_image_references,
+        )
+
+        try:
+            plan["images"] = assign_catalog_image_slots(plan["images"], fields)
+        except ValueError as exc:
+            raise VideoRepeatContractError(str(exc)) from exc
+        if any(slot["binding"] == "choice" for slot in plan["images"]):
+            if "repeat_user_values" not in body:
+                raise VideoRepeatContractError("Выберите варианты изображений для повтора")
+            consumer = task.get("_repeat_consumer_telegram_id")
+            if not isinstance(consumer, int) or consumer <= 0:
+                raise VideoRepeatContractError("Откройте повтор из Telegram")
+            try:
+                selected = repeat_image_references(
+                    fields, body["repeat_user_values"], telegram_id=consumer,
+                )
+            except ValueError as exc:
+                raise VideoRepeatContractError(str(exc)) from exc
+            selected_by_key = {str(item["key"]): url for item, url in zip(image_fields, selected)}
     result = dict(normalized)
     for key in MEDIA_KEYS:
         result.pop(key, None)
@@ -366,6 +434,7 @@ def merge_typed_video_inputs(
         # Public forms send their default advanced mode even for hidden recipes.
         # It cannot override the author's provider input contract.
         result["veo_generation_type"] = plan["veo_generation_type"]
+    extra_personal_photo: str | None = None
     for kind, field in (("images", "reference_images"), ("videos", "v_reference_videos")):
         values = body.get(field, [])
         if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
@@ -378,8 +447,29 @@ def merge_typed_video_inputs(
             result.pop(f"_private_repeat_reference_{kind}", None)
             continue
         slots = plan[kind]
-        if len(uploads) != sum(slot["binding"] == "upload" for slot in slots):
-            raise VideoRepeatContractError("Добавьте по одному файлу для каждого заменяемого места в публикации.")
+        # Curated source pictures are not an identity photo. When every source
+        # image position is fixed or a catalog choice, require an additional
+        # visitor-owned photo, including in old image-less publications.
+        needs_personal_photo = (
+            kind == "images" and bool(image_fields)
+            and not any(slot["binding"] == "upload" for slot in slots)
+        )
+        required_count = sum(slot["binding"] == "upload" for slot in slots) + int(needs_personal_photo)
+        may_omit = frames_optional and kind == "images" and len(uploads) < required_count
+        if len(uploads) != required_count and not may_omit:
+            raise VideoRepeatContractError(
+                "Добавьте своё фото для повтора." if needs_personal_photo
+                else "Добавьте по одному файлу для каждого заменяемого места в публикации."
+            )
+        if needs_personal_photo:
+            personal_url = uploads.pop(0)
+            consumer = task.get("_repeat_consumer_telegram_id")
+            if not is_owned_personal_image_reference(personal_url, consumer):
+                raise VideoRepeatContractError("Загрузите своё фото для повтора.")
+            # Keep all original source positions stable. Attach the additional
+            # personal photo only *after* processing all source slots, then
+            # calculate its actual @ImageN position for a separate instruction.
+            extra_personal_photo = personal_url
         candidates = [slot["url"] for slot in slots]
         for value in uploads:
             try:
@@ -388,14 +478,23 @@ def merge_typed_video_inputs(
                 raise VideoRepeatContractError("Загрузите свои файлы для заменяемых референсов.") from exc
             consumer = task.get("_repeat_consumer_telegram_id")
             owned_upload = consumer is not None and reference_upload_owner_telegram_id(value) == consumer
+            if kind == "images" and image_fields and not is_owned_personal_image_reference(value, consumer):
+                # An arbitrary public URL is not an authenticated visitor photo.
+                raise VideoRepeatContractError("Загрузите своё фото для повтора.")
             if inherited is not None and not owned_upload:
                 raise VideoRepeatContractError("Загрузите свои файлы для заменяемых референсов.")
         iterator = iter(uploads)
         private: list[str] = []
         for slot in slots:
-            value = slot["url"] if slot["binding"] == "fixed" else next(iterator)
             if slot["binding"] == "fixed":
+                value = slot["url"]
                 private.append(value)
+            elif slot["binding"] == "choice":
+                value = selected_by_key[slot["choice_key"]]
+            else:
+                value = next(iterator, None) if may_omit else next(iterator)
+                if value is None:
+                    continue
             if kind == "videos" or slot["role"] == "reference":
                 result[field].append(value)
             elif slot["role"] == "first_frame":
@@ -409,8 +508,22 @@ def merge_typed_video_inputs(
             result[f"_private_repeat_reference_{kind}"] = private
         else:
             result.pop(f"_private_repeat_reference_{kind}", None)
+    if extra_personal_photo:
+        result["reference_images"].append(extra_personal_photo)
+        result["_repeat_personal_photo_url"] = extra_personal_photo
     _validate_provider_list_slots(result["reference_images"])
     _validate_provider_list_slots(result["v_reference_videos"])
+    if selected_by_key:
+        # Match the exact provider image order, including a separate first
+        # frame when present. Do not append choices a second time later.
+        ordered = ([result["v_image_url"]] if result.get("v_image_url") else []) + result["reference_images"]
+        indices: list[int] = []
+        for field in image_fields:
+            selected_url = selected_by_key[str(field["key"])]
+            if selected_url not in ordered:
+                raise VideoRepeatContractError("Выбранное фото не попало в повтор")
+            indices.append(ordered.index(selected_url) + 1)
+        result["_repeat_choice_image_indices"] = indices
     result.pop("_private_repeat_reference_audios", None)
     # Source audio is never part of the new typed grant.
     audio_list = _list(body, AUDIO_LIST_KEYS)

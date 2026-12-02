@@ -146,7 +146,7 @@ describe('TaskDetailPanel publication references', () => {
 
     render(<TaskDetailPanel />)
     fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
-    expect(screen.getByText('Параметры персонализации повтора')).toBeInTheDocument()
+    expect(screen.getByText('Что можно изменить при повторе')).toBeInTheDocument()
     expect(screen.getByLabelText('Название параметра 1')).toHaveValue('Одежда')
     expect(screen.getByLabelText('Исходный фрагмент 1')).toHaveValue('blue coat')
     expect(screen.getByLabelText('Варианты параметра 1')).toHaveValue('red dress, black suit')
@@ -191,6 +191,38 @@ describe('TaskDetailPanel publication references', () => {
     })))
   })
 
+  it('publishes image-backed repeat groups by name without an original prompt fragment', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!,
+      repeat_personalization_editor_enabled: true,
+      repeat_image_choices_supported: true,
+      repeat_user_fields: [{
+        key: 'outfit', label: 'Образ', original_value: 'not found in hidden prompt',
+        type: 'text', required: true, max_length: 160,
+        image_choices: [{
+          id: 'dress', label: 'Платье',
+          image_url: 'https://neuromixbot.com/uploads/repeat-choices/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg',
+        }],
+      }],
+    } } as ReturnType<typeof useApp>)
+
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
+    expect(screen.getByLabelText('Название параметра 1')).toHaveValue('Образ')
+    expect(screen.queryByLabelText('Исходный фрагмент 1')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Варианты параметра 1')).not.toBeInTheDocument()
+    expect(screen.getByText('Варианты с изображениями')).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
+
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('seedance-task', expect.objectContaining({
+      repeatUserFields: [expect.objectContaining({
+        key: 'outfit', label: 'Образ', original_value: '',
+        image_choices: [expect.objectContaining({ id: 'dress' })],
+      })],
+    })))
+  })
+
   it.each(['image', 'video'])('lets a non-admin publish a private %s result without exporting its recipe', async (type) => {
     const context = mockedUseApp.getMockImplementation()!()
     mockedUseApp.mockReturnValue({ ...context, taskDetail: {
@@ -199,7 +231,7 @@ describe('TaskDetailPanel publication references', () => {
       publication_reference_videos: [], request_data: {},
     } } as ReturnType<typeof useApp>)
     render(<TaskDetailPanel />)
-    expect(screen.getByText('Промпт автора скрыт. Результат можно опубликовать и повторить.')).toBeInTheDocument()
+    expect(screen.getByText('Описание автора скрыто. Работу можно опубликовать и повторить.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
     fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
@@ -236,6 +268,73 @@ describe('TaskDetailPanel publication references', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
     expect(screen.queryByLabelText('Варианты параметра 1')).not.toBeInTheDocument()
 
+  })
+
+
+  it('saves real source image ordinal when catalog photo options have gaps', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!,
+      publication_reference_images: [
+        'https://example.test/source-one.jpg',
+        'https://example.test/source-four.jpg',
+      ],
+      publication_reference_image_indices: [1, 4],
+      repeat_personalization_editor_enabled: true,
+      repeat_image_choices_supported: true,
+      repeat_user_fields: [{
+        key: 'car', label: 'Машина', type: 'text', required: true,
+        image_choices: [{
+          id: 'car', label: 'Машина',
+          image_url: 'https://neuromixbot.com/uploads/repeat-choices/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg',
+        }],
+      }],
+    } } as ReturnType<typeof useApp>)
+
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
+    const sourceSelector = screen.getByRole('combobox', { name: 'Фото для варианта Машина' })
+    const options = Array.from(sourceSelector.querySelectorAll('option')).map(option => option.value)
+    expect(options).toEqual(['', '1', '4'])
+    fireEvent.change(sourceSelector, { target: { value: '4' } })
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
+
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('seedance-task', expect.objectContaining({
+      repeatUserFields: [expect.objectContaining({ key: 'car', image_slot_index: 4 })],
+    })))
+  })
+
+  it('makes a catalog replacement exclusive with retained originals and other groups', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!,
+      publication_reference_images: ['https://example.test/face.jpg', 'https://example.test/car.jpg', 'https://example.test/outfit.jpg'],
+      publication_reference_image_indices: [0, 1, 2],
+      feed_repeat_reference_selection: { images: [1], videos: [] },
+      repeat_personalization_editor_enabled: true,
+      repeat_image_choices_supported: true,
+      repeat_user_fields: [
+        { key: 'car', label: 'Машина', type: 'text', required: true,
+          image_choices: [{ id: 'car', label: 'Машина', image_url: 'https://example.test/car-choice.jpg' }] },
+        { key: 'outfit', label: 'Одежда', type: 'text', required: true, image_slot_index: 2,
+          image_choices: [{ id: 'outfit', label: 'Одежда', image_url: 'https://example.test/outfit-choice.jpg' }] },
+      ],
+    } } as ReturnType<typeof useApp>)
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Фото для варианта Машина' }), { target: { value: '1' } })
+    const outfit = screen.getByRole('combobox', { name: 'Фото для варианта Одежда' })
+    expect(outfit.querySelector('option[value="1"]')).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' })).not.toBeDisabled()
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('seedance-task', expect.objectContaining({
+      repeatReferenceImageIndices: [],
+      repeatUserFields: [
+        expect.objectContaining({ key: 'car', image_slot_index: 1 }),
+        expect.objectContaining({ key: 'outfit', image_slot_index: 2 }),
+      ],
+    })))
   })
 
 })

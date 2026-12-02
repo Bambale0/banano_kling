@@ -7,6 +7,8 @@ on:
       - 'bot/services/partner_approval_service.py'
       - 'bot/partner_policy.py'
       - 'bot/partner_commission_settings.py'
+      - 'bot/partner_level2_settings.py'
+      - 'tests/test_partner_level2_settings.py'
       - 'bot/handlers/partner_rate_admin.py'
       - 'tests/test_partner_commission_settings.py'
       - 'tests/test_partner_rate_admin.py'
@@ -62,6 +64,7 @@ jobs:
           pytest -vv --tb=short \
             tests/test_partner_policy.py \
             tests/test_partner_commission_settings.py \
+            tests/test_partner_level2_settings.py \
             tests/test_partner_rate_admin.py \
             tests/test_partner_creator_compatibility.py \
             tests/test_partner_share_compatibility.py \

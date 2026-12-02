@@ -1467,3 +1467,58 @@ def test_get_payment_packages_keyboard(mock_prices):
 def test_get_payment_provider_keyboard():
     kb = get_payment_provider_keyboard()
     assert kb.inline_keyboard
+
+
+def test_banana_models_only_in_photo_picker(monkeypatch):
+    monkeypatch.setattr("bot.config.config.ADMIN_IDS_STR", "111")
+    for user_id in (111, 222):
+        buttons = [
+            btn for row in get_main_menu_keyboard(10, telegram_id=user_id).inline_keyboard
+            for btn in row
+        ]
+        callbacks = {btn.callback_data for btn in buttons}
+        assert "main_img_banana_2" not in callbacks
+        assert "main_img_banana_2_classic" not in callbacks
+        assert "create_image_text_new" in callbacks
+        assert "create_video_new" in callbacks
+
+    buttons = [
+        btn for row in get_image_model_selection_keyboard("banana_2").inline_keyboard
+        for btn in row
+    ]
+    selected = [btn for btn in buttons if btn.callback_data == "model_banana_2"]
+    assert len(selected) == 1
+    assert "Nano Banana 2.1" in selected[0].text
+    assert get_image_model_label("banana_2") == "Nano Banana 2.1"
+    classic = [btn for btn in buttons if btn.callback_data == "model_banana_2_classic"]
+    assert len(classic) == 1
+    assert get_image_model_label("banana_2_classic") == "Nano Banana 2"
+
+    settings = keyboards_module.get_create_image_keyboard(current_service="banana_2")
+    callbacks = {btn.callback_data for row in settings.inline_keyboard for btn in row}
+    assert {"img_quality_1k", "img_quality_2k", "img_quality_4k",
+            "img_ratio_1_1", "img_ratio_9_16", "back_main"} <= callbacks
+
+
+@pytest.mark.asyncio
+async def test_public_banana_21_shortcut_opens_fresh_reference_step(monkeypatch):
+    from bot.handlers import generation
+
+    callback = AsyncMock()
+    state = AsyncMock()
+    show_refs = AsyncMock()
+    monkeypatch.setattr(generation, "_show_image_references_screen", show_refs)
+
+    await generation.show_main_img_banana_2(callback, state)
+
+    state.set_data.assert_awaited_once()
+    draft = state.set_data.await_args.args[0]
+    assert draft["img_service"] == "banana_2"
+    assert draft["generation_type"] == "image"
+    assert draft["img_flow_step"] == "upload_refs"
+    assert draft["reference_images"] == []
+    assert draft["img_ratio"] == "1:1"
+    assert draft["img_quality"] == "2K"
+    assert "repeat_source_task_id" not in draft
+    show_refs.assert_awaited_once_with(callback, state)
+    callback.answer.assert_awaited_once()

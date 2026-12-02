@@ -31,6 +31,7 @@ from bot.handlers.payments import (
     _transaction_promo_text,
 )
 from bot.keyboards import get_back_keyboard, get_main_menu_keyboard
+from bot.payment_platform_policy import vk_payment_provider_denied
 from bot.payment_utils import (
     package_bonus_credits,
     package_stars_amount,
@@ -62,11 +63,11 @@ def _provider_keyboard(
     lava: bool,
 ) -> types.InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    if robokassa:
-        builder.button(
-            text="💳 СБП / карта · Robokassa",
-            callback_data=f"buy_robokassa_{package_id}",
-        )
+    # Keep the argument and the old callback handler for pending invoices, but
+    # never surface Robokassa as a new purchase option.
+    _ = robokassa
+    if lava:
+        builder.button(text="💳 Lava.top", callback_data=f"buy_lava_{package_id}")
     if freekassa:
         builder.button(
             text="↩️ Резерв · KASSA",
@@ -79,8 +80,6 @@ def _provider_keyboard(
             text="₿ Криптовалюта (CryptoBot)",
             callback_data=f"buy_crypto_{package_id}",
         )
-    if lava:
-        builder.button(text="💳 Lava", callback_data=f"buy_lava_{package_id}")
     builder.button(text="◀️ Назад", callback_data="menu_topup")
     builder.adjust(1)
     return builder.as_markup()
@@ -421,6 +420,9 @@ async def _create_robokassa_miniapp_checkout(
         body.get("init_data", ""),
         body.get("start_param_fallback"),
     )
+    provider_denied = vk_payment_provider_denied(ctx, "robokassa")
+    if provider_denied is not None:
+        return provider_denied
     user = ctx["user"]
     package = miniapp_module.preset_manager.get_package(package_id)
     if not package:

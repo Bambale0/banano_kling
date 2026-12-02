@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.abc
 import importlib.machinery
 import json
@@ -8,6 +9,7 @@ import sys
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from aiogram import F, Router, types
 from aiogram.exceptions import TelegramBadRequest
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 router = Router(name="publication_scope_compat")
 
 _SCHEMA_READY_PATHS: set[str] = set()
+_SCHEMA_READY_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _INSTALLED = False
 _MINIAPP_HOOK_INSTALLED = False
 _COMMON_PATCHED = False
@@ -65,24 +68,71 @@ def _generation_row_to_card_scoped(*args, **kwargs):
     return _with_publication_scope(_ORIGINAL_GENERATION_ROW_TO_CARD(*args, **kwargs), row)
 
 
+def _schema_ready_lock() -> asyncio.Lock:
+    """Only one request per loop may initialize publication schema."""
+    loop = asyncio.get_running_loop()
+    lock = _SCHEMA_READY_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SCHEMA_READY_LOCKS[loop] = lock
+    return lock
+
+
 async def _ensure_publication_scope_schema() -> None:
     database_path = str(database.DATABASE_PATH)
     if database_path in _SCHEMA_READY_PATHS:
         return
 
+    async with _schema_ready_lock():
+        if database_path in _SCHEMA_READY_PATHS:
+            return
+        await _prepare_publication_scope_schema(database_path)
+
+
+async def _prepare_publication_scope_schema(database_path: str) -> None:
     async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
         migrations = (
-            "ALTER TABLE generation_tasks ADD COLUMN is_profile_visible BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE generation_tasks ADD COLUMN profile_published_at TIMESTAMP",
-            "ALTER TABLE generation_tasks ADD COLUMN feed_reference_selection TEXT",
-            "ALTER TABLE generation_tasks ADD COLUMN feed_repeat_reference_selection TEXT",
+            ("is_profile_visible", "ALTER TABLE generation_tasks ADD COLUMN is_profile_visible BOOLEAN DEFAULT FALSE"),
+            ("profile_published_at", "ALTER TABLE generation_tasks ADD COLUMN profile_published_at TIMESTAMP"),
+            ("feed_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_reference_selection TEXT"),
+            ("feed_repeat_reference_selection", "ALTER TABLE generation_tasks ADD COLUMN feed_repeat_reference_selection TEXT"),
         )
-        for statement in migrations:
-            try:
-                await db.execute(statement)
-            except db_backend.OperationalError:
-                # The compatibility layer is loaded on every start. Existing columns are expected.
-                logger.debug("Publication scope column already exists: %s", statement)
+        existing: set[str] = set()
+        postgres = db_backend.is_postgres()
+        if postgres:
+            # Avoid AccessExclusiveLock convoys: concurrent authenticated Mini App
+            # requests must never repeat ALTER TABLE against an existing schema.
+            cursor = await db.execute(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'generation_tasks'
+                  AND column_name IN (
+                      'is_profile_visible', 'profile_published_at',
+                      'feed_reference_selection', 'feed_repeat_reference_selection'
+                  )
+                """
+            )
+            existing = {str(row[0]) for row in await cursor.fetchall()}
+            if all(name in existing for name, _ in migrations):
+                _SCHEMA_READY_PATHS.add(database_path)
+                return
+
+        for column, statement in migrations:
+            if postgres:
+                if column in existing:
+                    continue
+                # New installs still receive the required columns, but only
+                # genuinely missing columns require an exclusive DDL lock.
+                await db.execute(
+                    "DO $$ BEGIN " + statement
+                    + "; EXCEPTION WHEN duplicate_column THEN NULL; END $$;"
+                )
+            else:
+                try:
+                    await db.execute(statement)
+                except db_backend.OperationalError:
+                    logger.debug("Publication scope column already exists: %s", statement)
 
         await db.execute(
             """
@@ -367,6 +417,9 @@ async def share_to_profile(
             repeat_reference_image_indices,
             repeat_reference_video_indices,
         )
+        from bot.repeat_personalization import validate_saved_catalog_slots
+
+        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
         references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = database._generation_result_urls(row)
@@ -705,7 +758,7 @@ async def choose_publication_scope(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("feedpub_"))
 async def publish_to_public_feed(callback: types.CallbackQuery):
     task_id = (callback.data or "").replace("feedpub_", "", 1)
-    user, task = await _task_and_user(callback, task_id)
+    _user, task = await _task_and_user(callback, task_id)
     if not task:
         await callback.answer("Генерация не найдена", show_alert=True)
         return
@@ -721,7 +774,7 @@ async def publish_to_public_feed(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("profilepub_"))
 async def publish_only_to_profile(callback: types.CallbackQuery):
     task_id = (callback.data or "").replace("profilepub_", "", 1)
-    user, task = await _task_and_user(callback, task_id)
+    _user, task = await _task_and_user(callback, task_id)
     if not task:
         await callback.answer("Генерация не найдена", show_alert=True)
         return
@@ -859,6 +912,17 @@ def install_common_publication_scope_compat(common_module) -> None:
     _COMMON_PATCHED = True
 
 
+def _validate_catalog_publication(source, fields, image_indices, video_indices):
+    if source.get("type") != "video" or not any(field.get("image_choices") for field in fields):
+        return
+    from bot.repeat_personalization import validate_catalog_slots
+
+    grant = database._repeat_reference_selection_for_publication(
+        source, image_indices, video_indices,
+    )
+    validate_catalog_slots(source, fields, grant)
+
+
 async def _miniapp_generation_share_scoped(module, request):
     repeat_rollback = None
 
@@ -931,7 +995,7 @@ async def _miniapp_generation_share_scoped(module, request):
                 )
             if not module._repeat_personalization_allowed(telegram_id):
                 return module.web.json_response(
-                    {"ok": False, "error": "Настройка параметров повтора пока доступна только администраторам"},
+                    {"ok": False, "error": "Настройка повторов сейчас недоступна. Попробуйте позже."},
                     status=403,
                 )
             owner_task = await database.get_generation_task_payload(gen_id, user_id=user_id)
@@ -942,7 +1006,7 @@ async def _miniapp_generation_share_scoped(module, request):
             source_prompt = str(owner_task.get("prompt") or "").strip()
             if not source_prompt:
                 return module.web.json_response(
-                    {"ok": False, "error": "У исходной генерации нет prompt"}, status=400,
+                    {"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400,
                 )
             pending_repeat_fields = module.normalize_repeat_fields(
                 body.get("repeat_user_fields"), prompt=source_prompt,
@@ -951,6 +1015,10 @@ async def _miniapp_generation_share_scoped(module, request):
 
             if any(field.get("image_choices") for field in pending_repeat_fields) and not repeat_image_mode_supported(owner_task):
                 return module.web.json_response({"ok": False, "error": "Изображения вариантов недоступны в режиме этой работы. Используйте режим референсов."}, status=400)
+            _validate_catalog_publication(
+                owner_task, pending_repeat_fields,
+                repeat_reference_image_indices, repeat_reference_video_indices,
+            )
             generation_id = int(owner_task["id"])
             if pending_repeat_fields:
                 write_token, previous_fields = await module.save_repeat_fields(
@@ -967,6 +1035,17 @@ async def _miniapp_generation_share_scoped(module, request):
                 module, generation_id, write_token, previous_fields, telegram_id,
             )
 
+        if ("repeat_user_fields" not in body and scope not in {"private", "none", "hidden"}
+                and (repeat_reference_image_indices is not None or repeat_reference_video_indices is not None)):
+            owner_task = await database.get_generation_task_payload(gen_id, user_id=user_id)
+            if owner_task and owner_task.get("type") == "video":
+                from bot.repeat_personalization import get_repeat_fields
+
+                _validate_catalog_publication(
+                    owner_task, await get_repeat_fields(int(owner_task["id"])),
+                    repeat_reference_image_indices, repeat_reference_video_indices,
+                )
+
         async def finish_repeat_change(card):
             nonlocal repeat_rollback
             repeat_rollback = None
@@ -979,9 +1058,15 @@ async def _miniapp_generation_share_scoped(module, request):
         async def with_publication_link(card):
             me = await request.app["bot"].get_me()
             referral_code = str(card.get("author_referral_code") or "").strip().upper()
+            link_kwargs = module._miniapp_link_kwargs(ctx)
             card["publication_link"] = (
-                module.build_feed_link(me.username, card["id"], referral_code)
-                if me.username
+                module.build_feed_link(
+                    me.username,
+                    card["id"],
+                    referral_code,
+                    **link_kwargs,
+                )
+                if me.username or link_kwargs.get("platform") == "vk"
                 else module.config.mini_app_url
             )
             return card

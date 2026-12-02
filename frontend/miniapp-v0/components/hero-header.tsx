@@ -4,6 +4,7 @@ import { useApp } from '@/lib/app-context'
 import { Banana, RefreshCw, Wifi } from 'lucide-react'
 import { BRAND_NAME } from '@/lib/brand'
 import { cn } from '@/lib/utils'
+import { isTelegramPaymentSurface } from '@/lib/web-payments'
 
 export function HeroHeader() {
   const { state, refreshTasks, openBalance } = useApp()
@@ -18,7 +19,7 @@ export function HeroHeader() {
   }
 
   return (
-    <header className="sticky top-0 z-40 bg-background/80 px-3 pb-2 pt-3 backdrop-blur-xl sm:px-4 lg:px-6">
+    <header className="sticky miniapp-sticky-header z-40 bg-background px-3 pb-2 pt-3 sm:px-4 lg:px-6">
       <div className="mx-auto w-full max-w-[1180px]">
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/55 px-3 py-2.5 shadow-lg shadow-background/30">
           <div className="min-w-0">
@@ -33,6 +34,10 @@ export function HeroHeader() {
           </div>
 
           <div className="flex items-center gap-2">
+            {isTelegramPaymentSurface() ? (
+              <button aria-label="Оплатить Stars" onClick={() => openBalance({ nativeStars: true })}
+                className="rounded-full border border-gold/25 px-2 py-1.5 text-xs text-gold">⭐ Stars</button>
+            ) : null}
             <button
               onClick={refreshTasks}
               disabled={isLoading}
@@ -47,7 +52,7 @@ export function HeroHeader() {
             </button>
 
             <button
-              onClick={openBalance}
+              onClick={() => openBalance()}
               className="inline-flex items-center gap-2 rounded-full border border-gold/25 bg-gold/10 px-3 py-1.5 transition-colors hover:bg-gold/15"
             >
               <Banana className="h-4 w-4 text-gold" />

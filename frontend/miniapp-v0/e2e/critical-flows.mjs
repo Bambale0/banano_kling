@@ -82,6 +82,10 @@ const bootstrapPayload = {
   saved_references: [],
 }
 
+// Synthetic catalog, never real admin prices or a paid provider call.
+const astroPrices = { natal: 51.25, compatibility: 52, karma: 53, year: 54, month: 35, solar: 56, lunar: null }
+let astroPriceRequests = 0
+
 const genjutsuCapability = {
   label: 'Genjutsu', resolutions: ['480p', '720p', '1080p'], min_images: 1,
   max_images: 8, max_prompt_length: 10000, minimum_video_ms: 4000,
@@ -212,6 +216,8 @@ try {
   let seedanceGenerationPayload = null
   let copiedTrendPayload = null
   let paymentPayload = null
+  let browserLogoutCalls = 0
+  let browserLogoutFailuresRemaining = 0
   let promptsPayload = null
   let trendGenerationPayload = null
   let pinterestReferencePayload = null
@@ -227,7 +233,7 @@ try {
     window.__telegramEventHandlers = {}
     window.Telegram = {
       WebApp: {
-        initData: 'query_id=e2e',
+        initData: 'query_id=browser_e2e',
         initDataUnsafe: {},
         ready() {},
         expand() {},
@@ -263,7 +269,149 @@ try {
   await page.route('**/mini-app/api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (path.endsWith('/web-auth/logout')) {
+      browserLogoutCalls += 1
+      if (browserLogoutFailuresRemaining > 0) {
+        browserLogoutFailuresRemaining -= 1
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"ok":false}' })
+      } else {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+      }
+      return
+    }
 
+    if (path.endsWith('/astro/reports/prices')) {
+      assert.equal(request.method(), 'POST')
+      assert.equal(typeof request.postDataJSON().init_data, 'string')
+      astroPriceRequests++
+      const allowed = bootstrapPayload.is_admin || bootstrapPayload.astro_facts_enabled
+      await route.fulfill({ status: allowed ? 200 : 403, contentType: 'application/json',
+        body: JSON.stringify(allowed ? { ok: true, prices: astroPrices, billing_enabled: false }
+          : { ok: false, error: 'forbidden' }) })
+      return
+    }
+    if (path.endsWith('/astro/places')) {
+      const body = JSON.parse(request.postData() || '{}')
+      assert.equal(typeof body.init_data, 'string')
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
+        await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
+        return
+      }
+      // Reproduce a real GeoNames lookup rather than allowing free-text to pass
+      // as a verified location. Users must choose the canonical place ID.
+      const russianMoscow = {
+        place_id: 524901, name: 'Москва', country_code: 'RU',
+        timezone: 'Europe/Moscow', latitude: 55.75, longitude: 37.62,
+        display_name: 'Москва, RU', source: 'GeoNames',
+      }
+      const tallinn = {
+        place_id: 588409, name: 'Tallinn', country_code: 'EE',
+        timezone: 'Europe/Tallinn', latitude: 59.437, longitude: 24.753,
+        display_name: 'Tallinn, EE', source: 'GeoNames',
+      }
+      const query = String(body.query || '').toLowerCase()
+      const results = query.includes('моск') ? [russianMoscow]
+        : query.includes('таллин') ? [tallinn] : []
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, results, attribution: '© GeoNames (CC BY 4.0)',
+      }) })
+      return
+    }
+    if (path.endsWith('/astro/natal/full')) {
+      const body = JSON.parse(request.postData() || '{}')
+      assert.equal(body.date, '29.02.2000')
+      assert.equal(body.time, '12:00')
+      assert.equal(body.place_id, 524901)
+      assert.equal(body.timezone, undefined, 'authoritative timezone must come from server-side GeoNames')
+      assert.equal(body.latitude, undefined, 'client-supplied coordinates must not be trusted')
+      assert.equal(body.longitude, undefined, 'client-supplied coordinates must not be trusted')
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
+        await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
+        return
+      }
+      const houseCusps = [118.27, 130.03, 145.67, 169.25, 208.70, 262.69,
+        298.27, 310.03, 325.67, 349.25, 28.70, 82.69]
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true,
+        result: {
+          schema_version: 'astro.natal-facts.v1',
+          chart: {
+            utc: '2000-02-29T09:00:00+00:00',
+            tz: 'Europe/Moscow', house_system: 'Placidus',
+            angles: { asc: houseCusps[0], mc: houseCusps[9] },
+            cusps: houseCusps,
+            bodies: {
+              Sun: { lon: 340.15, speed: 1.0, retro: false, sign: 'Pisces', deg_in_sign: 10.15 },
+              Mercury: { lon: 342.55, speed: -0.5, retro: true, sign: 'Pisces', deg_in_sign: 12.55 },
+            },
+            aspects: [{ a: 'Sun', b: 'Mercury', aspect: 'conjunction', orb: -2.4 }],
+          },
+          accuracy: { birth_time_known: true, moon_position_known: true, houses_available: true },
+          disclaimer: 'Symbolic interpretation only',
+        },
+      }) })
+      return
+    }
+    if (path.endsWith('/astro/reports/start')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
+      const body = JSON.parse(request.postData() || '{}')
+      assert.equal(body.service_id, 'natal')
+      assert.equal(body.consent, true)
+      assert.equal(body.input.place_id, 524901)
+      assert.equal(body.input.timezone, undefined)
+      assert.equal(body.input.longitude, undefined)
+      await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({
+        ok: true, job_id: 'e'.repeat(32), status: 'queued',
+      }) })
+      return
+    }
+    if (path.endsWith('/astro/reports/history')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, jobs: [{ job_id: 'e'.repeat(32), service_id: 'natal',
+          status: 'completed', created_at: 1794931200, attempts: 1 }],
+      }) })
+      return
+    }
+    if (path.endsWith('/astro/reports/status')) {
+      assert.equal(bootstrapPayload.is_admin, true, 'Public users must never call the report API')
+      const body = JSON.parse(request.postData() || '{}')
+      assert.equal(body.job_id, 'e'.repeat(32))
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, status: 'completed', report: {
+          schema_version: 'astro.report.v1', service_id: 'natal', word_count: 10000,
+          sections: [{ id: 'intro', title: 'Полный натальный разбор',
+            text: 'Синтетический полный отчёт только для проверки интерфейса.' }],
+          disclaimer: 'Текст символический, не научное предсказание.',
+        },
+      }) })
+      return
+    }
+    if (path.endsWith('/astro/compatibility/full')) {
+      const body = JSON.parse(request.postData() || '{}')
+      assert.equal(body.person_a.date, '20.03.2024')
+      assert.equal(body.person_b.date, '01.02.1995')
+      assert.equal(body.person_a.place_id, 524901)
+      assert.equal(body.person_a.timezone, undefined)
+      assert.equal(body.person_b.place_id, 588409)
+      assert.equal(body.person_b.timezone, undefined)
+      assert.equal(body.person_a.place, undefined)
+      assert.equal(body.person_b.place, undefined)
+      if (!bootstrapPayload.is_admin && !bootstrapPayload.astro_facts_enabled) {
+        await route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden"}' })
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true,
+        result: {
+          schema_version: 'astro.synastry-facts.v1',
+          first_accuracy: { birth_time_known: true }, second_accuracy: { birth_time_known: false },
+          aspects: [{ a: 'Sun', b: 'Venus', aspect: 'trine', orb: 1.12 }],
+          house_overlays: { first_in_second: null, second_in_first: { Sun: 3 } },
+        },
+      }) })
+      return
+    }
     if (path.endsWith('/genjutsu/upload')) {
       const kind = new URL(request.url()).searchParams.get('kind')
       // Upload completion is asynchronous. Keep this delay so the browser
@@ -353,6 +501,26 @@ try {
       return
     }
 
+    if (path.endsWith('/feed/profile')) {
+      await route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          profile: { referral_code: 'E2EADMIN', first_name: 'E2E', last_name: 'Admin',
+            username: 'e2e_admin', display_name: 'E2E Admin', photo_url: '',
+            posts_count: 0, likes_count: 0, shares_count: 0, remixes_count: 0 },
+          feed: [],
+        }),
+      })
+      return
+    }
+    if (path.endsWith('/feed/my')) {
+      await route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({ ok: true, feed: [] }),
+      })
+      return
+    }
     if (path.endsWith('/bootstrap')) {
       await route.fulfill({
         status: 200,
@@ -525,11 +693,105 @@ try {
     })
   })
 
-  await page.goto(`${baseUrl}?tgWebAppData=query_id%3De2e`, {
+  await page.goto(`${baseUrl}?tgWebAppData=query_id%3Dbrowser_e2e`, {
     waitUntil: 'networkidle',
   })
   await page.getByText('Онлайн', { exact: true }).waitFor()
   assert.equal(await page.getByText('Разреши боту писать тебе', { exact: true }).count(), 0)
+
+  await page.getByRole('heading', { name: 'Тренды', exact: true }).waitFor()
+
+  // Telegram fullscreen draws native Back/Close controls above WebView content.
+  // Its content-safe area is additional to the device notch, not a replacement.
+  // Verify real geometry rather than only CSS class names; the insets can change
+  // after the initial render, for example on fullscreen/rotation transitions.
+  for (const width of [320, 390, 430]) {
+    await page.setViewportSize({ width, height: 820 })
+    const geometry = await page.evaluate(() => {
+      const root = document.documentElement.style
+      root.setProperty('--tg-safe-area-inset-top', '24px')
+      root.setProperty('--tg-content-safe-area-inset-top', '56px')
+      root.setProperty('--tg-safe-area-inset-bottom', '12px')
+      root.setProperty('--tg-content-safe-area-inset-bottom', '8px')
+      const header = document.querySelector('header')
+      const brandCard = header?.querySelector('.rounded-2xl')
+      const trendHeading = [...document.querySelectorAll('main h2')].find((item) => item.textContent?.trim() === 'Тренды')
+      const bottom = document.querySelector('.safe-bottom')
+      const navButton = document.querySelector('nav[aria-label="Разделы приложения"] button')
+      if (!header || !brandCard || !trendHeading || !bottom || !navButton) throw new Error('Mini App shell or Trends title is missing')
+      const viewer = document.createElement('div')
+      viewer.className = 'miniapp-fullscreen-viewer fixed inset-0'
+      const close = document.createElement('button')
+      close.className = 'miniapp-fullscreen-viewer-close absolute h-10 w-10'
+      viewer.appendChild(close)
+      document.body.appendChild(viewer)
+      const result = {
+        headerTop: header.getBoundingClientRect().top,
+        headerBottom: header.getBoundingClientRect().bottom,
+        headerCardTop: brandCard.getBoundingClientRect().top,
+        trendHeadingTop: trendHeading.getBoundingClientRect().top,
+        headerBackground: getComputedStyle(header).backgroundColor,
+        stickyTop: parseFloat(getComputedStyle(header).top),
+        bottomPadding: parseFloat(getComputedStyle(bottom).paddingBottom),
+        navButtonBottom: navButton.getBoundingClientRect().bottom,
+        viewerCloseTop: close.getBoundingClientRect().top,
+        viewerPaddingTop: parseFloat(getComputedStyle(viewer).paddingTop),
+      }
+      viewer.remove()
+      return result
+    })
+    assert.ok(geometry.headerTop >= -1 && geometry.headerTop <= 1, `Header must own the top safe area at ${width}px: ${JSON.stringify(geometry)}`)
+    assert.equal(geometry.stickyTop, 0, `Sticky header cannot leave a gap exposing Trends above it at ${width}px`)
+    assert.ok(geometry.headerCardTop >= 79, `Brand controls overlap Telegram native buttons at ${width}px: ${JSON.stringify(geometry)}`)
+    assert.ok(geometry.trendHeadingTop >= geometry.headerBottom - 1, `Trends appears above NEUROMIX at ${width}px: ${JSON.stringify(geometry)}`)
+    assert.ok(geometry.headerBackground !== 'rgba(0, 0, 0, 0)' && geometry.headerBackground !== 'transparent', `Header must hide content scrolling behind it at ${width}px`)
+    assert.ok(geometry.viewerCloseTop >= 79, `Lightbox close crosses native controls at ${width}px`)
+    assert.ok(geometry.viewerPaddingTop >= 79, `Lightbox media crosses native controls at ${width}px`)
+    assert.ok(geometry.bottomPadding >= 19, `Bottom navigation ignores Telegram insets at ${width}px`)
+    assert.ok(geometry.navButtonBottom <= 801, `Nav buttons overlap home indicator at ${width}px`)
+  }
+  // Regression for iPhone screenshot: after scrolling, the title must not
+  // appear in the empty strip above a sticky NEUROMIX header.
+  await page.setViewportSize({ width: 390, height: 520 })
+  const scrolledHeader = await page.evaluate(() => {
+    const main = document.querySelector('main')
+    const header = document.querySelector('header')
+    const brandCard = header?.querySelector('.rounded-2xl')
+    if (!main || !header || !brandCard) throw new Error('Sticky shell is missing')
+    const extraContent = document.createElement('div')
+    extraContent.style.height = '1600px'
+    main.appendChild(extraContent)
+    window.scrollTo(0, 180)
+    main.scrollTop = 180
+    const bounds = header.getBoundingClientRect()
+    const coveringElement = document.elementFromPoint(window.innerWidth / 2, Math.min(bounds.bottom - 2, window.innerHeight - 2))
+    const result = {
+      didScroll: window.scrollY > 0 || main.scrollTop > 0,
+      headerTop: bounds.top,
+      brandTop: brandCard.getBoundingClientRect().top,
+      topCoveredByHeader: coveringElement === header || header.contains(coveringElement),
+    }
+    main.scrollTop = 0
+    window.scrollTo(0, 0)
+    extraContent.remove()
+    return result
+  })
+  assert.ok(scrolledHeader.didScroll, 'Trends scroll regression did not actually scroll')
+  assert.ok(scrolledHeader.headerTop >= -1 && scrolledHeader.headerTop <= 1,
+    `Header moved away from Telegram chrome when scrolling: ${JSON.stringify(scrolledHeader)}`)
+  assert.ok(scrolledHeader.brandTop >= 79,
+    `Brand controls entered native Telegram safe area: ${JSON.stringify(scrolledHeader)}`)
+  assert.ok(scrolledHeader.topCoveredByHeader,
+    `A scrolling Trends title can paint on top of the header: ${JSON.stringify(scrolledHeader)}`)
+
+  await page.evaluate(() => {
+    const root = document.documentElement.style
+    for (const side of ['top', 'bottom']) {
+      root.removeProperty(`--tg-safe-area-inset-${side}`)
+      root.removeProperty(`--tg-content-safe-area-inset-${side}`)
+    }
+  })
+  await page.setViewportSize({ width: 430, height: 900 })
 
   // Default landing E2E: a normal Mini App launch opens Trends before any nav click.
   // Pinterest AI is excluded from the showcase; it is reachable via Services only.
@@ -565,39 +827,41 @@ try {
   await page.getByRole('button', { name: 'Тренды', exact: true }).click()
   await page.getByText('Curated Video', { exact: true }).waitFor()
 
-  // Payment E2E: Robokassa is primary, KASSA is reserve, Lava stays lower.
+  // Payment E2E: Lava.top is first, KASSA reserve; Robokassa stays hidden.
   await page.locator('header button').last().click()
+  assert.equal(await page.getByText('Robokassa · основной способ', { exact: true }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'СБП / карта', exact: true }).count(), 0)
 
-  await page.getByRole('button', { name: 'СБП / карта', exact: true }).click()
+  const lavaHeading = page.getByText('Lava.top · основной способ', { exact: true })
+  await lavaHeading.waitFor()
+  await page.getByLabel('Почта для оплаты через Lava.top').fill('Buyer2026@Mail.ru')
+  await lavaHeading.locator('xpath=following-sibling::button[1]').click()
   await page.waitForFunction(() => (
     Array.isArray(window.__openedLinks)
       && window.__openedLinks.length >= 1
       && window.__openedLinks[0] === 'https://pay.example/e2e'
   ))
-  assert.equal(paymentPayload?.provider, 'robokassa')
-  assert.equal(paymentPayload?.customer_email, '')
+  assert.equal(paymentPayload?.provider, 'lava_card')
+  assert.equal(paymentPayload?.customer_email, 'buyer2026@mail.ru')
 
-  await page.getByRole('button', { name: 'Картой', exact: true }).click()
+  await lavaHeading.locator('xpath=following-sibling::button[2]').click()
   await page.waitForFunction(() => (
     Array.isArray(window.__openedLinks)
       && window.__openedLinks.length >= 2
       && window.__openedLinks[1] === 'https://pay.example/e2e'
   ))
-  assert.equal(paymentPayload?.provider, 'freekassa_card')
-  assert.equal(paymentPayload?.customer_email, '')
+  assert.equal(paymentPayload?.provider, 'lava_sbp')
+  assert.equal(paymentPayload?.customer_email, 'buyer2026@mail.ru')
 
-  await page.getByLabel('Почта для дополнительной оплаты через Lava').fill('Buyer2026@Mail.ru')
-  const lavaCardButton = page
-    .getByText('Lava · дополнительный способ', { exact: true })
-    .locator('xpath=following-sibling::button[1]')
-  await lavaCardButton.click()
+  assert.equal(await page.getByRole('button', { name: 'Картой', exact: true }).count(), 0)
+  await page.getByText('Резерв · KASSA', { exact: true }).locator('xpath=following-sibling::button[1]').click()
   await page.waitForFunction(() => (
     Array.isArray(window.__openedLinks)
       && window.__openedLinks.length >= 3
       && window.__openedLinks[2] === 'https://pay.example/e2e'
   ))
-  assert.equal(paymentPayload?.provider, 'lava_card')
-  assert.equal(paymentPayload?.customer_email, 'buyer2026@mail.ru')
+  assert.equal(paymentPayload?.provider, 'freekassa_sbp')
+  assert.equal(paymentPayload?.customer_email, '')
   await page.getByRole('button', { name: 'Закрыть пополнение' }).click()
 
   // Trends E2E: server-side tag query + client-side filtering.
@@ -791,7 +1055,7 @@ try {
   // Exercise the exported Seedance UI with mocked provider transport only.
   for (const editing of [true, false]) {
     bootstrapPayload.is_admin = editing
-    await page.goto(`${baseUrl}?tgWebAppData=query_id%3De2e`, { waitUntil: 'networkidle' })
+    await page.goto(`${baseUrl}?tgWebAppData=query_id%3Dbrowser_e2e`, { waitUntil: 'networkidle' })
     await page.getByRole('button', { name: 'Видео', exact: true }).click()
     const durationSlider = page.getByLabel('Длительность видео', { exact: true })
     await durationSlider.waitFor()
@@ -884,6 +1148,27 @@ try {
         return Math.abs(rect.x) < 0.1 && Math.abs(rect.width - innerWidth) < 0.1
           && getComputedStyle(dialog).opacity === '1'
       })
+      // The actual studio close button must stay below Telegram's native Back/X.
+      const studioHeaderGeometry = await region.evaluate((element) => {
+        const root = document.documentElement.style
+        root.setProperty('--tg-safe-area-inset-top', '24px')
+        root.setProperty('--tg-content-safe-area-inset-top', '56px')
+        const dialog = element.closest('[role="dialog"]')
+        const css = dialog ? getComputedStyle(dialog) : null
+        const geometry = {
+          top: element.querySelector('header')?.getBoundingClientRect().top ?? -1,
+          dialogPaddingTop: css?.paddingTop ?? null,
+          dialogClassSafe: Boolean(dialog?.classList.contains('genjutsu-dialog-scrollport')),
+          safeTop: getComputedStyle(document.documentElement).getPropertyValue('--miniapp-safe-top'),
+          tgSafeTop: root.getPropertyValue('--tg-safe-area-inset-top'),
+          tgContentSafeTop: root.getPropertyValue('--tg-content-safe-area-inset-top'),
+        }
+        root.removeProperty('--tg-safe-area-inset-top')
+        root.removeProperty('--tg-content-safe-area-inset-top')
+        return geometry
+      })
+      assert.ok(studioHeaderGeometry.top >= 79,
+        `Genjutsu close overlaps Telegram native controls at ${width}px (${JSON.stringify(studioHeaderGeometry)})`)
       assert.equal(await region.evaluate(el => el.scrollWidth <= el.clientWidth), true,
         `Genjutsu ${recipeMode ? 'recipe' : 'editor'} must fit ${width}px`)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
@@ -1022,6 +1307,169 @@ try {
   })
   await page.getByRole('button', { name: 'Закрыть студию' }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
+
+  // Astro: authenticated admin-only catalog, no wallet debits or real provider calls.
+  bootstrapPayload.is_admin = false
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
+  assert.equal(await page.locator('.astro-shell').count(), 0)
+  assert.equal(astroPriceRequests, 0)
+  // Public facts are enabled independently of admin privileges and report billing.
+  bootstrapPayload.astro_facts_enabled = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const publicAstro = page.getByRole('button', { name: 'Астро', exact: true })
+  await publicAstro.waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Motion', exact: true }).count(), 1)
+  await publicAstro.click()
+  await page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true }).click()
+  await page.getByLabel('person: дата рождения').fill('29.02.2000')
+  await page.getByLabel('person: время рождения').fill('12:00')
+  await page.getByLabel('person: место рождения').fill('Москва')
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).click()
+  await page.getByRole('button', { name: 'Построить натальную карту' }).click()
+  await page.getByRole('heading', { name: 'Дома Плацидуса' }).waitFor()
+  await page.getByText('ИИ-отчёты пока недоступны. Расчёт карты доступен без списаний.').waitFor()
+  assert.equal(await page.getByLabel('Полный персональный ИИ-разбор').count(), 0)
+  assert.ok(astroPriceRequests > 0)
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/bootstrap') && r.ok())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await refreshed
+  await page.waitForTimeout(600)
+  assert.equal(await publicAstro.getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByRole('heading', { name: 'Дома Плацидуса' }).count(), 1)
+  assert.equal(await page.locator('nav[aria-label="Разделы приложения"]').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  bootstrapPayload.astro_facts_enabled = false
+  bootstrapPayload.is_admin = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'Астро', exact: true }).waitFor()
+  await page.setViewportSize({ width: 414, height: 896 })
+  await page.getByRole('button', { name: 'Астро', exact: true }).click()
+  const natalCard = page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true })
+  await natalCard.waitFor()
+  assert.equal(await page.locator('.astro-menu-card').count(), 7)
+  const expectedPrices = ['51,25 🍌', '52 🍌', '53 🍌', '54 🍌', '35 🍌', '56 🍌', 'Цена не настроена']
+  assert.deepEqual(await page.locator('.astro-card-price').allTextContents(), expectedPrices)
+  assert.ok(astroPriceRequests >= 1)
+  await page.getByText('Тарифы ИИ-отчётов · списаний пока нет', { exact: true }).waitFor()
+  assert.equal(await page.locator('.astro-shell').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+  if (process.env.ASTRO_QA_SCREENSHOTS) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: process.env.ASTRO_QA_SCREENSHOTS + '/astro-menu-390.png' })
+    await page.setViewportSize({ width: 414, height: 896 })
+    await page.screenshot({ path: process.env.ASTRO_QA_SCREENSHOTS + '/astro-menu-414.png' })
+  }
+  // Update the mocked server price without rebuilding or reloading the app.
+  astroPrices.natal = 61.5
+  await natalCard.click()
+  await page.locator('.astro-detail-price').filter({ hasText: 'Тариф отчёта: 61,5 🍌' }).waitFor()
+  // Fixed Astro Back must sit above the bottom tab navigation even in Telegram.
+  const astroBackGeometry = await page.evaluate(() => {
+    const root = document.documentElement.style
+    root.setProperty('--tg-safe-area-inset-bottom', '12px')
+    root.setProperty('--tg-content-safe-area-inset-bottom', '16px')
+    const back = document.querySelector('.astro-back')
+    const nav = document.querySelector('nav[aria-label="Разделы приложения"]')
+    if (!back || !nav) throw new Error('Astro back or navigation is missing')
+    const geometry = {
+      backBottom: back.getBoundingClientRect().bottom,
+      navTop: nav.getBoundingClientRect().top,
+    }
+    root.removeProperty('--tg-safe-area-inset-bottom')
+    root.removeProperty('--tg-content-safe-area-inset-bottom')
+    return geometry
+  })
+  assert.ok(astroBackGeometry.backBottom <= astroBackGeometry.navTop,
+    `Astro Back overlaps bottom navigation: ${JSON.stringify(astroBackGeometry)}`)
+  await page.getByLabel('person: дата рождения').fill('29.02.2000')
+  await page.getByLabel('person: время рождения').fill('12:00')
+  await page.getByLabel('person: место рождения').fill('Москва, Россия')
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).waitFor()
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).click()
+  assert.equal(await page.getByLabel('Часовой пояс рождения').inputValue(), 'Europe/Moscow')
+  assert.equal(await page.locator('input[name="person-place-id"]').inputValue(), '524901')
+  if (process.env.ASTRO_QA_SCREENSHOTS) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: process.env.ASTRO_QA_SCREENSHOTS + '/astro-natal-390.png' })
+    await page.setViewportSize({ width: 414, height: 896 })
+    await page.screenshot({ path: process.env.ASTRO_QA_SCREENSHOTS + '/astro-natal-414.png' })
+  }
+  await page.getByRole('button', { name: 'Построить натальную карту' }).click()
+  await page.getByRole('heading', { name: 'Дома Плацидуса' }).waitFor()
+  await page.getByLabel('Полная рассчитанная натальная карта').getByText(/Дом 12:/).waitFor()
+  await page.getByText('Натальная карта готова. Оплата не требуется.').waitFor()
+  const aiSection = page.getByLabel('Полный персональный ИИ-разбор')
+  await aiSection.getByRole('checkbox').check()
+  await aiSection.getByRole('button', { name: 'Создать полный ИИ-разбор Тариф: 61,5 🍌', exact: true }).click()
+  await aiSection.getByRole('heading', { name: 'Ваш персональный разбор', exact: true }).waitFor()
+  await aiSection.getByText('Синтетический полный отчёт только для проверки интерфейса.').waitFor()
+  await aiSection.getByRole('button', { name: 'Мои предыдущие отчёты' }).click()
+  await aiSection.getByRole('button', { name: 'Открыть' }).waitFor()
+  await aiSection.getByRole('button', { name: 'Открыть' }).click()
+  await aiSection.getByText('Синтетический полный отчёт только для проверки интерфейса.').waitFor()
+  await page.getByRole('button', { name: /Все разделы/ }).click()
+  await page.getByRole('button', { name: 'Совместимость 52 🍌', exact: true }).click()
+  await page.locator('.astro-detail-price').filter({ hasText: 'Тариф отчёта: 52 🍌' }).waitFor()
+  await page.getByLabel('person: дата рождения').fill('20.03.2024')
+  await page.getByLabel('person: время рождения').fill('12:00')
+  await page.getByLabel('person: место рождения').fill('Москва')
+  await page.getByRole('option', { name: 'Выбрать Москва, Россия' }).click()
+  assert.equal(await page.getByLabel('person: часовой пояс').inputValue(), 'Europe/Moscow')
+  await page.getByLabel('partner: дата рождения').fill('01.02.1995')
+  await page.getByLabel('partner: место рождения').fill('Таллин')
+  await page.getByRole('option', { name: 'Выбрать Tallinn, Эстония' }).click()
+  assert.equal(await page.getByLabel('partner: часовой пояс').inputValue(), 'Europe/Tallinn')
+  await page.getByRole('button', { name: 'Получить разбор' }).click()
+  await page.getByRole('heading', { name: 'Межкартные аспекты' }).waitFor()
+  await page.locator('[aria-label="Рассчитанные межкартные аспекты"]').getByText('Солнце — дом 3').waitFor()
+  bootstrapPayload.is_admin = false
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
+  assert.equal(await page.locator('.astro-shell').count(), 0)
+
+  // Web browser accounts can sign out from their own profile; Telegram-native
+  // accounts do not receive this button. Confirming must discard browser
+  // credential snapshots and navigate to /login without auth-bearing params.
+  let loginDocumentServed = false
+  await page.route('**/login', route => {
+    loginDocumentServed = true
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!DOCTYPE html><html lang="ru"><body><h1>Вход в NEUROMIX</h1></body></html>',
+    })
+  })
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+  const logoutButton = page.getByRole('button', { name: 'Выйти из аккаунта', exact: true })
+  await logoutButton.waitFor()
+  await logoutButton.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Отмена' }).click()
+  await logoutButton.waitFor()
+  await page.evaluate(() => {
+    window.sessionStorage.setItem('__banano_initial_search', '?tgWebAppData=old-session')
+    window.sessionStorage.setItem('unrelated-preference', 'retained')
+  })
+  browserLogoutFailuresRemaining = 1
+  await logoutButton.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Выйти', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('alert').getByText('Не удалось выйти из аккаунта. Проверьте соединение и попробуйте ещё раз.').waitFor()
+  assert.equal(new URL(page.url()).pathname, '/mini-app/', 'Failed server logout must preserve the active web page')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Выйти', exact: true }).click()
+  await page.waitForURL('**/login')
+  await page.waitForLoadState('load')
+  assert.equal(browserLogoutCalls, 2, 'Browser logout must retry revocation before redirect')
+  assert.equal(loginDocumentServed, true, 'Sign-out must request the clean login document')
+  const logoutStorage = await page.evaluate(() => ({
+    staleSession: window.sessionStorage.getItem('__banano_tg_init_data'),
+    staleLaunch: window.sessionStorage.getItem('__banano_initial_search'),
+    unrelatedPreference: window.sessionStorage.getItem('unrelated-preference'),
+    url: location.pathname + location.search + location.hash,
+  }))
+  assert.equal(logoutStorage.staleSession, null, 'Browser sign-out retained signed initData')
+  assert.equal(logoutStorage.staleLaunch, null, 'Browser sign-out retained launch credentials')
+  assert.equal(logoutStorage.unrelatedPreference, 'retained', 'Sign-out erased unrelated browser preferences')
+  assert.equal(logoutStorage.url, '/login', 'Sign-out must land at a clean login URL')
 
   console.log('Mini App critical browser E2E passed')
 } finally {

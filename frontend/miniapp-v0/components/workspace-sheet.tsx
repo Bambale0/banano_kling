@@ -3,6 +3,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { Bot, BriefcaseBusiness, Copy, Headphones, ImagePlus, Loader2, Mic, PanelTopOpen, Send, Sparkles, Square, Wand2 } from 'lucide-react'
 import { useApp } from '@/lib/app-context'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -62,7 +64,7 @@ export function WorkspaceSheet() {
   return (
     <Sheet open={Boolean(activeWorkspace)} onOpenChange={(open) => !open && closeWorkspace()}>
       <SheetContent side="bottom" className="h-[86vh] rounded-t-[28px] border-border/50 bg-background/95 px-0">
-        <SheetHeader className="px-5 pt-3 text-left">
+        <SheetHeader className="pl-5 pr-16 pt-3 text-left">
           <div className="mb-2">
             <div className="mb-3 h-1 w-10 rounded-full bg-border/80" />
             <div className="flex items-start gap-3">
@@ -641,6 +643,9 @@ function PartnersPanel() {
   const [isLoading, setIsLoading] = useState(false)
   const [partner, setPartner] = useState<{
     is_partner: boolean
+    percent?: number
+    level2_percent?: number
+    level2_has_branch_overrides?: boolean
     referrals_count: number
     balance_rub: number
     referral_link: string
@@ -667,7 +672,7 @@ function PartnersPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const referralLink = partner?.referral_link || ''
+  const referralLink = webReferralFromPlatformLink(partner?.referral_link || '')
   const statusLabel = partner ? 'Партнёр' : '—'
 
   return (
@@ -701,6 +706,18 @@ function PartnersPanel() {
           </p>
         </div>
       </div>
+
+      {typeof partner?.percent === 'number' && (
+        <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4 text-sm">
+          <p>Ваш процент с покупок рефералов 1 уровня: {partner.percent}%</p>
+          {typeof partner.level2_percent === 'number' && (
+            <p className="mt-1 text-muted-foreground">С покупок рефералов 2 уровня: {partner.level2_percent}%</p>
+          )}
+          {partner.level2_has_branch_overrides && (
+            <p className="mt-1 text-muted-foreground">Для отдельных реферальных веток действуют индивидуальные ставки.</p>
+          )}
+        </div>
+      )}
 
       <div className="rounded-[1.5rem] border border-gold/20 bg-gold/10 p-4">
         <div className="flex items-center justify-between gap-3">
@@ -765,15 +782,51 @@ function PartnersPanel() {
   )
 }
 
-function SupportPanel() {
+export function SupportPanel() {
+  const { state } = useApp()
+  const rawContact = (state.user.supportContact || '').trim()
+  const supportHandle = /^@[A-Za-z0-9_]{5,32}$/.test(rawContact) ? rawContact : ''
+  const supportUrl = supportHandle ? `https://t.me/${supportHandle.slice(1)}` : ''
+  const message = 'Здравствуйте. Нужна помощь по задаче. Укажу номер задачи, выбранную модель и коротко опишу, что ожидал получить.'
   const tips = [
     'Проверьте, хватает ли баланса для выбранной модели и длительности.',
     'Если задача долго выполняется, откройте её детали и обновите статус.',
     'Для редактирования и анимации обязательно добавьте исходный файл.',
   ]
 
+  async function copyMessage() {
+    try {
+      await copyTextToClipboard(message)
+      toast.success('Текст скопирован')
+    } catch {
+      toast.error('Не удалось скопировать текст')
+    }
+  }
+
   return (
     <div className="space-y-4">
+      {supportUrl && (
+        <div className="rounded-2xl border border-gold/20 bg-gold/10 p-4">
+          <p className="text-xs text-muted-foreground">Администратор NEUROMIX</p>
+          <p className="mt-2 text-base font-medium text-foreground">{supportHandle}</p>
+          <Button asChild className="mt-3 w-full bg-gold text-background hover:bg-gold/90">
+            <a
+              href={supportUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                const openTelegramLink = window.Telegram?.WebApp?.openTelegramLink
+                if (typeof openTelegramLink === 'function') {
+                  event.preventDefault()
+                  openTelegramLink(supportUrl)
+                }
+              }}
+            >
+              Написать администратору
+            </a>
+          </Button>
+        </div>
+      )}
       <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4">
         <p className="text-xs text-muted-foreground">Перед обращением</p>
         <div className="mt-3 space-y-2">
@@ -786,11 +839,9 @@ function SupportPanel() {
       </div>
       <div className="rounded-2xl border border-cyan/20 bg-cyan/10 p-4">
         <p className="text-xs text-muted-foreground">Сообщение в поддержку</p>
-        <p className="mt-2 text-sm leading-6 text-foreground">
-          Здравствуйте. Нужна помощь по задаче. Укажу номер задачи, выбранную модель и коротко опишу, что ожидал получить.
-        </p>
+        <p className="mt-2 text-sm leading-6 text-foreground">{message}</p>
         <Button
-          onClick={() => toast.success('Текст скопирован')}
+          onClick={copyMessage}
           className="mt-4 bg-cyan text-background hover:bg-cyan/90"
         >
           Скопировать текст

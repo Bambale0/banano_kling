@@ -41,6 +41,7 @@ from bot.services.delivery_state import (
     is_terminal_telegram_delivery_error,
     terminal_telegram_delivery_reason,
 )
+from bot.services.generation_origin import generation_origin_from_context
 from bot.services.preset_manager import preset_manager
 from bot.services.seedance25_identity import (
     IDENTITY_ROLE_VERSION,
@@ -731,11 +732,23 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
             data["identityTransfer"] = body["identityTransfer"]
         _identity_intent(data)
     except ValueError as exc:
+        if source_feed_gen_id:
+            # Never log private author prompts or media URLs. The source ID
+            # and phase are enough to correlate a reproducible 400 in logs.
+            logger.warning(
+                "Seedance repeat validation rejected: stage=%s source_id=%s scenario=%s error_type=%s",
+                "identity", immediate_parent_id, data["seedance25_scenario"],
+                type(exc).__name__,
+            )
         error = (
-            "Не удалось проверить входные данные повтора. Проверьте свои файлы."
+            "Не удалось подготовить материалы повтора. "
+            "Откройте публикацию заново и проверьте свои референсы."
             if source_feed_gen_id else str(exc)
         )
-        return web.json_response({"ok": False, "error": error}, status=400)
+        return web.json_response({
+            "ok": False, "error": error,
+            **({"code": "repeat_input_validation_failed"} if source_feed_gen_id else {}),
+        }, status=400)
     scenario = data["seedance25_scenario"]
     if scenario not in {"text", "first_frame", "first_last", "multimodal"}:
         return web.json_response({"ok": False, "error": "Некорректный сценарий Seedance 2.5"}, status=400)
@@ -768,11 +781,23 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
     except _PublicVideoAccessError as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
     except ValueError as exc:
+        if source_feed_gen_id:
+            # Never log private author prompts or media URLs. The source ID
+            # and phase are enough to correlate a reproducible 400 in logs.
+            logger.warning(
+                "Seedance repeat validation rejected: stage=%s source_id=%s scenario=%s error_type=%s",
+                "media", immediate_parent_id, data["seedance25_scenario"],
+                type(exc).__name__,
+            )
         error = (
-            "Не удалось проверить входные данные повтора. Проверьте свои файлы."
+            "Не удалось подготовить материалы повтора. "
+            "Откройте публикацию заново и проверьте свои референсы."
             if source_feed_gen_id else str(exc)
         )
-        return web.json_response({"ok": False, "error": error}, status=400)
+        return web.json_response({
+            "ok": False, "error": error,
+            **({"code": "repeat_input_validation_failed"} if source_feed_gen_id else {}),
+        }, status=400)
 
     payload.update(source_feed_gen_id=source_feed_gen_id, parent_generation_id=immediate_parent_id)
     billing_quote = await _payload_quote(telegram_id, payload)
@@ -879,6 +904,7 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
             source="miniapp",
             billing_quote=billing_quote,
         )
+        request_data.update(generation_origin_from_context(ctx))
         if getattr(request, "_video_repeat_authorization", None):
             request_data["video_repeat_contract_version"] = 1
         if source_feed_gen_id:
@@ -1134,6 +1160,8 @@ async def _public_send_results(
     last_frame_url: str | None,
     request_data: dict[str, Any],
 ) -> bool:
+    from bot.services.telegram_video_geometry import telegram_video_geometry
+
     bot = app["bot"]
     output_format = str(request_data.get("output_format") or fullstack._extension_from_url(video_url) or "mp4").lower()
     resolution = str(request_data.get("resolution") or "720p")
@@ -1175,6 +1203,7 @@ async def _public_send_results(
             await tracked_telegram_send(request_data, True, bot.send_video,
                 telegram_id,
                 video=video_url,
+                **(await telegram_video_geometry(video_url)),
                 caption=caption,
                 parse_mode="HTML",
                 supports_streaming=True,
@@ -1198,9 +1227,11 @@ async def _public_send_results(
         if temp_path:
             try:
                 if output_format == "mp4":
+                    video_file = types.FSInputFile(temp_path)
                     await tracked_telegram_send(request_data, True, bot.send_video,
                         telegram_id,
-                        video=types.FSInputFile(temp_path),
+                        video=video_file,
+                        **(await telegram_video_geometry(video_file)),
                         caption=caption,
                         parse_mode="HTML",
                         supports_streaming=True,
@@ -1366,7 +1397,8 @@ def install_seedance_25_public_release() -> None:
             item for item in list(payload.get("video_models") or [])
             if not (isinstance(item, dict) and str(item.get("id")) == MODEL_KEY)
         ]
-        models.append(_public_model_meta(tariff=getattr(request, "_creator_tariff", "standard")))
+        model = _public_model_meta(tariff=getattr(request, "_creator_tariff", "standard"))
+        models.append(model)
         payload["video_models"] = models
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
 

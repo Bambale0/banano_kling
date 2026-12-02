@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
@@ -10,8 +10,13 @@ const port = Number(process.env.VIDEO_REPEAT_SLOTS_E2E_PORT || 4188)
 const origin = `http://127.0.0.1:${port}`
 const baseUrl = `${origin}/mini-app/`
 const root = mkdtempSync(join(tmpdir(), 'video-repeat-slots-e2e-'))
-symlinkSync(resolve('out'), join(root, 'mini-app'), 'dir')
-const server = spawn('python3', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', root], { stdio: 'ignore' })
+try {
+  symlinkSync(resolve('out'), join(root, 'mini-app'), 'dir')
+} catch (error) {
+  if (error?.code !== 'EPERM') throw error
+  cpSync(resolve('out'), join(root, 'mini-app'), { recursive: true })
+}
+const server = spawn(process.env.PYTHON || 'python3', ['-m', 'http.server', String(port), '--bind', '127.0.0.1', '--directory', root], { stdio: 'ignore' })
 const media = readFileSync(new URL('./fixtures/genjutsu-result.mp4', import.meta.url))
 const secret = 'SYNTHETIC_PRIVATE_VIDEO_RECIPE'
 const slots = { version: 1, available: true, cost_multiplier: 1, duration_costs: { '5': 5 }, pricing_quality: '720p', images: [
@@ -31,7 +36,12 @@ const task = { task_id: 'owner-video', type: 'video', model: 'seedance_2_5', mod
   publication_reference_videos: ['https://example.test/owner-video.mp4'], publication_reference_video_indices: [5] }
 const bootstrap = { ok: true, telegram_id: 424242, first_name: 'E2E', last_name: 'Owner', telegram_username: 'e2e_owner', photo_url: '',
   referral_code: 'E2EOWNER', profile_link: '', referral_link: '', channel_url: '', prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0,
-  bot_username: 'test_bot', credits: 125, is_admin: false, mini_app_url: baseUrl, actions: [], payment_packages: [], image_models: [],
+  bot_username: 'test_bot', credits: 125, is_admin: false, mini_app_url: baseUrl, actions: [], payment_packages: [
+    { id: 'repeat-mini', name: 'Для повтора', credits: 10, price_rub: 100, price_stars: 100,
+      robokassa_enabled: true, lava_offer_id: 'synthetic-lava-offer', description: 'Минимальное пополнение для теста' },
+    { id: 'repeat-more', name: 'С запасом', credits: 50, price_rub: 450, price_stars: 450,
+      robokassa_enabled: true, description: 'Больше бананов' },
+  ], image_models: [],
   video_models: [{ id: 'seedance_2_5', label: 'Seedance 2.5', description: 'Synthetic', durations: [5], ratios: ['16:9'], supports: ['text', 'imgtxt', 'video'], costs: { '5': 5 }, max_image_references: 8, max_video_references: 5 }],
   recent_tasks: [task], saved_references: [
     { id: 'first', kind: 'image', filename: 'first.jpg', url: 'https://example.test/first.jpg' },
@@ -46,7 +56,10 @@ try {
     if (Date.now() > deadline) throw new Error('Static export unavailable')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
+  })
   for (const width of [320, 390, 430]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     const page = await context.newPage()
@@ -60,7 +73,9 @@ try {
     page.on('pageerror', error => errors.push(error.message))
     page.on('dialog', dialog => dialog.accept())
     await page.addInitScript(() => {
-      window.Telegram = { WebApp: { initData: 'query_id=video-repeat-e2e', initDataUnsafe: {}, ready() {}, expand() {}, onEvent() {}, offEvent() {} } }
+      // This journey covers the web funding sheet; native TG website handoff
+      // and Stars-only checkout are covered independently in payment-browser.
+      window.Telegram = { WebApp: { initData: 'query_id=browser_video-repeat-e2e', initDataUnsafe: {}, ready() {}, expand() {}, onEvent() {}, offEvent() {} } }
     })
     await page.route('**/*', async route => {
       const url = new URL(route.request().url())
@@ -169,7 +184,8 @@ try {
     await page.getByRole('group', { name: 'Референсы для повторов' }).waitFor({ state: 'hidden' })
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
     await page.getByRole('button', { name: 'Убрать публикацию', exact: true }).click()
-    await page.getByText('Synthetic withdrawal unavailable', { exact: true }).waitFor()
+    await page.getByText('Не удалось убрать публикацию', { exact: true }).waitFor()
+    assert.equal(await page.getByText('Synthetic withdrawal unavailable', { exact: true }).count(), 0)
     assert.equal(await videoConsent.getAttribute('aria-checked'), 'true')
     assert.equal(currentTask.is_profile_visible, true)
     assert.deepEqual(currentTask.feed_repeat_reference_selection, { images: [2], videos: [5] })
@@ -214,7 +230,7 @@ try {
       assert.equal(await launch.isEnabled(), true)
       // Server quote accounts for two 5s video references plus 5s output:
       // 15 seconds at 1🍌/s, without the old presence-only ×2.
-      await page.getByText(/Точная стоимость входящих видеореференсов/).waitFor()
+      await page.getByText(/Точная стоимость появится после проверки выбранных видео/).waitFor()
       await launch.click()
       const costSummary = page.getByText('Стоимость', { exact: true }).locator('..').locator('..')
       await costSummary.getByText('15', { exact: true }).waitFor()
@@ -247,10 +263,25 @@ try {
     await page.goto(baseUrl + '?startapp=remix_777')
     await page.getByRole('group', { name: 'Референсы повтора', exact: true }).waitFor()
     assert.equal(await page.getByRole('group', { name: 'Референсы повтора', exact: true }).locator('input[type=file]').count(), 0)
+    const beforeInsufficient = generations.length
     const fixedLaunch = page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ })
     assert.equal(await fixedLaunch.isEnabled(), true)
     await fixedLaunch.click()
-    await page.getByText('Недостаточно бананов. Пополните баланс.', { exact: true }).waitFor()
+    const topupRegion = page.getByRole('region', { name: 'Пополнение для повтора' })
+    await topupRegion.waitFor()
+    await topupRegion.getByText('Для повтора нужно 15🍌. На балансе 7🍌. Не хватает 8🍌.', { exact: true }).waitFor()
+    await topupRegion.getByText('Подойдёт пакет «Для повтора»: 10🍌 за 100 ₽', { exact: true }).waitFor()
+    assert.equal(await topupRegion.getByRole('button', { name: 'Купить 10🍌 за 100 ₽' }).isEnabled(), true)
+    assert.equal(generations.length, beforeInsufficient, 'Insufficient balance never launches a paid generation')
+    if (width === 390) {
+      mkdirSync('test-results', { recursive: true })
+      await page.screenshot({ path: 'test-results/video-repeat-topup-390.png' })
+    }
+    await page.getByRole('button', { name: 'Закрыть пополнение' }).click()
+    const inlineOffer = page.getByRole('region', { name: 'Пополнение для генерации' })
+    await inlineOffer.getByRole('button', { name: /Купить 10🍌 за 100 ₽/ }).click()
+    await topupRegion.waitFor()
+    await page.getByRole('button', { name: 'Закрыть пополнение' }).click()
     assert.equal(await fixedLaunch.isDisabled(), true)
     const fixedCost = page.getByText('Стоимость', { exact: true }).locator('..').locator('..')
     assert.equal(await fixedCost.getByText('15', { exact: true }).count(), 1)
@@ -270,7 +301,7 @@ try {
     await page.goto(baseUrl + '?startapp=remix_777')
     await page.getByText('Качество исходного видео: 480p', { exact: true }).waitFor()
 
-    await page.getByText(/Точная стоимость входящих видеореференсов/).waitFor()
+    await page.getByText(/Точная стоимость появится после проверки выбранных видео/).waitFor()
     const retainedLaunch = page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ })
     assert.equal(await retainedLaunch.isDisabled(), true)
     await page.getByRole('group', { name: 'Видео 1', exact: true }).locator('input[type=file]').setInputFiles({ name: 'replacement.mp4', mimeType: 'video/mp4', buffer: media })
@@ -288,7 +319,7 @@ try {
 
     currentCard = { ...card, repeat_reference_slots: { version: 1, available: false, images: [], videos: [] } }
     await page.goto(baseUrl + '?startapp=remix_777')
-    await page.getByRole('alert').filter({ hasText: 'Повтор недоступен' }).waitFor()
+    await page.getByRole('alert').filter({ hasText: 'Не удалось подготовить повтор' }).waitFor()
     assert.equal(await page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ }).isDisabled(), true)
     // Accepted/pending goes through real HTTP parsing, the tab, and the form.
     currentCard = { ...card, repeat_reference_slots: { ...slots,
@@ -403,9 +434,9 @@ try {
     await page.goto(baseUrl)
     await page.getByRole('button', { name: 'Студия', exact: true }).click()
     await page.getByRole('button').filter({ hasText: 'Seedance 2.5' }).filter({ hasText: 'Готово' }).first().click()
-    await page.getByText('Промпт автора скрыт. Результат можно опубликовать и повторить.').waitFor()
+    await page.getByText('Описание автора скрыто. Работу можно опубликовать и повторить.').waitFor()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    assert.equal(await page.getByRole('button', { name: 'Prompt', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: 'Описание', exact: true }).isDisabled(), true)
     await page.getByRole('button', { name: 'Только профиль', exact: true }).click()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).first().click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).waitFor()

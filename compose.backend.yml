@@ -19,10 +19,16 @@ services:
         required: true
       - path: .env.postgres
         required: false
+      - path: .env.s3
+        required: false
+      - path: .env.astro
+        required: false
 
     environment:
       BANANO_SKIP_PROJECT_ENV: "1"
       BANANO_LOG_TO_STDOUT: "1"
+      ASTRO_PUBLIC_FACTS_ENABLED: "${ASTRO_PUBLIC_FACTS_ENABLED:-1}"
+      ASTRO_PUBLIC_REPORTS_ENABLED: "${ASTRO_PUBLIC_REPORTS_ENABLED:-1}"
       WEBHOOK_BIND_HOST: "127.0.0.1"
       WEBHOOK_PORT: ${WEBHOOK_PORT:-1888}
       DATABASE_PATH: ${DATABASE_PATH:-/app/data/bot.db}
@@ -34,6 +40,8 @@ services:
       - ./logs:/app/logs
       - ./backups:/app/backups
       - ./outputs:/app/outputs
+      # Operator-managed JPL/GeoNames assets, never committed to Git.
+      - ${ASTRO_ASSETS_HOST_DIR:-./astro-assets}:/app/astro-assets:ro
 
     cap_drop:
       - ALL

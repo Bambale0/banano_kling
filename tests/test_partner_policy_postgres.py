@@ -150,3 +150,41 @@ async def test_pg_custom_decimal_roundtrip_noop_and_frozen_json():
         assert stored[0] == 3330 and isinstance(stored[0], int)
         count = await (await conn.execute('SELECT COUNT(*) FROM partner_commission_audit WHERE target_telegram_id = ?', (partner.telegram_id,))).fetchone()
         assert count[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_pg_second_line_snapshot_zero_branch_and_concurrent_revision(monkeypatch):
+    from bot.partner_commission_settings import PartnerCommissionConflict
+    from bot.partner_level2_settings import get_level2_setting, set_level2_percent
+
+    monkeypatch.setenv("PARTNER_LEVEL2_PERCENT", "7")
+    await _bootstrap_policy_schema()
+    root, direct, payer = [
+        await database.get_or_create_user(i) for i in (98902701, 98902702, 98902703)
+    ]
+    assert await database.process_referral(direct.telegram_id, root.referral_code)
+    assert await database.process_referral(payer.telegram_id, direct.referral_code)
+    await database.create_transaction("pg-l2-original", payer.id, "pg-l2-original", "test", 25, 1000)
+    outcomes = await asyncio.gather(
+        set_level2_percent(999999999, root.telegram_id, 0, expected_revision=0),
+        set_level2_percent(999999999, root.telegram_id, 12.5, expected_revision=0),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(item, PartnerCommissionConflict) for item in outcomes) == 1
+    initial = await get_level2_setting(root.telegram_id)
+    assert initial["revision"] == 1
+    await set_level2_percent(
+        999999999, direct.telegram_id, 0, scope="branch", expected_revision=0,
+        expected_recipient_telegram_id=root.telegram_id,
+    )
+    await database.create_transaction("pg-l2-zero", payer.id, "pg-l2-zero", "test", 25, 1000)
+    await set_level2_percent(
+        999999999, direct.telegram_id, None, scope="branch", expected_revision=1,
+        expected_recipient_telegram_id=root.telegram_id,
+    )
+    original = await database.complete_payment_atomic("pg-l2-original")
+    zero = await database.complete_payment_atomic("pg-l2-zero")
+    assert original["referral_bonus"]["level2_value"] == 70
+    assert zero["referral_bonus"]["level2_value"] == 0
+    assert original["referral_bonus"]["value"] == zero["referral_bonus"]["value"] == 300
+    assert (await database.complete_payment_atomic("pg-l2-zero"))["already_completed"]

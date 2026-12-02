@@ -47,7 +47,10 @@ backups/
 tests/
 !tests/
 tests/*
+!tests/test_telegram_web_payments.py
+!tests/test_shared_wallet_openings.py
 !tests/test_seedance25_direct_edit.py
+!tests/test_astro_report_pdf.py
 !tests/live/
 tests/live/*
 !tests/live/test_kie_live_smoke.py
@@ -118,3 +121,6 @@ data/*_checkpoint.json
 !tests/test_bot_start_eligibility.py
 
 !tests/test_seedance_provider_fallback.py
+
+# Large offline GeoNames/JPL assets are operator-provisioned, never in Git.
+/astro-assets/

@@ -6,12 +6,14 @@ import html
 import json
 import logging
 import mimetypes
+import os
 import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
+from uuid import uuid4
 
 import aiohttp
 from aiogram.types import BufferedInputFile, LabeledPrice
@@ -23,6 +25,11 @@ from bot.config import config
 from bot.creator_tariff import VideoQuote, quote_video_for_actor
 from bot.kling4_api import catalog_entry as kling4_catalog_entry
 from bot.kling4_tariff import kling4_public_enabled
+from bot.payment_platform_policy import vk_payment_provider_denied
+from bot.services.generation_origin import (
+    generation_origin_from_context,
+    generation_origin_metadata,
+)
 from bot.services.runtime_http import database_error_response
 from bot.trend_user_fields import (
     TrendUserFieldsError,
@@ -41,6 +48,7 @@ from bot.database import (
     approve_prompt,
     can_attempt_telegram_delivery,
     check_can_afford,
+    complete_task_in_app,
     complete_video_task,
     count_active_prompts_by_author,
     create_prompt,
@@ -62,6 +70,7 @@ from bot.database import (
     get_feed_generation_card,
     get_feed_generations,
     get_generation_task_payload,
+    get_miniapp_prompt_repeat_snapshot,
     get_or_create_user,
     get_partner_overview,
     get_popular_prompts,
@@ -148,9 +157,6 @@ from bot.payment_utils import (
 )
 from bot.quality_pricing import QUALITY_COSTS, SEEDREAM_5_PRO_QUALITY_COSTS
 from bot.repeat_personalization import (
-    admin_preview_enabled as repeat_personalization_preview_enabled,
-)
-from bot.repeat_personalization import (
     clear_repeat_fields,  # noqa: F401 - re-exported to publication compatibility patch
     get_repeat_fields,
     get_repeat_fields_many,
@@ -178,6 +184,15 @@ from bot.services.photo_prompt_billing import (
 from bot.services.preset_manager import preset_manager
 from bot.services.reference_storage_service import save_reference_file
 from bot.services.remix_prompt import compose_feed_remix_prompt
+from bot.services.seedream55_pricing import (
+    image_generation_cost as seedream55_cost,
+)
+from bot.services.seedream55_pricing import (
+    input_image_price as seedream55_input_price,
+)
+from bot.services.seedream55_pricing import (
+    quality_prices as seedream55_quality_prices,
+)
 from bot.services.subscription_service import (
     REQUIRED_CHANNEL_USERNAME,
     check_required_channel_subscription,
@@ -207,7 +222,8 @@ class RepeatPersonalizationAccessError(PermissionError):
 
 
 def _repeat_personalization_allowed(telegram_id: int) -> bool:
-    return repeat_personalization_preview_enabled() and config.is_admin(telegram_id)
+    from bot.repeat_personalization import personalization_allowed
+    return personalization_allowed(telegram_id)
 
 
 async def _attach_repeat_personalization(
@@ -224,6 +240,23 @@ async def _attach_repeat_personalization(
         fields = by_generation.get(int(card.get("id") or 0), [])
         if fields:
             card["repeat_user_fields"] = public_repeat_fields(fields)
+            # Catalog image choices occupy *existing* replaceable source slots;
+            # source URLs remain server-side and only the slot binding is public.
+            slots = card.get("repeat_reference_slots")
+            if (isinstance(slots, dict) and slots.get("available")
+                    and isinstance(slots.get("images"), list)):
+                from bot.repeat_personalization import assign_catalog_image_slots
+                try:
+                    assigned = assign_catalog_image_slots(slots["images"], fields)
+                    card["repeat_reference_slots"] = {
+                        **slots,
+                        "images": [{key: value for key, value in slot.items()
+                                    if key != "choice_key"} for slot in assigned],
+                    }
+                except ValueError:
+                    card["repeat_reference_slots"] = {
+                        "version": 1, "available": False, "images": [], "videos": [],
+                    }
 
 
 async def _repeat_personalized_source_prompt(
@@ -235,23 +268,66 @@ async def _repeat_personalized_source_prompt(
     image_references: list[str] | None = None,
     image_choices_supported: bool = True,
     image_model: str | None = None,
+    image_source_references: list[str] | None = None,
+    image_indices: list[int] | None = None,
 ) -> str:
+    fields = None
+    if image_model and _repeat_personalization_allowed(telegram_id):
+        fields = await get_repeat_fields(int(source_id))
+        if any(field.get("image_choices") for field in fields):
+            from bot.video_repeat_reference_contract import (
+                is_owned_personal_image_reference,
+            )
+
+            submitted = body.get("reference_images")
+            if (not isinstance(submitted, list) or not submitted
+                    or not isinstance(submitted[0], str)
+                    or not is_owned_personal_image_reference(submitted[0].strip(), telegram_id)):
+                logger.info("Image repeat rejected: source_id=%s user_id=%s reason=personal_photo_required",
+                            source_id, telegram_id)
+                raise ValueError("Сначала добавьте своё фото для повтора.")
+            # Check explicit client input, never restored author/catalog images.
+            # Slot-preserving assembly must still contain the user's own file.
+            if resolve_reference_source(submitted[0].strip(), image_references or []) is None:
+                raise ValueError("Личное фото для повтора не найдено. Загрузите его заново.")
+            personal_photo = submitted[0].strip()
+            if image_references and image_source_references:
+                # A grant may retain the author's Image1 as well as auxiliaries.
+                # Replace only that primary slot; keep Image2..N at their ordinals.
+                source_primary = image_source_references[0]
+                if resolve_reference_source(image_references[0], [source_primary]) is not None:
+                    image_references[0] = personal_photo
+                    image_references[:] = [image_references[0], *[
+                        url for url in image_references[1:]
+                        if resolve_reference_source(url, [personal_photo]) is None
+                    ]]
+            if not image_references or resolve_reference_source(image_references[0], [personal_photo]) is None:
+                raise ValueError("Добавьте своё фото первым референсом для повтора.")
     if "repeat_user_values" not in body:
         return source_prompt
     if not _repeat_personalization_allowed(telegram_id):
-        raise RepeatPersonalizationAccessError("Персонализация повтора пока доступна только администраторам")
-    fields = await get_repeat_fields(int(source_id))
+        raise RepeatPersonalizationAccessError("Изменение деталей сейчас недоступно. Попробуйте позже.")
+    if fields is None:
+        fields = await get_repeat_fields(int(source_id))
     if not fields:
         raise TrendUserFieldsError("Для этой публикации параметры повтора не настроены")
     from bot.repeat_personalization import append_repeat_images, repeat_image_references
 
     images = repeat_image_references(fields, body.get("repeat_user_values"), telegram_id=telegram_id)
     if images and not image_choices_supported:
-        raise ValueError("В этом режиме недоступен выбор изображений. Используйте режим референсов.")
+        raise ValueError("В этом режиме нельзя выбрать картинки. Выберите создание по образцам.")
     if images and image_references is None:
         raise ValueError("В этом режиме недоступен выбор изображений")
     compiled_images = list(image_references or [])
-    indices = append_repeat_images(compiled_images, images)
+    # A publication with curated source-slot choices already placed selected
+    # files into the original image positions at the authenticated boundary.
+    # Appending them again would double the provider inputs and lose face slots.
+    if image_indices is None:
+        indices = append_repeat_images(compiled_images, images)
+    else:
+        if len(image_indices) != len(images):
+            raise ValueError("Изображения для повтора изменились. Откройте работу заново")
+        indices = image_indices
     if images and image_model:
         from bot.handlers.generation import _prepare_banana_reference_images
         from bot.services.media_input_utils import reference_source_identity
@@ -474,6 +550,19 @@ def _miniapp_package_lava_foreign_offer_config(
     return product_id, "USD" if product_id else ""
 
 
+def _runtime_image_model_metadata(item: dict) -> dict:
+    """Return live prices, never the frozen module-import snapshot."""
+    if item.get("id") not in {"seedream_55", "seedream_55_layers"}:
+        return item
+    quality_prices = seedream55_quality_prices()
+    return {
+        **item,
+        "cost": quality_prices["2K"],
+        "quality_costs": quality_prices,
+        "reference_unit_cost": seedream55_input_price(),
+    }
+
+
 IMAGE_MODELS = (
     {
         "id": "nano-banana-2-lite",
@@ -494,6 +583,36 @@ IMAGE_MODELS = (
         ],
         "requires_reference": False,
         "max_references": 8,
+    },
+    {
+        "id": "seedream_55",
+        "label": "Seedream 5.5",
+        "description": "Создание с нуля и редактирование с 1–10 референсами",
+        "cost": seedream55_quality_prices()["2K"],
+        "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9", "auto"],
+        "requires_reference": False,
+        "max_references": 10,
+        "qualities": ["1K", "1.5K", "2K"],
+        "quality_costs": seedream55_quality_prices(),
+        "reference_unit_cost": seedream55_input_price(),
+        "supports_nsfw_checker": True,
+        "supports_output_format": True,
+        "supports_background": True,
+    },
+    {
+        "id": "seedream_55_layers",
+        "label": "Seedream 5.5 — слои",
+        "description": "Разделение изображения на независимые слои (2–100); резерв списывается до запуска, остаток возвращается после результата",
+        "cost": seedream55_quality_prices()["2K"],
+        "ratios": ["1:1"],
+        "requires_reference": True,
+        "max_references": 1,
+        "qualities": ["1K", "1.5K", "2K"],
+        "quality_costs": seedream55_quality_prices(),
+        "reference_unit_cost": seedream55_input_price(),
+        "supports_nsfw_checker": True,
+        "supports_output_format": True,
+        "supports_layers": True,
     },
     {
         "id": "seedream_5_pro",
@@ -535,8 +654,34 @@ IMAGE_MODELS = (
     },
     {
         "id": "banana_2",
-        "label": "Nano Banana 2",
+        "label": "Nano Banana 2.1",
         "description": "Новая версия Nano Banana с улучшенной детализацией и цветопередачей",
+        "cost": preset_manager.get_generation_cost("banana_2"),
+        "ratios": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "4:5",
+            "5:4",
+            "3:2",
+            "2:3",
+            "21:9",
+        ],
+        "requires_reference": False,
+        "max_references": 14,
+        "qualities": ["1K", "2K", "4K"],
+        "quality_costs": {
+            "1K": QUALITY_COSTS["1K"],
+            "2K": QUALITY_COSTS["2K"],
+            "4K": QUALITY_COSTS["4K"],
+        },
+    },
+    {
+        "id": "banana_2_classic",
+        "label": "Nano Banana 2",
+        "description": "Классическая Nano Banana 2",
         "cost": preset_manager.get_generation_cost("banana_2"),
         "ratios": [
             "1:1",
@@ -609,7 +754,14 @@ def _resolve_image_unit_cost(
     img_quality: str,
     *,
     tariff: str = "standard",
+    reference_count: int = 0,
+    max_images: int = 30,
 ) -> float:
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return seedream55_cost(
+            img_service, img_quality, reference_count=reference_count,
+            max_images=max_images, tariff=tariff,
+        )
     if tariff == "creator":
         from bot.creator_tariff import resolve_image_unit_cost
 
@@ -619,7 +771,7 @@ def _resolve_image_unit_cost(
             tariff=tariff,
         )
     quality_value = str(img_quality or "").strip()
-    if img_service in ("banana_pro", "banana_2"):
+    if img_service in ("banana_pro", "banana_2", "banana_2_classic"):
         return QUALITY_COSTS.get(
             quality_value,
             QUALITY_COSTS.get(
@@ -642,8 +794,16 @@ async def _resolve_actor_image_unit_cost(
     telegram_id: int,
     img_service: str,
     img_quality: str,
+    *,
+    reference_count: int = 0,
+    max_images: int = 30,
 ) -> float:
     tariff = await creator_tariff_display.get_actor_tariff(telegram_id)
+    if img_service in {"seedream_55", "seedream_55_layers"}:
+        return seedream55_cost(
+            img_service, img_quality, reference_count=reference_count,
+            max_images=max_images, tariff=tariff,
+        )
     if tariff == "creator":
         from bot.creator_tariff import resolve_image_unit_cost
 
@@ -1324,10 +1484,75 @@ async def _activate_start_param_referral(
         )
 
 
+async def _get_vk_session_user_context(init_data: str) -> tuple[int, dict]:
+    """Map an authenticated VK session to the already-linked legacy user."""
+    from bot.shared_accounts.errors import AuthenticationError
+    from bot.shared_accounts.policy import load_policy
+    from bot.shared_accounts.store import get_session, linked_telegram_id
+
+    prefix = "vk_session:"
+    token = init_data[len(prefix):] if init_data.startswith(prefix) else ""
+    policy = await load_policy()
+    try:
+        if not policy.enabled:
+            raise AuthenticationError("VK Mini App is unavailable")
+        account = await get_session(token, policy.revision)
+        if account.identity.platform != "vk" or not policy.allows_public(account.identity):
+            raise AuthenticationError("VK Mini App access denied")
+        telegram_id = await linked_telegram_id(account.id)
+    except (AuthenticationError, PermissionError) as exc:
+        raise ValueError("Откройте приложение заново из ВКонтакте.") from exc
+    if telegram_id is None:
+        raise ValueError("Сначала свяжите аккаунты ТГ и ВК.")
+    # A legacy link is created only for an existing Telegram user. Reusing it
+    # keeps balance, tasks, history and generation ownership in one source.
+    user = await get_or_create_user(telegram_id)
+    payload = {
+        "platform": "vk",
+        "vk_user_id": account.identity.external_id,
+        "user": {
+            "id": telegram_id,
+            "username": user.username or "",
+            "first_name": user.first_name or "",
+            "last_name": user.last_name or "",
+            "photo_url": user.photo_url or "",
+        },
+    }
+    return telegram_id, {
+        "payload": payload,
+        "user": user,
+        "platform": "vk",
+        "platform_external_id": account.identity.external_id,
+        "shared_account_id": account.id,
+        "vk_app_id": policy.vk_app_id,
+        "vk_chat_delivery_requested": policy.vk_result_delivery_enabled,
+    }
+
+
+def _miniapp_link_kwargs(ctx: dict) -> dict[str, Any]:
+    """Return the authenticated surface used to create public Mini App links."""
+    return {
+        "platform": str(ctx.get("platform") or "telegram"),
+        "vk_app_id": ctx.get("vk_app_id"),
+    }
+
+
 async def _get_user_context(app: web.Application, init_data: str, start_param_fallback: Any = None) -> tuple[int, dict]:
+    if isinstance(init_data, str) and init_data.startswith("vk_session:"):
+        return await _get_vk_session_user_context(init_data)
     payload = _validate_init_data(init_data, config.BOT_TOKEN)
     telegram_user = payload["user"]
     telegram_id = int(telegram_user["id"])
+    query_id = str(payload.get("query_id") or "")
+    webstudio_session_verified = False
+    if query_id.startswith("webstudio_"):
+        # Bound to a still-active verified website session before any paid
+        # user context or legacy job can be created. The payment surface
+        # guard must only trust this server-owned proof, not the query prefix.
+        from bot.web_auth import verify_studio_bridge
+
+        await verify_studio_bridge(query_id, telegram_id)
+        webstudio_session_verified = True
     if await is_channel_subscription_required():
         result = await check_required_channel_subscription(app["bot"], telegram_id)
         if should_block_for_subscription(result):
@@ -1400,7 +1625,13 @@ async def _get_user_context(app: web.Application, init_data: str, start_param_fa
             telegram_id,
             start_param_fallback,
         )
-    return telegram_id, {"payload": payload, "user": user}
+    return telegram_id, {
+        "payload": payload,
+        "user": user,
+        "platform": "telegram",
+        "platform_external_id": telegram_id,
+        "webstudio_session_verified": webstudio_session_verified,
+    }
 
 
 async def _get_state(app: web.Application, telegram_id: int):
@@ -1558,7 +1789,9 @@ def _selected_published_image_references(
     return retained
 
 
-def _selected_private_repeat_references(task_payload: dict[str, Any]) -> list[str]:
+def _selected_private_repeat_references(
+    task_payload: dict[str, Any], *, reference_images: list[str] | None = None,
+) -> list[str]:
     """Server-only permission, independent from preview/publication visibility."""
     if (task_payload.get("type") != "image"
         or task_payload.get("status") != "completed"
@@ -1571,7 +1804,12 @@ def _selected_private_repeat_references(task_payload: dict[str, Any]) -> list[st
     sources = _source_image_references_from_task_payload(task_payload)
     resolved = [resolve_reference_source(url, sources)
                 for url in generation_repeat_reference_selection(task_payload)]
-    return [url for url in resolved if url and _is_feed_result_url_available(task_payload, url)]
+    available = [url for url in resolved if url and _is_feed_result_url_available(task_payload, url)]
+    if reference_images is None:
+        return available
+    # Replaced personal slots no longer belong to the outgoing private snapshot.
+    retained = [resolve_reference_source(url, reference_images) for url in available]
+    return [url for url in retained if url is not None]
 
 
 def _merge_private_repeat_references(task_payload: dict[str, Any], references: list[str]) -> list[str]:
@@ -1801,6 +2039,7 @@ async def _deliver_miniapp_direct_image_result(
     img_ratio: str,
     unit_cost: float,
     prompt_hidden: bool,
+    origin_platform: str = "telegram",
 ) -> None:
     """Send Mini App direct image results to Telegram chat.
 
@@ -1808,7 +2047,7 @@ async def _deliver_miniapp_direct_image_result(
     results otherwise only appear in Mini App history, which makes them hard to
     save from Telegram clients.
     """
-    if launch_result.get("status") != "done" or not launch_result.get("saved_url"):
+    if origin_platform == "vk" or launch_result.get("status") != "done" or not launch_result.get("saved_url"):
         return
     chat_probe = getattr(app["bot"], "get_chat", None)
     can_deliver = (
@@ -1839,7 +2078,9 @@ async def _deliver_miniapp_direct_image_result(
         caption += f"\n• Формат: <code>{html.escape(str(img_ratio).replace(':', '∶'))}</code>"
     caption += "\n\n🎯 Промпт скрыт" if prompt_hidden else "\n\nСоздано через Mini App"
     if saved_url:
-        caption += f"\n\n🔗 <a href='{html.escape(saved_url, quote=True)}'>Открыть оригинал</a>"
+        from bot.services.original_download import original_download_url
+
+        caption += f"\n\n📥 <a href='{html.escape(original_download_url(saved_url), quote=True)}'>Скачать оригинал</a>"
 
     try:
         if isinstance(result_bytes, (bytes, bytearray)):
@@ -1902,9 +2143,10 @@ async def _notify_miniapp_image_task_queued(
     img_service: str,
     img_ratio: str,
     unit_cost: float,
+    origin_platform: str = "telegram",
 ) -> None:
     """Notify Telegram chat when a Mini App image task enters provider queue."""
-    if launch_result.get("status") != "queued" or not launch_result.get("task_id"):
+    if origin_platform == "vk" or launch_result.get("status") != "queued" or not launch_result.get("task_id"):
         return
     if not await can_attempt_telegram_delivery(telegram_id):
         logger.info(
@@ -1966,6 +2208,7 @@ class TaskHistoryCursorError(ValueError):
 async def _fetch_recent_tasks(
     telegram_id: int, limit: int = 8, *, before_task_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    query_started = time.monotonic()
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
         older = ""
@@ -1984,7 +2227,7 @@ async def _fetch_recent_tasks(
         cursor = await db.execute(
             """
             SELECT id, task_id, type, model, duration, aspect_ratio, prompt, cost, status,
-                   result_url, result_urls, is_public_feed, is_prompt_library,
+                   result_url, result_urls, request_data, is_public_feed, is_prompt_library,
                source_feed_gen_id, feed_prompt_visible, feed_references_visible,
                feed_blurred, is_profile_visible, is_adult_content,
                completed_at, updated_at, created_at
@@ -1998,12 +2241,36 @@ async def _fetch_recent_tasks(
             tuple(params),
         )
         rows = await cursor.fetchall()
+    db_ms = (time.monotonic() - query_started) * 1000
+    media_started = time.monotonic()
 
+    # Bootstrap must not wait on synchronous S3 HEAD per recent task. Return
+    # owner-scoped stored URLs and defer remote existence checks to media reads.
+    # The bounded worker fanout preserves stable ordering and keeps formatting
+    # off the event loop; financial and privacy policy are unchanged.
+    media_limiter = asyncio.Semaphore(4)
+
+    async def resolve_media(row_data: dict[str, Any]) -> list[str]:
+        async with media_limiter:
+            return await asyncio.to_thread(
+                resolve_public_generation_result_urls,
+                row_data,
+                hydrate_local_uploads=False,
+                skip_remote_upload_probe=True,
+            )
+
+    resolved_media = await asyncio.gather(*(resolve_media(dict(row)) for row in rows))
+    media_ms = (time.monotonic() - media_started) * 1000
     tasks: list[dict[str, Any]] = []
-    for row in rows:
+    for row, result_urls in zip(rows, resolved_media):
         task_type = row["type"] or "image"
         model = row["model"] or ""
-        result_urls = _public_result_urls(dict(row))
+        layer_metadata = {}
+        if model == "seedream_55_layers":
+            try:
+                layer_metadata = json.loads(row["request_data"] or "{}")
+            except (TypeError, ValueError):
+                layer_metadata = {}
         label = (
             get_image_model_label(model)
             if task_type == "image"
@@ -2020,6 +2287,10 @@ async def _fetch_recent_tasks(
                 "status": _public_task_status(row),
                 "result_url": result_urls[0] if result_urls else None,
                 "result_urls": result_urls,
+                "layers_archive_url": (
+                    layer_metadata.get("seedream55_layers_archive_url")
+                    if model == "seedream_55_layers" else None
+                ),
                 "media_unavailable": bool((row["status"] or "") == "completed" and not result_urls),
                 "created_at": row["created_at"],
                 "prompt_preview": "" if _task_prompt_hidden(row) else _task_preview(row["prompt"]),
@@ -2037,6 +2308,17 @@ async def _fetch_recent_tasks(
                 "feed_id": row["id"],
                 "cost": row["cost"] or 0,
             }
+        )
+    total_ms = (time.monotonic() - query_started) * 1000
+    if total_ms >= 1000:
+        logger.warning(
+            "Mini App recent_tasks slow: total_ms=%.1f db_ms=%.1f "
+            "media_ms=%.1f format_ms=%.1f count=%d",
+            total_ms,
+            db_ms,
+            media_ms,
+            max(0.0, total_ms - db_ms - media_ms),
+            len(rows),
         )
     return tasks
 
@@ -2246,6 +2528,10 @@ async def _launch_video_generation_task(
     video_repeat_contract_version: int | None = None,
     _launch_observation: dict[str, Any] | None = None,
     billing_quote: VideoQuote | None = None,
+    origin_platform: str = "telegram",
+    origin_vk_user_id: int | None = None,
+    origin_account_id: str | None = None,
+    vk_chat_delivery_requested: bool = False,
 ) -> dict[str, Any]:
     if model in {"wan_3_prime", "wan_3"}:
         raise ValueError("Wan requires its validated quote and idempotent lifecycle; open the Wan editor")
@@ -2262,6 +2548,12 @@ async def _launch_video_generation_task(
             video_references,
         )
     cost = billing_quote.cost
+    origin_metadata = generation_origin_metadata(
+        origin_platform=origin_platform,
+        origin_vk_user_id=origin_vk_user_id,
+        origin_account_id=origin_account_id,
+        vk_chat_delivery_requested=vk_chat_delivery_requested,
+    )
     reserved_task_id = (_launch_observation or {}).get("receipt_task_id")
 
     async def persist_generation_task(*args, **kwargs):
@@ -2505,6 +2797,7 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
                 "charged": billing_quote.charge_cost > 0,
@@ -2592,6 +2885,7 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
                 "charged": billing_quote.charge_cost > 0,
@@ -2626,7 +2920,10 @@ async def _launch_video_generation_task(
             parent_generation_id=parent_generation_id,
             action_type=action_type,
         )
-        await complete_video_task(asset_id, asset_id)
+        if origin_platform == "vk":
+            await complete_task_in_app(asset_id, asset_id)
+        else:
+            await complete_video_task(asset_id, asset_id)
         return {
             "status": "done",
             "task_id": asset_id,
@@ -2648,12 +2945,13 @@ async def _launch_video_generation_task(
         prompt=prompt,
         cost=billing_quote.charge_cost,
         request_data={
-                **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+            **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+            **origin_metadata,
             "source": "miniapp",
-                "billing_quote": billing_quote.to_dict(),
-                "charged": billing_quote.charge_cost > 0,
-                "admin_free": billing_quote.charge_cost == 0,
-                "refund_on_failure": billing_quote.charge_cost > 0,
+            "billing_quote": billing_quote.to_dict(),
+            "charged": billing_quote.charge_cost > 0,
+            "admin_free": billing_quote.charge_cost == 0,
+            "refund_on_failure": billing_quote.charge_cost > 0,
             "v_type": generation_type,
             "v_model": model,
             "v_image_url": image_url,
@@ -2698,7 +2996,10 @@ async def _launch_video_generation_task(
 
     if result_status == "done":
         saved_url = _save_uploaded_file_lazy(bytes(result), "mp4")
-        await complete_video_task(local_task_id, saved_url)
+        if origin_platform == "vk":
+            await complete_task_in_app(local_task_id, saved_url)
+        else:
+            await complete_video_task(local_task_id, saved_url)
         return {
             "status": "done",
             "task_id": local_task_id,
@@ -3292,6 +3593,8 @@ def _miniapp_client_log_level(compact: dict[str, Any]) -> str:
     status = _miniapp_client_log_number(compact.get("status")) or 0
     if event in _MINIAPP_CLIENT_DEBUG_EVENTS:
         return "debug"
+    if event == "upload-file-complete":
+        return "info"
     if event in _MINIAPP_CLIENT_RESPONSE_EVENTS and 200 <= status < 400:
         return "info"
     return "warning"
@@ -3329,6 +3632,14 @@ async def miniapp_client_log(request: web.Request) -> web.Response:
                              if str(payload.get("upload_stage") or "") in {"read", "cleanup", "init", "chunk", "complete"} else ""),
             "error_code": _miniapp_client_log_text(payload.get("error_code"), 80),
             "file_kind": _miniapp_client_log_text(payload.get("file_kind"), 80),
+            # Only stable slot keys and safe exception class names survive into logs.
+            # Never serialize uploaded files, arbitrary server URLs or client exceptions.
+            "diagnostic_context": (str(payload.get("diagnostic_context") or "")
+                if re.fullmatch(r"repeat-video:(?:image|video)-[0-9]{1,2}", str(payload.get("diagnostic_context") or ""))
+                else ""),
+            "error_name": (str(payload.get("error_name") or "")
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", str(payload.get("error_name") or ""))
+                else ""),
             "file_name": _miniapp_client_log_text(payload.get("file_name"), 200),
             "file_type": _miniapp_client_log_text(payload.get("file_type"), 120),
             "file_size": _miniapp_client_log_number(payload.get("file_size")),
@@ -3348,29 +3659,60 @@ async def miniapp_client_log(request: web.Request) -> web.Response:
 
 
 async def miniapp_bootstrap(request: web.Request) -> web.Response:
+    started_at = time.monotonic()
+    stages_ms: dict[str, float] = {}
+
+    async def measured(stage: str, pending):
+        stage_started = time.monotonic()
+        try:
+            return await pending
+        finally:
+            stages_ms[stage] = round(
+                (time.monotonic() - stage_started) * 1000, 1
+            )
+
     try:
-        body = await _miniapp_payload(request)
+        body = await measured("payload", _miniapp_payload(request))
         init_data = body.get("init_data", "")
-        telegram_id, ctx = await _get_user_context(request.app, init_data, body.get("start_param_fallback"))
+        telegram_id, ctx = await measured(
+            "actor_context",
+            _get_user_context(request.app, init_data, body.get("start_param_fallback")),
+        )
         # Private request state comes only from the authenticated actor. Later
         # model metadata wrappers reuse it without a shared per-user cache.
-        tariff = await creator_tariff_display.get_actor_tariff(telegram_id)
+        tariff = await measured(
+            "tariff", creator_tariff_display.get_actor_tariff(telegram_id)
+        )
         request._creator_tariff = tariff
         user = ctx["user"]
         telegram_user = ctx["payload"]["user"]
-        me = await _cached_bot_me(request.app)
+        me = await measured("bot_identity", _cached_bot_me(request.app))
+        link_kwargs = _miniapp_link_kwargs(ctx)
+        can_build_platform_link = bool(me.username) or link_kwargs["platform"] == "vk"
         profile_link = (
-            build_profile_link(me.username, user.referral_code)
-            if me.username and user.referral_code
+            build_profile_link(me.username, user.referral_code, **link_kwargs)
+            if user.referral_code and can_build_platform_link
             else config.mini_app_url
         )
         referral_link = (
-            build_referral_link(me.username, user.referral_code)
-            if me.username and user.referral_code
+            build_referral_link(me.username, user.referral_code, **link_kwargs)
+            if user.referral_code and can_build_platform_link
             else config.mini_app_url
         )
-        recent_tasks = await _fetch_recent_tasks(telegram_id)
-        partner_stats = await get_partner_overview(telegram_id)
+        recent_tasks = await measured(
+            "recent_tasks", _fetch_recent_tasks(telegram_id)
+        )
+        prompt_repeat_stats = await measured(
+            "repeat_balance", get_miniapp_prompt_repeat_snapshot(user)
+        )
+        from bot.model_catalog_service import native_model_metadata
+
+        catalog = native_model_metadata(
+            tariff=tariff,
+            is_admin=config.is_admin(telegram_id),
+            kling4_public=kling4_public_enabled,
+            kling4_entry=kling4_catalog_entry,
+        )
         data = {
             "ok": True,
             "telegram_id": telegram_id,
@@ -3384,72 +3726,65 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             "referral_link": referral_link,
             "channel_url": user.channel_url or "",
             "prompt_repeat_balance_rub": float(
-                partner_stats.get("prompt_repeat_balance_rub", 0) or 0
+                prompt_repeat_stats.get("prompt_repeat_balance_rub", 0) or 0
             ),
             "prompt_repeat_total_rub": float(
-                partner_stats.get("prompt_repeat_total_rub", 0) or 0
+                prompt_repeat_stats.get("prompt_repeat_total_rub", 0) or 0
             ),
             "bot_username": me.username,
+            "support_contact": str(preset_manager.get_price_config().get("support_contact") or "").strip(),
             "username": me.username,
-            "telegram_chat_available": await can_attempt_telegram_delivery(telegram_id),
-            "telegram_bot_start_required": await needs_telegram_bot_start(telegram_id),
+            "telegram_chat_available": await measured(
+                "delivery_status", can_attempt_telegram_delivery(telegram_id)
+            ),
+            "telegram_bot_start_required": await measured(
+                "bot_start_status", needs_telegram_bot_start(telegram_id)
+            ),
             "mini_app_url": config.mini_app_url,
             "is_admin": config.is_admin(telegram_id),
+            "astro_facts_enabled": (
+                ctx.get("platform") == "telegram"
+                and not ctx.get("webstudio_session_verified")
+                and os.getenv("ASTRO_PUBLIC_FACTS_ENABLED", "0") == "1"
+            ),
             "actions": sorted(ACTIONS.keys()),
             "payment_packages": [
                 _payment_package_payload(package)
                 for package in preset_manager.get_packages()
             ],
-            "image_models": [
-                creator_tariff_display.price_image_model_metadata(
-                    item,
-                    tariff=tariff,
-                )
-                for item in IMAGE_MODELS
-            ],
-            "video_models": [
-                creator_tariff_display.price_video_model_metadata({
-                    **item,
-                    "costs": {
-                        str(duration): preset_manager.get_video_cost(
-                            item["id"], duration
-                        )
-                        for duration in item["durations"]
-                    },
-                    "quality_costs": preset_manager.get_video_quality_costs(
-                        item["id"]
-                    ),
-                    **(
-                        {
-                            "omni_audio_cost": preset_manager.get_video_cost(
-                                "gemini_omni_audio", 6
-                            ),
-                            "omni_character_cost": preset_manager.get_video_cost(
-                                "gemini_omni_character", 6
-                            ),
-                        }
-                        if item["id"] == "gemini_omni"
-                        else {}
-                    ),
-                }, tariff=tariff)
-                for item in VIDEO_MODELS
-            ] + (
-                [kling4_catalog_entry()]
-                if config.is_admin(telegram_id) or kling4_public_enabled()
-                else []
-            ),
+            "image_models": catalog["image_models"],
+            "video_models": catalog["video_models"],
             "recent_tasks": recent_tasks,
             "saved_references": [
                 _saved_reference_payload(item)
-                for item in await list_saved_references(telegram_id, limit=24)
+                for item in await measured(
+                    "saved_references", list_saved_references(telegram_id, limit=24)
+                )
             ],
-            "notifications": await get_and_clear_miniapp_notifications(telegram_id),
+            "notifications": await measured(
+                "notifications", get_and_clear_miniapp_notifications(telegram_id)
+            ),
         }
         # Telegram-authenticated bootstrap bypasses browser-auth middleware.
         # Apply the same recipe boundary to its recent task history as detail.
         from .trend_task_privacy import sanitize_task_api_payload
 
-        return web.json_response(await sanitize_task_api_payload(data), headers={"Cache-Control": "no-store"})
+        safe_data = await measured("task_privacy", sanitize_task_api_payload(data))
+        total_ms = round((time.monotonic() - started_at) * 1000, 1)
+        try:
+            slow_ms = max(
+                0.0, float(os.getenv("MINIAPP_BOOTSTRAP_SLOW_LOG_MS", "2500"))
+            )
+        except (TypeError, ValueError):
+            slow_ms = 2500.0
+        if total_ms >= slow_ms:
+            logger.warning(
+                "Mini App bootstrap slow: platform=%s total_ms=%.1f stages_ms=%s",
+                str(ctx.get("platform") or "telegram"),
+                total_ms,
+                stages_ms,
+            )
+        return web.json_response(safe_data, headers={"Cache-Control": "no-store"})
     except Exception as e:
         return _miniapp_error_response(
             e,
@@ -3472,8 +3807,6 @@ async def miniapp_write_access(request: web.Request) -> web.Response:
             body.get("init_data", ""),
             body.get("start_param_fallback"),
         )
-        await mark_telegram_chat_available(telegram_id)
-
         confirmation_sent = False
         needs_bot_start = False
         try:
@@ -3482,7 +3815,7 @@ async def miniapp_write_access(request: web.Request) -> web.Response:
                 "✅ Готово! Теперь результаты фото и видео из NEUROMIX будут приходить сюда.",
             )
             confirmation_sent = True
-        except Exception as exc:  # noqa: BLE001 - permission proof is best-effort
+        except Exception as exc:  # noqa: BLE001 - keep unconfirmed consent retryable
             from bot.services.delivery_state import terminal_telegram_delivery_reason
 
             reason = terminal_telegram_delivery_reason(exc)
@@ -3501,10 +3834,25 @@ async def miniapp_write_access(request: web.Request) -> web.Response:
                     type(exc).__name__,
                 )
 
+        if confirmation_sent:
+            # Telegram has already delivered the message. Retry only this
+            # idempotent DB write after a broken connection; never replay send.
+            try:
+                await mark_telegram_chat_available(telegram_id)
+            except Exception as exc:
+                if database_error_response(exc) is None:
+                    raise
+                logger.warning(
+                    "Mini App write access proof persistence retry: telegram_id=%s error=%s",
+                    telegram_id,
+                    type(exc).__name__,
+                )
+                await mark_telegram_chat_available(telegram_id)
+
         return web.json_response(
             {
                 "ok": True,
-                "chat_available": not needs_bot_start,
+                "chat_available": confirmation_sent,
                 "confirmation_sent": confirmation_sent,
                 "needs_bot_start": needs_bot_start,
             }
@@ -3570,7 +3918,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
         _ = telegram_id
 
         if file_kind == "repeat_choice_image" and not _repeat_personalization_allowed(telegram_id):
-            return web.json_response({"ok": False, "error": "Доступно только администраторам"}, status=403)
+            return web.json_response({"ok": False, "error": "Загрузка вариантов сейчас недоступна. Попробуйте позже."}, status=403)
 
         if file_kind not in FILE_KIND_MAP:
             return web.json_response(
@@ -3686,6 +4034,11 @@ async def miniapp_upload(request: web.Request) -> web.Response:
         )
 
 
+def _new_miniapp_order_id(telegram_id: int, package_id: str) -> str:
+    """Unique order ID preserving the {user}_{nonce}_{package} parser contract."""
+    return f"{telegram_id}_{int(time.time() * 1000)}{uuid4().hex}_{package_id}"
+
+
 async def miniapp_create_payment(request: web.Request) -> web.Response:
     """Create a payment for a selected package from the mini-app."""
     try:
@@ -3713,6 +4066,9 @@ async def miniapp_create_payment(request: web.Request) -> web.Response:
             )
 
         telegram_id, ctx = await _get_user_context(request.app, init_data, body.get("start_param_fallback"))
+        provider_denied = vk_payment_provider_denied(ctx, raw_provider)
+        if provider_denied is not None:
+            return provider_denied
         user = ctx["user"]
 
         package = preset_manager.get_package(package_id)
@@ -3721,7 +4077,7 @@ async def miniapp_create_payment(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Package not found"}, status=404
             )
 
-        order_id = f"{telegram_id}_{int(time.time() * 1000)}_{package_id}"
+        order_id = _new_miniapp_order_id(telegram_id, str(package_id))
         promo = (
             await get_promo_code_by_code(promo_code, active_only=True)
             if promo_code
@@ -3836,7 +4192,7 @@ async def miniapp_create_payment(request: web.Request) -> web.Response:
                     status=500,
                 )
 
-            await create_transaction(
+            created = await create_transaction(
                 order_id=order_id,
                 user_id=user.id,
                 payment_id=payment_id,
@@ -3848,6 +4204,12 @@ async def miniapp_create_payment(request: web.Request) -> web.Response:
                 promo_code=promo.code if promo and promo_bonus > 0 else None,
                 promo_bonus_credits=promo_bonus,
             )
+            if not created:
+                logger.error("Mini App Lava invoice has no persisted order order_id=%s", order_id)
+                return web.json_response(
+                    {"ok": False, "error": "Не удалось сохранить платёж. Попробуйте ещё раз."},
+                    status=503,
+                )
 
             return web.json_response(
                 {
@@ -4091,9 +4453,15 @@ async def miniapp_prompt_link(request: web.Request) -> web.Response:
         if not (prompt["status"] == "approved" and prompt["is_public"]) and prompt["author_id"] != user.id:
             return web.json_response({"ok": False, "error": "Промпт недоступен"}, status=403)
         me = await request.app["bot"].get_me()
+        link_kwargs = _miniapp_link_kwargs(ctx)
         link = (
-            build_prompt_link(me.username, prompt_id, user.referral_code)
-            if me.username
+            build_prompt_link(
+                me.username,
+                prompt_id,
+                user.referral_code,
+                **link_kwargs,
+            )
+            if me.username or link_kwargs["platform"] == "vk"
             else config.mini_app_url
         )
         return web.json_response({"ok": True, "prompt": prompt, "link": link})
@@ -4365,6 +4733,8 @@ def _miniapp_profile_payload(
     *,
     viewer_user_id: int | None = None,
     feed_summary: dict[str, int] | None = None,
+    platform: str = "telegram",
+    vk_app_id: int | None = None,
 ) -> dict[str, Any]:
     referral_code = str(getattr(author, "referral_code", "") or "").strip().upper()
     username = str(getattr(author, "username", "") or "").strip().lstrip("@")
@@ -4374,14 +4744,16 @@ def _miniapp_profile_payload(
     if not display_name:
         display_name = username or f"user_{getattr(author, 'telegram_id', '') or getattr(author, 'id', '')}"
 
+    link_kwargs = {"platform": platform, "vk_app_id": vk_app_id}
+    can_build_platform_link = bool(bot_username) or platform == "vk"
     profile_link = (
-        build_profile_link(bot_username, referral_code)
-        if bot_username and referral_code
+        build_profile_link(bot_username, referral_code, **link_kwargs)
+        if referral_code and can_build_platform_link
         else config.mini_app_url
     )
     referral_link = (
-        build_referral_link(bot_username, referral_code)
-        if bot_username and referral_code
+        build_referral_link(bot_username, referral_code, **link_kwargs)
+        if referral_code and can_build_platform_link
         else config.mini_app_url
     )
     summary = feed_summary or {}
@@ -4442,6 +4814,7 @@ async def miniapp_profile_feed(request: web.Request) -> web.Response:
             me.username or "",
             viewer_user_id=ctx["user"].id,
             feed_summary=feed_summary,
+            **_miniapp_link_kwargs(ctx),
         )
         return await creator_tariff_display.priced_feed_response({"ok": True, "profile": profile, "feed": feed}, telegram_id)
     except Exception as e:
@@ -4526,9 +4899,15 @@ async def miniapp_generation_share(request: web.Request) -> web.Response:
             logger.exception("Failed to invalidate feed caches after Mini App publish")
         me = await request.app["bot"].get_me()
         author_referral_code = str(card.get("author_referral_code") or "").strip().upper()
+        link_kwargs = _miniapp_link_kwargs(ctx)
         publication_link = (
-            build_feed_link(me.username, card["id"], author_referral_code)
-            if me.username
+            build_feed_link(
+                me.username,
+                card["id"],
+                author_referral_code,
+                **link_kwargs,
+            )
+            if me.username or link_kwargs["platform"] == "vk"
             else config.mini_app_url
         )
         card["publication_link"] = publication_link
@@ -4635,26 +5014,36 @@ async def miniapp_feed_share(request: web.Request) -> web.Response:
         # still identifies the original creator for repeat/royalty accounting.
         sharer_referral_code = str(getattr(ctx["user"], "referral_code", "") or "").strip().upper()
         is_image_feed_item = str(card.get("gen_type") or "").strip().lower() == "image"
-        post_link = (
-            build_feed_bot_link(me.username, card["id"], sharer_referral_code)
-            if me.username
-            else config.mini_app_url
-        )
-        repeat_link = (
-            build_remix_bot_link(me.username, card["id"], sharer_referral_code)
-            if me.username and is_image_feed_item
-            else post_link
-        )
+        link_kwargs = _miniapp_link_kwargs(ctx)
+        can_build_platform_link = bool(me.username) or link_kwargs["platform"] == "vk"
         miniapp_post_link = (
-            build_feed_link(me.username, card["id"], sharer_referral_code)
-            if me.username
+            build_feed_link(
+                me.username, card["id"], sharer_referral_code, **link_kwargs
+            )
+            if can_build_platform_link
             else config.mini_app_url
         )
         miniapp_repeat_link = (
-            build_remix_link(me.username, card["id"], sharer_referral_code)
-            if me.username and is_image_feed_item
+            build_remix_link(
+                me.username, card["id"], sharer_referral_code, **link_kwargs
+            )
+            if is_image_feed_item and can_build_platform_link
             else miniapp_post_link
         )
+        if ctx.get("platform") == "vk":
+            post_link = miniapp_post_link
+            repeat_link = miniapp_repeat_link
+        else:
+            post_link = (
+                build_feed_bot_link(me.username, card["id"], sharer_referral_code)
+                if me.username
+                else config.mini_app_url
+            )
+            repeat_link = (
+                build_remix_bot_link(me.username, card["id"], sharer_referral_code)
+                if me.username and is_image_feed_item
+                else post_link
+            )
         logger.info("Feed share link issued by %s for feed %s", telegram_id, card["id"])
         preferred_link = repeat_link if is_image_feed_item else post_link
         return await creator_tariff_display.priced_feed_response(
@@ -4825,7 +5214,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         source_task = (await recipe_privacy_rows([source_task]))[0]
         source_prompt = str(source_task.get("prompt") or "").strip()
         if not source_prompt:
-            return web.json_response({"ok": False, "error": "У исходной генерации нет prompt"}, status=400)
+            return web.json_response({"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400)
 
         img_service = str(body.get("img_service") or body.get("model") or source.get("model") or "banana_pro")
         img_ratio = str(body.get("img_ratio") or source.get("aspect_ratio") or "1:1")
@@ -4854,6 +5243,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         try:
             source_prompt = await _repeat_personalized_source_prompt(
                 int(source["id"]), source_prompt, body, telegram_id=telegram_id, image_references=references, image_model=img_service,
+                image_source_references=_source_image_references_from_task_payload(source_task),
             )
         except RepeatPersonalizationAccessError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=403)
@@ -4870,6 +5260,10 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             len(references),
         )
         img_quality = str(body.get("img_quality", "2K"))
+        img_output_format = str(body.get("img_output_format", "png"))
+        img_background = str(body.get("img_background", "auto"))
+        img_layers_max_images = body.get("img_layers_max_images", 30)
+        img_layers_text_recognition = body.get("img_layers_text_recognition", False)
         img_nsfw_checker = bool(body.get("img_nsfw_checker", False))
         nsfw_enabled = bool(body.get("nsfw_enabled", False))
 
@@ -4880,6 +5274,25 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             return web.json_response(
                 {"ok": False, "error": "Добавьте своё фото или референс для повтора"}, status=400,
             )
+        if img_service in {"seedream_55", "seedream_55_layers"}:
+            from bot.services.seedream55_service import (
+                BACKGROUNDS,
+                FORMATS,
+                RATIOS,
+                SIZES,
+            )
+            if (img_quality not in SIZES
+                or img_output_format not in FORMATS
+                or img_background not in BACKGROUNDS
+                or (img_background == "transparent" and img_output_format != "png")
+                or (img_service == "seedream_55" and img_ratio not in RATIOS | ({"auto"} if references else set()))
+                or type(img_layers_max_images) is not int
+                or not 2 <= img_layers_max_images <= 100
+                or type(img_layers_text_recognition) is not bool):
+                return web.json_response({"ok": False, "error": "Некорректные параметры Seedream 5.5"}, status=400)
+            if (img_service == "seedream_55" and len(prompt) > 5000) or (
+                img_service == "seedream_55_layers" and len(prompt) > 2000):
+                return web.json_response({"ok": False, "error": "Слишком длинный промпт"}, status=400)
         if model_meta["requires_reference"] and not references:
             return web.json_response({"ok": False, "error": "Для этой модели нужен референс"}, status=400)
         if len(references) > model_meta["max_references"]:
@@ -4912,6 +5325,8 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             telegram_id,
             img_service,
             img_quality,
+            reference_count=len(references),
+            max_images=img_layers_max_images,
         )
         is_admin = config.is_admin(telegram_id)
         if not is_admin and not await check_can_afford(telegram_id, unit_cost):
@@ -4928,12 +5343,20 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         launch_result = await _start_image_generation_task_lazy(
             user=user,
             telegram_id=telegram_id,
+            origin_platform=ctx.get("platform") or "telegram",
+            origin_vk_user_id=ctx.get("platform_external_id") if ctx.get("platform") == "vk" else None,
+            origin_account_id=ctx.get("shared_account_id") if ctx.get("platform") == "vk" else None,
+            vk_chat_delivery_requested=ctx.get("vk_chat_delivery_requested") is True,
             img_service=img_service,
             prompt=prompt,
             img_ratio=img_ratio,
             reference_images=references,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            img_output_format=img_output_format,
+            img_background=img_background,
+            img_layers_max_images=img_layers_max_images,
+            img_layers_text_recognition=img_layers_text_recognition,
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=(config.kie_notification_url if config.WEBHOOK_HOST else None),
@@ -4943,7 +5366,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             private_repeat_permission_source_id=int(source["id"]),
             parent_generation_id=int(source["id"]),
             action_type="remix",
-            private_repeat_reference_images=_selected_private_repeat_references(source_task),
+            private_repeat_reference_images=_selected_private_repeat_references(source_task, reference_images=references),
         )
 
         if launch_result["status"] == "failed":
@@ -4958,6 +5381,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=ctx.get("platform") or "telegram",
             img_service=img_service,
             img_ratio=img_ratio,
             unit_cost=unit_cost,
@@ -4967,6 +5391,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=ctx.get("platform") or "telegram",
             img_service=img_service,
             img_ratio=img_ratio,
             unit_cost=unit_cost,
@@ -5051,7 +5476,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             source_prompt = str(source_feed_payload.get("prompt") or "").strip()
             if not source_prompt:
                 return web.json_response(
-                    {"ok": False, "error": "У исходной генерации нет prompt"},
+                    {"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"},
                     status=400,
                 )
             # Use the same owner/foreign recipe assembly as the feed remix API.
@@ -5077,6 +5502,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 source_prompt = await _repeat_personalized_source_prompt(
                     int(source_feed_gen_id), source_prompt, body, telegram_id=telegram_id, image_references=references,
                     image_model=str(body.get("img_service") or source_feed_task.get("model") or "banana_pro"),
+                    image_source_references=_source_image_references_from_task_payload(source_feed_payload),
                 )
             except RepeatPersonalizationAccessError as exc:
                 return web.json_response({"ok": False, "error": str(exc)}, status=403)
@@ -5103,6 +5529,10 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             or "1:1"
         )
         img_quality = str(body.get("img_quality", "2K"))
+        img_output_format = str(body.get("img_output_format", "png"))
+        img_background = str(body.get("img_background", "auto"))
+        img_layers_max_images = body.get("img_layers_max_images", 30)
+        img_layers_text_recognition = body.get("img_layers_text_recognition", False)
         img_nsfw_checker = bool(body.get("img_nsfw_checker", False))
         nsfw_enabled = bool(body.get("nsfw_enabled", False))
 
@@ -5116,7 +5546,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 )
             prompt = str(prompt_source["prompt_text"]).strip()
 
-        if not prompt:
+        if not prompt and str(body.get("img_service") or "") != "seedream_55_layers":
             return web.json_response(
                 {"ok": False, "error": "Введите промпт для генерации фото"},
                 status=400,
@@ -5131,6 +5561,25 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        if img_service in {"seedream_55", "seedream_55_layers"}:
+            from bot.services.seedream55_service import (
+                BACKGROUNDS,
+                FORMATS,
+                RATIOS,
+                SIZES,
+            )
+            if (img_quality not in SIZES
+                or img_output_format not in FORMATS
+                or img_background not in BACKGROUNDS
+                or (img_background == "transparent" and img_output_format != "png")
+                or (img_service == "seedream_55" and img_ratio not in RATIOS | ({"auto"} if references else set()))
+                or type(img_layers_max_images) is not int
+                or not 2 <= img_layers_max_images <= 100
+                or type(img_layers_text_recognition) is not bool):
+                return web.json_response({"ok": False, "error": "Некорректные параметры Seedream 5.5"}, status=400)
+            if (img_service == "seedream_55" and len(prompt) > 5000) or (
+                img_service == "seedream_55_layers" and len(prompt) > 2000):
+                return web.json_response({"ok": False, "error": "Слишком длинный промпт"}, status=400)
         if model_meta["requires_reference"] and not references:
             return web.json_response(
                 {"ok": False, "error": "Для этой модели нужен хотя бы один исходник"},
@@ -5168,6 +5617,8 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             telegram_id,
             img_service,
             img_quality,
+            reference_count=len(references),
+            max_images=img_layers_max_images,
         )
         is_admin = config.is_admin(telegram_id)
         if not is_admin and not await check_can_afford(telegram_id, unit_cost):
@@ -5189,12 +5640,20 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
         launch_result = await _start_image_generation_task_lazy(
             user=user,
             telegram_id=telegram_id,
+            origin_platform=ctx.get("platform") or "telegram",
+            origin_vk_user_id=ctx.get("platform_external_id") if ctx.get("platform") == "vk" else None,
+            origin_account_id=ctx.get("shared_account_id") if ctx.get("platform") == "vk" else None,
+            vk_chat_delivery_requested=ctx.get("vk_chat_delivery_requested") is True,
             img_service=img_service,
             prompt=prompt,
             img_ratio=img_ratio,
             reference_images=references,
             unit_cost=unit_cost,
             img_quality=img_quality,
+            img_output_format=img_output_format,
+            img_background=img_background,
+            img_layers_max_images=img_layers_max_images,
+            img_layers_text_recognition=img_layers_text_recognition,
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=(config.kie_notification_url if config.WEBHOOK_HOST else None),
@@ -5204,7 +5663,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             parent_generation_id=(immediate_parent_id if source_feed_gen_id else None),
             action_type=("remix" if source_feed_gen_id else None),
             private_repeat_reference_images=(
-                _selected_private_repeat_references(source_feed_payload) if source_feed_gen_id else []
+                _selected_private_repeat_references(source_feed_payload, reference_images=references) if source_feed_gen_id else []
             ),
         )
 
@@ -5224,6 +5683,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=ctx.get("platform") or "telegram",
             img_service=img_service,
             img_ratio=img_ratio,
             unit_cost=unit_cost,
@@ -5232,6 +5692,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=ctx.get("platform") or "telegram",
             img_service=img_service,
             img_ratio=img_ratio,
             unit_cost=unit_cost,
@@ -5781,6 +6242,7 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
             **({"video_repeat_contract_version": 1} if getattr(request, "_video_repeat_authorization", None) else {}),
             telegram_id=telegram_id,
             user=user,
+            **generation_origin_from_context(ctx),
             model=effective_model,
             billing_quote=billing_quote,
             prompt=prompt,
@@ -5967,20 +6429,29 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
         body = await request.json()
         init_data = body.get("init_data", "")
 
-        telegram_id, _ctx = await _get_user_context(request.app, init_data, body.get("start_param_fallback"))
+        telegram_id, ctx = await _get_user_context(
+            request.app,
+            init_data,
+            body.get("start_param_fallback"),
+        )
         stats = await get_partner_overview(telegram_id)
         user = await get_or_create_user(telegram_id)
         me = await request.app["bot"].get_me()
 
+        link_kwargs = _miniapp_link_kwargs(ctx)
         referral_link = (
-            build_referral_link(me.username, user.referral_code)
+            build_referral_link(me.username, user.referral_code, **link_kwargs)
             if user.referral_code
             else ""
         )
         referral_bot_link_str = (
-            build_referral_bot_link(me.username, user.referral_code)
-            if user.referral_code
-            else ""
+            referral_link
+            if ctx.get("platform") == "vk"
+            else (
+                build_referral_bot_link(me.username, user.referral_code)
+                if user.referral_code
+                else ""
+            )
         )
 
         return web.json_response(
@@ -5989,6 +6460,7 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
                 "is_partner": bool(stats.get("is_partner")),
                 "percent": stats["percent"],
                 "level2_percent": stats["level2_percent"],
+                "level2_has_branch_overrides": bool(stats.get("level2_has_branch_overrides")),
                 "referrals_count": int(stats.get("referrals_count", 0) or 0),
                 "balance_rub": float(stats.get("balance_rub", 0) or 0),
                 "prompt_repeat_balance_rub": float(
@@ -6341,6 +6813,18 @@ def setup_miniapp_routes(app: web.Application):
     app.middlewares.insert(0, _miniapp_cors_middleware)
     app.middlewares.append(_miniapp_api_json_errors)
 
+    # Optional platform-native dispatch uses the exact SAME Mini App routes.
+    # Remains an inert pass-through unless every VK adapter is registered and
+    # VK_FULL_APP_PARITY_ENABLED is enabled. Telegram remains unchanged.
+    from bot.shared_accounts.gateway import vk_miniapp_gateway
+    from bot.shared_accounts.native_bootstrap import VkNativeAppAdapter
+    from bot.shared_accounts.native_tasks import VkNativeTasksAdapter
+
+    app['vk_native_tasks_adapter'] = VkNativeTasksAdapter()
+    # Incremental VK actor bootstrap + tasks; full 10-domain readiness still OFF.
+    app['vk_full_app_adapter'] = VkNativeAppAdapter(tasks=app['vk_native_tasks_adapter'])
+    app.middlewares.append(vk_miniapp_gateway(miniapp_root))
+
     # miniapp_static_mount_v1
     from pathlib import Path as _MiniAppPath
 
@@ -6411,6 +6895,8 @@ def setup_miniapp_routes(app: web.Application):
     setup_wan3_prime_routes(app, miniapp_root)
     from bot.trend_catalog_api import setup_trend_catalog_routes
     setup_trend_catalog_routes(app, miniapp_root)
+    from bot.astro_api import setup_astro_routes
+    setup_astro_routes(app, miniapp_root)
     app.router.add_post(miniapp_root + "/api/bootstrap", miniapp_bootstrap)
     app.router.add_post(miniapp_root + "/api/write-access", miniapp_write_access)
     app.router.add_post(miniapp_root + "/api/client-log", miniapp_client_log)

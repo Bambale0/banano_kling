@@ -13,10 +13,17 @@ load_project_env()
 class Config:
     # Telegram
     BOT_TOKEN: str = os.getenv("BOT_TOKEN", "")
+    # OIDC Client ID from BotFather; defaults to the numeric ID embedded in BOT_TOKEN.
+    TELEGRAM_OIDC_CLIENT_ID: str = os.getenv("TELEGRAM_OIDC_CLIENT_ID", "")
+    # Transport secret only; community/routing policy belongs to audited controls.
+    VK_GROUP_TOKEN: str = field(default_factory=lambda: os.getenv("VK_GROUP_TOKEN", ""), repr=False)
+    VK_GROUP_TOKEN_COMMUNITY_ID: str = os.getenv("VK_GROUP_TOKEN_COMMUNITY_ID", "")
     TELEGRAM_TRANSIENT_MAX_ATTEMPTS: int = int(os.getenv("TELEGRAM_TRANSIENT_MAX_ATTEMPTS", "3"))
     TELEGRAM_RETRY_AFTER_MAX_SECONDS: int = int(os.getenv("TELEGRAM_RETRY_AFTER_MAX_SECONDS", "30"))
     REDIS_OPERATION_TIMEOUT_SECONDS: float = float(os.getenv("REDIS_OPERATION_TIMEOUT_SECONDS", "3"))
     REDIS_RECOVERY_INTERVAL_SECONDS: float = float(os.getenv("REDIS_RECOVERY_INTERVAL_SECONDS", "5"))
+    TELEGRAM_WEBHOOK_QUEUE_WARN_MS: float = float(os.getenv("TELEGRAM_WEBHOOK_QUEUE_WARN_MS", "1000"))
+    TELEGRAM_HANDLER_SLOW_WARN_MS: float = float(os.getenv("TELEGRAM_HANDLER_SLOW_WARN_MS", "5000"))
 
     # T-Bank (legacy)
     TBANK_TERMINAL_KEY: str = os.getenv("TBANK_TERMINAL_KEY", "")
@@ -88,6 +95,9 @@ class Config:
     LAVA_OFFER_ID_BUSINESS: str = os.getenv("LAVA_OFFER_ID_BUSINESS", "")
     LAVA_WEBHOOK_SECRET: str = os.getenv("LAVA_WEBHOOK_SECRET", "")
     LAVA_PENDING_TTL_HOURS: int = int(os.getenv("LAVA_PENDING_TTL_HOURS", "24"))
+    LAVA_INVOICE_LIST_TIMEOUT_SECONDS: float = float(
+        os.getenv("LAVA_INVOICE_LIST_TIMEOUT_SECONDS", "30")
+    )
 
     # AI Services API Keys
     NANOBANANA_API_KEY: str = os.getenv("NANOBANANA_API_KEY", "")
@@ -243,8 +253,59 @@ class Config:
     R2_ENDPOINT: str = os.getenv("R2_ENDPOINT", "")
     R2_BUCKET_NAME: str = os.getenv("R2_BUCKET_NAME", "")
 
+    # Canonical reference and generated-media storage. ``local`` preserves the
+    # historical static/uploads behavior; ``s3`` targets Selectel or another
+    # explicitly configured S3-compatible endpoint.
+    MEDIA_STORAGE_BACKEND: str = (
+        os.getenv("MEDIA_STORAGE_BACKEND", "local").strip().lower()
+    )
+    MEDIA_S3_ENDPOINT: str = os.getenv("MEDIA_S3_ENDPOINT", "").strip().rstrip("/")
+    MEDIA_S3_REGION: str = os.getenv("MEDIA_S3_REGION", "").strip()
+    MEDIA_S3_BUCKET: str = os.getenv("MEDIA_S3_BUCKET", "").strip()
+    MEDIA_S3_ACCESS_KEY_ID: str = field(
+        default_factory=lambda: os.getenv("MEDIA_S3_ACCESS_KEY_ID", "").strip(),
+        repr=False,
+    )
+    MEDIA_S3_SECRET_ACCESS_KEY: str = field(
+        default_factory=lambda: os.getenv("MEDIA_S3_SECRET_ACCESS_KEY", "").strip(),
+        repr=False,
+    )
+    MEDIA_S3_KEY_PREFIX: str = (
+        os.getenv("MEDIA_S3_KEY_PREFIX", "uploads").strip().strip("/")
+    )
+    MEDIA_S3_PUBLIC_BASE_URL: str = (
+        os.getenv("MEDIA_S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    )
+    MEDIA_S3_FORCE_PATH_STYLE: bool = os.getenv(
+        "MEDIA_S3_FORCE_PATH_STYLE", "1"
+    ).lower() in ("1", "true", "yes", "on")
+    MEDIA_S3_KEEP_LOCAL_CACHE: bool = os.getenv(
+        "MEDIA_S3_KEEP_LOCAL_CACHE", "0"
+    ).lower() in ("1", "true", "yes", "on")
+    MEDIA_S3_CACHE_TTL_SECONDS: int = int(
+        os.getenv("MEDIA_S3_CACHE_TTL_SECONDS", "3600")
+    )
+    # Avoid repeated missing-object downloads during Mini App history rendering.
+    MEDIA_S3_MISSING_CACHE_TTL_SECONDS: int = int(
+        os.getenv("MEDIA_S3_MISSING_CACHE_TTL_SECONDS", "60")
+    )
+    MEDIA_S3_CACHE_CLEANUP_INTERVAL_SECONDS: int = int(
+        os.getenv("MEDIA_S3_CACHE_CLEANUP_INTERVAL_SECONDS", "900")
+    )
+    MEDIA_S3_CONNECT_TIMEOUT_SECONDS: int = int(
+        os.getenv("MEDIA_S3_CONNECT_TIMEOUT_SECONDS", "10")
+    )
+    MEDIA_S3_READ_TIMEOUT_SECONDS: int = int(
+        os.getenv("MEDIA_S3_READ_TIMEOUT_SECONDS", "120")
+    )
+    MEDIA_S3_MAX_ATTEMPTS: int = int(os.getenv("MEDIA_S3_MAX_ATTEMPTS", "3"))
+    MEDIA_S3_PRESIGN_TTL_SECONDS: int = int(
+        os.getenv("MEDIA_S3_PRESIGN_TTL_SECONDS", "900")
+    )
+
     # Partner programme
     PARTNER_OFFER_URL: str = os.getenv("PARTNER_OFFER_URL", "")
+    PRIVACY_POLICY_URL: str = os.getenv("PRIVACY_POLICY_URL", "")
     PARTNER_RULES_URL: str = os.getenv("PARTNER_RULES_URL", "")
     PARTNER_MIN_WITHDRAWAL_RUB: int = int(
         os.getenv("PARTNER_MIN_WITHDRAWAL_RUB", "1000")

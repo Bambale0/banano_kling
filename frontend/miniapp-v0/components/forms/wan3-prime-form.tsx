@@ -5,11 +5,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Wan3DurationSelect } from './wan3-duration-select'
+import { GenerationFundingOffer } from '../generation-funding-offer'
 import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-personalization-fields'
 import { normalizeWan3ImageForRetry, Wan3ImagePreparationError } from '@/lib/wan3-image-normalize'
 import {
   fetchWan3PrimeOwnerRecipe, fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateWan3Prime, importWan3PrimeReference,
-  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, wan3SafeError, Wan3PrimeApiError,
+  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, wan3SafeError, Wan3ImageReadError, Wan3PrimeApiError,
   type Wan3PrimeGenerateRequest, type Wan3PrimeGenerateResponse,
   type Wan3PrimeQuoteResponse, type Wan3PrimeRecipe, type Wan3PrimeScenario,
   type Wan3PrimeUploadKind, type Wan3PrimeRepeatPlan, type Wan3PrimeRepeatSlot,
@@ -38,7 +39,7 @@ function emptyRecipe(scenario: Wan3PrimeScenario = 'text', model: Wan3PrimeRecip
 function repeatSlotTitle(slot: Wan3PrimeRepeatSlot): string {
   if (slot.role === 'first_frame') return 'Первый кадр'
   if (slot.role === 'last_frame') return 'Последний кадр'
-  const prefix = { image: 'Image', video: 'Video', audio: 'Audio', file: 'Документ ', link: 'Страница ' }[slot.kind]
+  const prefix = { image: 'Фото ', video: 'Видео ', audio: 'Аудио ', file: 'Документ ', link: 'Страница ' }[slot.kind]
   return prefix + (slot.index + 1) + (slot.role === 'source_video' ? ' · исходное видео' : '')
 }
 function fileName(url: string) {
@@ -50,10 +51,10 @@ function recipeIssue(recipe: Wan3PrimeRecipe): string | null {
   if (!recipe.source_feed_gen_id && !recipe.trend_id && ['text', 'edit'].includes(recipe.scenario) && !recipe.prompt.trim()) return 'Добавьте текст или инструкции изменения.'
   if (Array.from(recipe.prompt).length > 20000) return 'Максимальная длина инструкции — 20 000 символов.'
   if (recipe.duration !== -1 && (!Number.isInteger(recipe.duration) || recipe.duration < 2 || recipe.duration > 30)) return 'Выберите длительность 2–30 секунд или Auto.'
-  if (recipe.seed != null && (!Number.isInteger(recipe.seed) || recipe.seed < 0 || recipe.seed > 2147483647)) return 'Seed должен быть целым числом от 0 до 2147483647.'
+  if (recipe.seed != null && (!Number.isInteger(recipe.seed) || recipe.seed < 0 || recipe.seed > 2147483647)) return 'Укажите целое число от 0 до 2147483647 или оставьте поле пустым.'
   if (recipe.source_feed_gen_id || recipe.trend_id) return null // The server compiles the hidden recipe and validates each numbered replacement.
   if (images.length > 10 || videos.length > 5 || audios.length > 5 || files.length > 1 || links.length > 1) return 'Превышено число референсов Wan.'
-  if ([...images, ...videos, ...audios, ...files, ...links].some(url => !url.trim())) return 'Добавьте исходное видео Video1; дополнительные референсы сохранены.'
+  if ([...images, ...videos, ...audios, ...files, ...links].some(url => !url.trim())) return 'Добавьте исходное видео. Остальные выбранные файлы сохранены.'
   if (files.length && links.length) return 'Выберите документ или веб-страницу, не оба одновременно.'
   if (recipe.scenario === 'text' && (recipe.first_frame_url || recipe.last_frame_url || images.length || videos.length || audios.length || files.length || links.length)) return 'Текстовый режим не использует скрытые референсы.'
   if (['first_frame', 'first_last'].includes(recipe.scenario)) {
@@ -61,7 +62,7 @@ function recipeIssue(recipe: Wan3PrimeRecipe): string | null {
     if (recipe.scenario === 'first_last' && !recipe.last_frame_url) return 'Загрузите последний кадр.'
     if (images.length || videos.length || audios.length || files.length || links.length) return 'Кадры не совмещаются с референсами.'
   }
-  if (recipe.scenario === 'edit' && !videos[0]) return 'Загрузите исходное видео Video1.'
+  if (recipe.scenario === 'edit' && !videos[0]) return 'Загрузите исходное видео.'
   if (recipe.scenario === 'reference' && !images.length && !videos.length && !audios.length && !files.length && !links.length) return 'Добавьте хотя бы один референс.'
   if (recipe.scenario === 'file' && !files.length) return 'Загрузите документ.'
   if (recipe.scenario === 'link' && !links.length) return 'Добавьте публичную веб-страницу.'
@@ -82,13 +83,14 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
   const [progress, setProgress] = useState('')
   const [fieldError, setFieldError] = useState('')
   const [retryFiles, setRetryFiles] = useState<File[]>([])
+  const [needsFreshImage, setNeedsFreshImage] = useState(false)
   const blocked = Boolean(fieldError || retryFiles.length)
   useEffect(() => () => onUploadIssue(fieldId, false), [fieldId, onUploadIssue])
   const input = useRef<HTMLInputElement | null>(null)
   const lock = useRef(false)
   const active = useRef<AbortController | null>(null)
   useEffect(() => {
-    setFieldError(''); setRetryFiles([]); setProgress(''); setExternal(''); onUploadIssue(fieldId, false)
+    setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); setProgress(''); setExternal(''); onUploadIssue(fieldId, false)
     return () => { const previous = active.current; active.current = null; previous?.abort() }
   }, [resetKey, resetRecipe, fieldId, onUploadIssue])
   const fail = (message: string) => { onUploadIssue(fieldId, true); setFieldError(message); onError(message) }
@@ -96,7 +98,7 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
     if (!files.length || lock.current || disabled || (blockFailedUploads && retryFiles.length > 0 && !retry)) return
     if (files.length + values.length > limit) { setRetryFiles([]); fail(`Можно добавить максимум ${limit}. Выбранные файлы не загружены.`); return }
     const controller = new AbortController(); active.current = controller
-    lock.current = true; onBusy(1); onUploadIssue(fieldId, false); setFieldError(''); setRetryFiles([]); onError('')
+    lock.current = true; onBusy(1); onUploadIssue(fieldId, false); setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); onError('')
     let next = [...values]
     let index = 0
     let preparing = kind === 'image'
@@ -140,7 +142,12 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
     } catch (error) {
       if (active.current === controller) {
         if (preparing) controller.abort()
-        setRetryFiles(files.slice(index))
+        const unreadablePickerFile = kind === 'image' && error instanceof Wan3ImageReadError
+        // Retrying an expired iOS picker handle cannot work. Require a new
+        // selection rather than retaining the inaccessible original File.
+        setRetryFiles(unreadablePickerFile ? [] : files.slice(index))
+        setNeedsFreshImage(unreadablePickerFile)
+        if (unreadablePickerFile && input.current) input.current.value = ''
         const imageRejected = kind === 'image' && (
           error instanceof Wan3ImagePreparationError ||
           (error instanceof Wan3PrimeApiError && error.status === 400 && error.code === 'validation_error')
@@ -156,7 +163,7 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
     if (lock.current || disabled || !external.trim()) return
     if (values.length >= limit) { fail(`Сначала удалите один из ${limit} референсов.`); return }
     const controller = new AbortController(); active.current = controller
-    lock.current = true; onBusy(1); onUploadIssue(fieldId, false); setFieldError(''); setRetryFiles([]); onError(''); setProgress('Проверяю и импортирую ссылку…')
+    lock.current = true; onBusy(1); onUploadIssue(fieldId, false); setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); onError(''); setProgress('Проверяю и импортирую ссылку…')
     try {
       const stored = await importWan3PrimeReference(kind, external.trim(), controller.signal)
       if (controller.signal.aborted || active.current !== controller) return
@@ -187,9 +194,10 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
       }}>Отменить загрузку</Button>
     </div> : null}
     {fieldError ? <p role="alert" className="break-words text-xs text-destructive">{fieldError}</p> : null}
+    {needsFreshImage ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => input.current?.click()}>Выбрать фото заново</Button> : null}
     {retryFiles.length ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { void upload(retryFiles, true) }}>Повторить загрузку</Button> : null}
     {blockFailedUploads && blocked ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
-      setRetryFiles([]); setFieldError(''); onUploadIssue(fieldId, false); onError('')
+      setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
     }}>Удалить незагруженные файлы</Button> : null}
     {allowImport ? <details className="text-xs"><summary className="cursor-pointer py-1 text-muted-foreground">{kind === 'link' ? 'Добавить адрес страницы' : 'Импортировать по ссылке'}</summary>
       <div className="mt-2 flex min-w-0 gap-2"><Input aria-label={`Ссылка: ${title}`} value={external} onChange={e => setExternal(e.target.value)} placeholder="https://…" disabled={disabled} className="min-w-0 text-xs" />
@@ -331,7 +339,7 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
         }
       })
       setQuoteState(null)
-    }).catch(error => { if (!abort.signal.aborted) setPlanError(wan3SafeError(error, error instanceof Wan3PrimeApiError && error.status === 404 ? (trendId ? 'Тренд недоступен для повтора. Попросите автора опубликовать его заново.' : 'Публикация больше недоступна. Откройте другую опубликованную работу.') : 'Не удалось загрузить рецепт повтора. Попробуйте ещё раз.')) })
+    }).catch(error => { if (!abort.signal.aborted) setPlanError(wan3SafeError(error, error instanceof Wan3PrimeApiError && error.status === 404 ? (trendId ? 'Тренд недоступен для повтора. Попросите автора опубликовать его заново.' : 'Публикация больше недоступна. Откройте другую опубликованную работу.') : 'Не удалось подготовить повтор. Попробуйте ещё раз.')) })
       .finally(() => { if (!abort.signal.aborted) setPlanLoading(false) })
     return () => abort.abort()
   }, [repeatKey, sourceId, trendId, expectedModel, planRetry, draftOnly])
@@ -402,11 +410,11 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   const videos = recipe.reference_video_urls || []
   const unknown = attempted && (!result || result.status === 'unknown')
   if (!draftOnly && sourceId && (!repeatPlan || (trendId ? repeatPlan.trend_id !== trendId : repeatPlan.source_feed_gen_id !== feedSourceId))) {
-    return <section className={CARD} aria-label="Рецепт повтора Wan">
+    return <section className={CARD} aria-label="Подготовка повтора">
       <h3 className="text-sm font-semibold">Повтор публикации Wan</h3>
       {planError ? <><p role="alert" className="text-sm text-destructive">{planError}</p>
-        <Button type="button" disabled={planLoading} onClick={() => setPlanRetry(n => n + 1)}>Повторить загрузку рецепта</Button></>
-        : <p role="status">Загружаю рецепт повтора…</p>}
+        <Button type="button" disabled={planLoading} onClick={() => setPlanRetry(n => n + 1)}>Попробовать ещё раз</Button></>
+        : <p role="status">Подготавливаю повтор…</p>}
     </section>
   }
   if (!draftOnly && ownerTaskId && !ownerReady) return <section className={CARD} aria-label="Настройки задачи Wan">
@@ -417,18 +425,18 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   return <div className={draftOnly ? 'min-w-0 space-y-4' : 'min-w-0 space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))]'} data-testid="wan3-prime-form">
     {modelSelector ? <section className={CARD}><h3 className="text-sm font-medium">Модель</h3>{modelSelector}</section> : null}
     <section className={CARD}>
-      <div><h3 className="font-serif text-lg font-semibold">{recipe.model === 'wan_3' ? 'Wan 3.0 Video' : 'Wan 3.0 Video Prime'}</h3><p className="mt-1 text-xs text-muted-foreground">{draftOnly ? 'Настройте скрытый рецепт тренда. Смена режима очищает материалы.' : 'Выберите задачу. Черновики каждого режима сохраняются при переключении.'}</p></div>
+      <div><h3 className="font-serif text-lg font-semibold">{recipe.model === 'wan_3' ? 'Wan 3.0 Video' : 'Wan 3.0 Video Prime'}</h3><p className="mt-1 text-xs text-muted-foreground">{draftOnly ? 'Настройте тренд. При смене режима выбранные файлы удаляются из формы.' : 'Выберите задачу. Черновики каждого режима сохраняются при переключении.'}</p></div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Режим Wan">
         {MODES.filter(([mode]) => !draftOnly || mode !== 'link').map(([mode, label]) => <button type="button" key={mode} disabled={locked || Boolean(sourceId)} aria-pressed={recipe.scenario === mode} onClick={() => selectMode(mode)}
           className={`rounded-xl border px-3 py-2.5 text-left text-xs transition disabled:opacity-50 ${recipe.scenario === mode ? 'border-cyan/60 bg-cyan/10 text-foreground' : 'border-border/50 text-muted-foreground hover:bg-secondary'}`}>{label}</button>)}
       </div>
-      {recipe.scenario === 'edit' ? <p className="rounded-lg border border-cyan/20 bg-cyan/5 p-3 text-xs leading-relaxed">Video1 — исходник для правки. Опишите, что изменить и что сохранить. Фото и дополнительные видео задают нужные детали. Это генеративное редактирование: точное совпадение каждого кадра и лица не гарантируется.</p> : null}
+      {recipe.scenario === 'edit' ? <p className="rounded-lg border border-cyan/20 bg-cyan/5 p-3 text-xs leading-relaxed">Загрузите видео для редактирования. Опишите, что изменить и что сохранить. Фото и дополнительные видео помогут передать нужные детали.</p> : null}
     </section>
     {sourceId ? <section className={CARD} aria-label="Материалы для повтора">
       <h3 className="text-sm font-semibold">Повтор публикации Wan</h3>
-      <p className="text-xs text-muted-foreground">Промпт и разрешённые автором материалы подставит сервер. Загрузите свои файлы на заменяемые места; порядок и роли сохраняются.</p>
+      <p className="text-xs text-muted-foreground">Выберите готовые детали отдельно. Загрузите свои файлы только в свободные места; варианты автора не требуют повторной загрузки.</p>
       {planLoading ? <p role="status">Проверяю разрешения…</p> : null}
-      {repeatPlan?.slots.map(slot => slot.binding === 'fixed'
+      {repeatPlan?.slots.map(slot => slot.binding === 'choice' ? null : slot.binding === 'fixed'
         ? <p key={slot.key} className="rounded-lg border border-border p-3 text-xs">{repeatSlotTitle(slot)} · материал автора, подставится при запуске</p>
         : <MediaField key={slot.key} {...mediaProps} title={repeatSlotTitle(slot)} label={`Загрузить ${repeatSlotTitle(slot)}`}
             kind={slot.kind} limit={1} prefix={repeatSlotTitle(slot) + ' '} offset={1}
@@ -444,13 +452,13 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       {recipe.scenario === 'first_last' ? <MediaField {...mediaProps} title="Последний кадр" label="Загрузить последний кадр" prefix="Кадр " offset={2} kind="image" limit={1} values={recipe.last_frame_url ? [recipe.last_frame_url] : []} onChange={urls => patch({ last_frame_url: urls[0] || null })} /> : null}
     </div> : null}
     {isReferences ? <div className="min-w-0 space-y-3">
-      {recipe.scenario === 'edit' ? <MediaField {...mediaProps} title="Исходное видео · Video1" label="Загрузить исходное видео (Video1)" prefix="Video" kind="video" limit={1} values={videos[0] ? [videos[0]] : []}
-        onChange={urls => patch({ reference_video_urls: urls[0] ? [urls[0], ...videos.slice(1)] : videos.length > 1 ? ['', ...videos.slice(1)] : [] })} hint="MP4/MOV, 1–15 секунд, до 100 MB. Удаление исходника не превращает дополнительный референс в Video1." /> : null}
+      {recipe.scenario === 'edit' ? <MediaField {...mediaProps} title="Исходное видео" label="Загрузить исходное видео" prefix="Видео " kind="video" limit={1} values={videos[0] ? [videos[0]] : []}
+        onChange={urls => patch({ reference_video_urls: urls[0] ? [urls[0], ...videos.slice(1)] : videos.length > 1 ? ['', ...videos.slice(1)] : [] })} hint="Видео от 1 до 15 секунд, до 100 МБ. Для замены исходного видео загрузите новый файл." /> : null}
       <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-        <MediaField {...mediaProps} title="Фото-референсы" label="Загрузить фото-референсы" prefix="Image" kind="image" limit={10} values={recipe.reference_image_urls || []} onChange={urls => patch({ reference_image_urls: urls })} hint="До 10 изображений, 20 MB каждое. Номер соответствует порядку в инструкции." />
-        <MediaField {...mediaProps} disabled={locked || (recipe.scenario === 'edit' && !videos[0])} title={recipe.scenario === 'edit' ? 'Дополнительные видео' : 'Видео-референсы'} label="Загрузить видео-референсы" prefix="Video" kind="video" limit={recipe.scenario === 'edit' ? 4 : 5} offset={recipe.scenario === 'edit' ? 2 : 1}
+        <MediaField {...mediaProps} title="Фото-референсы" label="Загрузить фото-референсы" prefix="Фото " kind="image" limit={10} values={recipe.reference_image_urls || []} onChange={urls => patch({ reference_image_urls: urls })} hint="До 10 изображений, до 20 МБ каждое." />
+        <MediaField {...mediaProps} disabled={locked || (recipe.scenario === 'edit' && !videos[0])} title={recipe.scenario === 'edit' ? 'Дополнительные видео' : 'Видео-референсы'} label="Загрузить видео-референсы" prefix="Видео " kind="video" limit={recipe.scenario === 'edit' ? 4 : 5} offset={recipe.scenario === 'edit' ? 2 : 1}
           values={recipe.scenario === 'edit' ? videos.slice(1) : videos} onChange={urls => patch({ reference_video_urls: recipe.scenario === 'edit' ? [videos[0] || '', ...urls] : urls })} hint="До 5 видео вместе с исходником. Каждое 1–15 секунд; суммарно до 15 секунд и 100 MB на файл." />
-        <MediaField {...mediaProps} title="Аудио-референсы" label="Загрузить аудио-референсы" prefix="Audio" kind="audio" limit={5} values={recipe.reference_audio_urls || []} onChange={urls => patch({ reference_audio_urls: urls })} hint="WAV/MP3, до 15 MB, 1–15 секунд каждый и до 15 секунд суммарно. Можно использовать только аудио." />
+        <MediaField {...mediaProps} title="Аудио-референсы" label="Загрузить аудио-референсы" prefix="Аудио " kind="audio" limit={5} values={recipe.reference_audio_urls || []} onChange={urls => patch({ reference_audio_urls: urls })} hint="WAV/MP3, до 15 MB, 1–15 секунд каждый и до 15 секунд суммарно. Можно использовать только аудио." />
       </div>
       {['reference', 'edit'].includes(recipe.scenario) ? <label className="block space-y-1 text-sm">Дополнительный источник<select aria-label="Дополнительный источник" className={SELECT} disabled={locked} value={extraSource} onChange={event => {
         const kind = event.target.value as 'none' | 'file' | 'link'; setExtraSource(kind)
@@ -460,18 +468,18 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       {recipe.scenario === 'link' || extraSource === 'link' ? <MediaField {...mediaProps} title="Веб-страница" label="Добавить веб-страницу" prefix="Ссылка " kind="link" limit={1} values={recipe.reference_link_urls || []} onChange={urls => patch({ reference_link_urls: urls, reference_file_urls: [] })} hint="Одна публичная страница без входа в аккаунт. Фото, видео и аудио можно добавить выше." /> : null}
     </div> : null}
     <section className={CARD}>
-      <label className="block space-y-2 text-sm"><span>{sourceId ? 'Ваши изменения (необязательно)' : recipe.scenario === 'edit' ? 'Что изменить в Video1?' : 'Инструкция'}</span>
-        <Textarea aria-label="Инструкции Wan" value={recipe.prompt} disabled={locked} onChange={e => patch({ prompt: e.target.value })} rows={5} placeholder={recipe.scenario === 'edit' ? 'Заменить одежду на Image1. Сохранить движения, сцену и камеру Video1.' : 'Опишите результат. Для референсов используйте Image1, Video1, Audio1.'} /></label>
+      <label className="block space-y-2 text-sm"><span>{sourceId ? 'Ваши изменения (необязательно)' : recipe.scenario === 'edit' ? 'Что изменить в видео?' : 'Инструкция'}</span>
+        <Textarea aria-label="Инструкции Wan" value={recipe.prompt} disabled={locked} onChange={e => patch({ prompt: e.target.value })} rows={5} placeholder={recipe.scenario === 'edit' ? 'Опишите, что изменить в видео и какие детали сохранить.' : 'Опишите, какой результат хотите получить.'} /></label>
       <p className="text-right text-xs text-muted-foreground">{Array.from(recipe.prompt).length.toLocaleString('ru-RU')} / 20 000</p>
       <fieldset disabled={locked} className="grid min-w-0 grid-cols-2 gap-3">
         <label className="space-y-1 text-xs">Качество<select aria-label="Качество Wan" className={SELECT} value={recipe.resolution} onChange={e => patch({ resolution: e.target.value as Wan3PrimeRecipe['resolution'] })}>{['480P', '720P', '1080P'].map(q => <option key={q}>{q}</option>)}</select></label>
         <label className="space-y-1 text-xs">Формат кадра<select aria-label="Формат Wan" className={SELECT} value={recipe.aspect_ratio} onChange={e => patch({ aspect_ratio: e.target.value as Wan3PrimeRecipe['aspect_ratio'] })}>{RATIOS.map(r => <option key={r} value={r}>{r === 'adaptive' ? 'Автоматически' : r}</option>)}</select></label>
         <Wan3DurationSelect value={recipe.duration} disabled={locked} onChange={duration => patch({ duration })} />
-        <label className="space-y-1 text-xs">Seed, необязательно<Input aria-label="Seed Wan" type="number" min={0} max={2147483647} step={1} placeholder="Случайный" value={recipe.seed ?? ''} onChange={e => patch({ seed: e.target.value === '' ? null : Number(e.target.value) })} /></label>
+        <label className="space-y-1 text-xs">Вариант результата, необязательно<Input aria-label="Вариант результата Wan" type="number" min={0} max={2147483647} step={1} placeholder="Случайный" value={recipe.seed ?? ''} onChange={e => patch({ seed: e.target.value === '' ? null : Number(e.target.value) })} /></label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Аудио в результате" checked={recipe.audio} onChange={e => patch({ audio: e.target.checked })} />Аудио в результате</label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Проверка контента" checked={recipe.nsfw_checker} onChange={e => patch({ nsfw_checker: e.target.checked })} />Проверка контента</label>
       </fieldset>
-      <p className="text-xs leading-relaxed text-muted-foreground">{draftOnly ? 'Исходные видеосекунды + длительность результата — не более 30 секунд. Публикация сохраняет рецепт без запуска генерации.' : 'Исходные видеосекунды + длительность результата — не более 30 секунд. Сервер проверит файлы и рассчитает стоимость до запуска.'}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{draftOnly ? 'Общая длительность исходных видео и результата — до 30 секунд. Публикация сохраняет настройки без создания видео.' : 'Общая длительность исходных видео и результата — до 30 секунд. Стоимость будет рассчитана до запуска.'}</p>
     </section>
     {draftOnly ? <>{issue ? <p className="text-xs text-muted-foreground">{issue}</p> : null}{error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}</> : <section className={CARD} aria-label="Стоимость Wan">
       {disabledReason || issue ? <p className="text-xs text-muted-foreground">{disabledReason || issue}</p> : null}
@@ -488,6 +496,9 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       </div> : <p className="text-xs text-muted-foreground">Запуск станет доступен после расчёта. Изменение материалов или настроек требует нового расчёта.</p>}
       {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
       {result ? <div role="status" className="space-y-1 rounded-lg border border-border p-3 text-sm"><p>{result.status === 'failed' ? `Генерация не выполнена. Возвращено: ${result.refunded_cost ?? result.reserve_cost}🍌.` : result.status === 'unknown' ? 'Запуск ещё не подтверждён. Проверяем эту же задачу.' : result.status === 'done' ? 'Видео готово.' : 'Видео принято в работу.'}</p><code className="block break-all text-xs">{result.internal_task_id}</code><p className="text-xs text-muted-foreground">Результат появится в истории. Доставка в Telegram зависит от доступности чата.</p></div> : null}
+      {approved && !issue && !disabledReason && !attempted ? (
+        <GenerationFundingOffer cost={approved.reserve_cost} credits={credits} adminFree={isAdmin || approved.admin_free} />
+      ) : null}
       <Button type="button" className="w-full" disabled={working || !!disabledReason || (attempted && !unknown) || (!attempted && (!approved || !!issue || (!isAdmin && !approved.admin_free && credits < approved.reserve_cost)))} onClick={() => { void launch() }}>{sending ? 'Проверяю…' : unknown ? 'Проверить запуск' : 'Запустить Wan'}</Button>
       {result && result.status !== 'unknown' ? <Button type="button" variant="outline" className="w-full" onClick={startNew}>Новая генерация с этими настройками</Button> : null}
     </section>}

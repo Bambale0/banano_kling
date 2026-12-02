@@ -8,6 +8,7 @@ from typing import Any
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiohttp import web
 
+from bot.payment_platform_policy import vk_payment_provider_denied
 from bot.services.freekassa_service import (
     FREEKASSA_CARD_RUB_METHOD_ID,
     FREEKASSA_SBP_METHOD_ID,
@@ -46,7 +47,7 @@ def _decorate_text_payment_options(
     markup: InlineKeyboardMarkup,
     package_id: str,
 ) -> InlineKeyboardMarkup:
-    """Keep Robokassa first, KASSA reserve next, then Tribute before Lava."""
+    """Keep Lava at the top, KASSA as reserve, Tribute after domestic options."""
 
     tribute_url = TRIBUTE_PACKAGE_LINKS.get(str(package_id))
     if not tribute_url:
@@ -54,44 +55,32 @@ def _decorate_text_payment_options(
 
     reserve_label = "🌍 Зарубежная / СНГ"
     rows: list[list[InlineKeyboardButton]] = []
-
     for row in markup.inline_keyboard:
         if any(button.text == reserve_label for button in row):
             continue
         rows.append(list(row))
 
     reserve_row = [InlineKeyboardButton(text=reserve_label, url=tribute_url)]
-    kassa_callbacks = {
+    domestic_callbacks = {
+        f"buy_lava_card_{package_id}",
+        f"buy_lava_sbp_{package_id}",
+        f"buy_lava_{package_id}",
         f"freekassa_card_{package_id}",
         f"freekassa_sbp_{package_id}",
         f"buy_freekassa_{package_id}",
     }
-    kassa_indexes = [
+    domestic_indexes = [
         index
         for index, row in enumerate(rows)
-        if any(button.callback_data in kassa_callbacks for button in row)
+        if any(button.callback_data in domestic_callbacks for button in row)
     ]
-    if kassa_indexes:
-        rows.insert(max(kassa_indexes) + 1, reserve_row)
-    else:
-        robokassa_indexes = [
-            index
-            for index, row in enumerate(rows)
-            if any(
-                str(button.callback_data or "").startswith("buy_robokassa_")
-                for button in row
-            )
-        ]
-        if robokassa_indexes:
-            rows.insert(max(robokassa_indexes) + 1, reserve_row)
-        else:
-            rows.insert(0, reserve_row)
-
+    # Never jump ahead of Lava.top. Fall back to first when no domestic
+    # providers are enabled; preserve all remaining methods and callbacks.
+    rows.insert(max(domestic_indexes) + 1 if domestic_indexes else 0, reserve_row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-
 def _install_freekassa_reserve_button() -> None:
-    """Expose KASSA as primary and keep Tribute/Lava reserve options."""
+    """Preserve optional KASSA reserve and the international Tribute link."""
 
     from bot.handlers import lava_checkout as lava_checkout_module
 
@@ -152,6 +141,9 @@ async def _create_freekassa_miniapp_checkout(
         body.get("init_data", ""),
         body.get("start_param_fallback"),
     )
+    provider_denied = vk_payment_provider_denied(ctx, raw_provider)
+    if provider_denied is not None:
+        return provider_denied
     user = ctx["user"]
     package = miniapp_module.preset_manager.get_package(package_id)
     if not package:
@@ -169,7 +161,7 @@ async def _create_freekassa_miniapp_checkout(
         miniapp_module.get_promo_bonus_for_credits(package["credits"]) if promo else 0
     )
     total_credits = miniapp_module.total_package_credits(package, promo_bonus)
-    order_id = f"{telegram_id}_{int(miniapp_module.time.time() * 1000)}_{package_id}"
+    order_id = miniapp_module._new_miniapp_order_id(telegram_id, str(package_id))
 
     created = await miniapp_module.create_transaction(
         order_id=order_id,
@@ -210,7 +202,7 @@ async def _create_freekassa_miniapp_checkout(
 
 
 def install_miniapp_lava_payment_methods() -> None:
-    """Handle KASSA as primary while keeping explicit Lava reserve actions."""
+    """Handle exact Lava payment methods while retaining configured KASSA reserve."""
 
     import bot.miniapp as miniapp_module
 
@@ -228,7 +220,16 @@ def install_miniapp_lava_payment_methods() -> None:
     ) -> web.Response:
         try:
             body = await request.json()
-            raw_provider = str(body.get("provider") or "").strip().lower()
+            raw_provider = str(body.get("provider") or "telegram_stars").strip().lower()
+
+            # Guard before dispatching to *any* explicit/legacy provider. This
+            # includes Lava methods which otherwise bypass the base handler.
+            _, payment_ctx = await miniapp_module._get_user_context(
+                request.app, body.get("init_data", ""), body.get("start_param_fallback"),
+            )
+            denied = vk_payment_provider_denied(payment_ctx, raw_provider)
+            if denied is not None:
+                return denied
 
             freekassa_method = _FREEKASSA_MINIAPP_METHODS.get(raw_provider)
             if freekassa_method is not None:
@@ -289,9 +290,7 @@ def install_miniapp_lava_payment_methods() -> None:
                     status=500,
                 )
 
-            order_id = (
-                f"{telegram_id}_{int(miniapp_module.time.time() * 1000)}_{package_id}"
-            )
+            order_id = miniapp_module._new_miniapp_order_id(telegram_id, str(package_id))
             promo = (
                 await miniapp_module.get_promo_code_by_code(promo_code, active_only=True)
                 if promo_code
@@ -359,7 +358,7 @@ def install_miniapp_lava_payment_methods() -> None:
                     status=500,
                 )
 
-            await miniapp_module.create_transaction(
+            created = await miniapp_module.create_transaction(
                 order_id=order_id,
                 user_id=user.id,
                 payment_id=payment_id,
@@ -371,6 +370,14 @@ def install_miniapp_lava_payment_methods() -> None:
                 promo_code=promo.code if promo and promo_bonus > 0 else None,
                 promo_bonus_credits=promo_bonus,
             )
+            if not created:
+                miniapp_module.logger.error(
+                    "Mini App Lava checkout has no persisted order order_id=%s", order_id
+                )
+                return web.json_response(
+                    {"ok": False, "error": "Не удалось сохранить платёж. Попробуйте ещё раз."},
+                    status=503,
+                )
 
             return web.json_response(
                 {

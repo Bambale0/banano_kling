@@ -125,7 +125,7 @@ def _fallback_trend_settings(trend: Mapping[str, Any]) -> dict[str, Any]:
             "user_input": "photo",
             "model": model or "banana_pro",
             "ratio": "1:1",
-            "quality": "2K" if model in {"banana_pro", "banana_2"} else "basic",
+            "quality": "2K" if model in {"banana_pro", "banana_2", "banana_2_classic"} else "basic",
             "count": 1,
             "nsfw_checker": False,
             "nsfw_enabled": False,
@@ -742,6 +742,10 @@ async def _run_image_trend(
     telegram_id: int,
     user: Any,
     trend: TrustedTrendRun,
+    origin_platform: str = "telegram",
+    origin_vk_user_id: int | None = None,
+    origin_account_id: str | None = None,
+    vk_chat_delivery_requested: bool = False,
 ) -> web.Response:
     from bot import miniapp as miniapp_module
 
@@ -762,7 +766,7 @@ async def _run_image_trend(
 
     quality = str(trend.settings.get("quality") or "basic")
     allowed_qualities = list(model_meta.get("qualities") or [])
-    if trend.model in {"banana_pro", "banana_2"}:
+    if trend.model in {"banana_pro", "banana_2", "banana_2_classic"}:
         allowed_qualities = ["1K", "2K", "4K"]
     if allowed_qualities and quality not in allowed_qualities:
         raise TrendRunValidationError("Качество фото-тренда больше не поддерживается")
@@ -788,6 +792,10 @@ async def _run_image_trend(
     launched = False
     try:
         launch_result = await miniapp_module._start_image_generation_task_lazy(
+            origin_platform=origin_platform,
+            origin_vk_user_id=origin_vk_user_id,
+            origin_account_id=origin_account_id,
+            vk_chat_delivery_requested=vk_chat_delivery_requested,
             user=user,
             telegram_id=telegram_id,
             img_service=trend.model,
@@ -820,6 +828,7 @@ async def _run_image_trend(
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=origin_platform,
             img_service=trend.model,
             img_ratio=trend.ratio,
             unit_cost=cost,
@@ -828,6 +837,7 @@ async def _run_image_trend(
             request.app,
             telegram_id,
             launch_result,
+            origin_platform=origin_platform,
             img_service=trend.model,
             img_ratio=trend.ratio,
             unit_cost=cost,
@@ -923,6 +933,10 @@ async def _run_video_trend(
     user: Any,
     trend: TrustedTrendRun,
     billing_quote: Any | None = None,
+    origin_platform: str = "telegram",
+    origin_vk_user_id: int | None = None,
+    origin_account_id: str | None = None,
+    vk_chat_delivery_requested: bool = False,
 ) -> web.Response:
     from bot import miniapp as miniapp_module
 
@@ -1082,6 +1096,10 @@ async def _run_video_trend(
                 "video": len(trend.template_video_urls),
                 "audio": len(trend.template_audio_urls),
             },
+            origin_platform=origin_platform,
+            origin_vk_user_id=origin_vk_user_id,
+            origin_account_id=origin_account_id,
+            vk_chat_delivery_requested=vk_chat_delivery_requested,
         )
         if launch_result["status"] == "failed":
             if debited:
@@ -1196,19 +1214,23 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
     parsed: TrendRunRequest | None = None
     telegram_id: int | None = None
     quote_only = False
+    validation_stage = "parse_json"
     try:
         body = await request.json()
+        validation_stage = "parse_request"
         parsed = parse_trend_run_request(body)
         quote_only = body.get("pricing_quote_only") is True
 
         from bot import miniapp as miniapp_module
 
+        validation_stage = "authenticate"
         telegram_id, context = await miniapp_module._get_user_context(
             request.app,
             str(body.get("init_data") or ""),
             body.get("start_param_fallback"),
         )
         user = context["user"]
+        validation_stage = "resolve_trend"
         prompt = await get_prompt_by_id(
             parsed.trend_id,
             approved_public_only=True,
@@ -1221,6 +1243,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 "error": "Откройте тренд в обновлённом редакторе Wan: он сохраняет все референсы и рассчитывает стоимость перед запуском.",
                 "retry_same_request": False}, status=409)
 
+        validation_stage = "reserve_request"
         if parsed.client_request_id and not quote_only:
             claim_context = (int(user.id), parsed.trend_id, parsed.client_request_id)
             claim = await reserve_trend_run_claim(
@@ -1255,6 +1278,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 )
             claim_reserved = True
 
+        validation_stage = "validate_recipe"
         raw_settings = prompt.get("generation_settings")
         settings = raw_settings if isinstance(raw_settings, Mapping) else {}
         template_assets: Sequence[Mapping[str, Any]] = ()
@@ -1309,6 +1333,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 len(template_assets),
             )
 
+        validation_stage = "validate_references"
         _preflight_trend_references(trend, miniapp_module)
 
         if trend.reference_contract == REFERENCE_CONTRACT and trend.model == "seedance_2":
@@ -1322,6 +1347,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
             except TrendReferenceStorageError as exc:
                 raise TrendRunValidationError(str(exc)) from exc
 
+        validation_stage = "quote"
         if quote_only and trend.kind != "video":
             raise TrendRunValidationError("Точная видеокотировка доступна только для видео-тренда")
 
@@ -1357,18 +1383,48 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                         response_payload=_trend_response_payload(response),
                     )
                 return response
+            validation_stage = "dispatch"
             response = await _run_video_trend(
                 telegram_id=telegram_id,
                 user=user,
                 trend=trend,
                 billing_quote=billing_quote,
+                origin_platform=context.get("platform") or "telegram",
+                origin_vk_user_id=(
+                    context.get("platform_external_id")
+                    if context.get("platform") == "vk"
+                    else None
+                ),
+                origin_account_id=(
+                    context.get("shared_account_id")
+                    if context.get("platform") == "vk"
+                    else None
+                ),
+                vk_chat_delivery_requested=(
+                    context.get("vk_chat_delivery_requested") is True
+                ),
             )
         else:
+            validation_stage = "dispatch"
             response = await _run_image_trend(
                 request,
                 telegram_id=telegram_id,
                 user=user,
                 trend=trend,
+                origin_platform=context.get("platform") or "telegram",
+                origin_vk_user_id=(
+                    context.get("platform_external_id")
+                    if context.get("platform") == "vk"
+                    else None
+                ),
+                origin_account_id=(
+                    context.get("shared_account_id")
+                    if context.get("platform") == "vk"
+                    else None
+                ),
+                vk_chat_delivery_requested=(
+                    context.get("vk_chat_delivery_requested") is True
+                ),
             )
 
         response_payload = _trend_response_payload(response)
@@ -1388,10 +1444,11 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
     except TrendRunValidationError as error:
         code = error.code or "trend_validation_failed"
         logger.warning(
-            "Trend request rejected: trend_id=%s telegram_id=%s stage=%s code=%s",
+            "Trend request rejected: trend_id=%s telegram_id=%s stage=%s validation_stage=%s code=%s",
             parsed.trend_id if parsed else None,
             telegram_id,
             "quote" if quote_only else "launch",
+            validation_stage,
             code,
         )
         response = web.json_response(
@@ -1407,7 +1464,29 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
             )
         return response
     except Exception:
-        logger.exception("Mini App trend generation failed")
+        logger.exception("Mini App trend generation failed: validation_stage=%s", validation_stage)
+        # These stages have not called either paid launch handler. Release the
+        # reserved claim as a terminal pre-dispatch failure, not an unknown
+        # provider outcome. Never do this after entering dispatch.
+        if claim_reserved and claim_context and validation_stage in {
+            "validate_recipe", "validate_references", "quote",
+        }:
+            response = web.json_response(
+                {
+                    "ok": False,
+                    "code": "trend_pre_dispatch_unavailable",
+                    "error": "Не удалось подготовить тренд. Средства не списаны. Попробуйте снова.",
+                    "retry_same_request": False,
+                },
+                status=503,
+            )
+            await _safe_complete_trend_run_claim(
+                claim_context=claim_context,
+                status="failed",
+                http_status=503,
+                response_payload=_trend_response_payload(response),
+            )
+            return response
         response = web.json_response(
             {
                 "ok": False,

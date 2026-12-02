@@ -17,6 +17,12 @@ from bot.partner_commission_settings import (
     effective_first_level_percent,
     snapshot_first_line_overrides,
 )
+from bot.partner_level2_settings import (
+    effective_level2_percent,
+    frozen_level2_percent,
+    has_level2_branch_overrides,
+    snapshot_level2_overrides,
+)
 from bot.partner_policy import (
     LEGACY_LEVEL1_PERCENT,
     LEGACY_LEVEL2_PERCENT,
@@ -502,6 +508,64 @@ def derive_description(prompt_text: str) -> str:
     return (text[:197] + "...") if len(text) > 200 else text
 
 
+async def _ensure_freekassa_reconcile_schema(db: db_backend.Connection) -> None:
+    """Install scheduler metadata on existing PostgreSQL and SQLite databases."""
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor (
+            scope TEXT PRIMARY KEY,
+            last_transaction_id BIGINT NOT NULL
+        )
+    """)
+
+
+async def _ensure_vk_feed_likes_schema(db: db_backend.Connection) -> None:
+    """Ensure VK-owned feed reactions exist on both SQLite and PostgreSQL.
+
+    PostgreSQL's compatibility execute() intentionally skips SQLite CREATE
+    statements, so new deployments and existing DB upgrades need native DDL.
+    This owns no Telegram user IDs or wallet columns.
+    """
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    await ddl("""
+        CREATE TABLE IF NOT EXISTS vk_feed_generation_likes (
+            vk_user_id BIGINT NOT NULL,
+            generation_task_id BIGINT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (vk_user_id, generation_task_id),
+            FOREIGN KEY (generation_task_id) REFERENCES generation_tasks (id) ON DELETE CASCADE
+        )
+    """)
+
+
+async def _ensure_vk_feed_comments_schema(db: db_backend.Connection) -> None:
+    """Actor-neutral VK comments; PostgreSQL requires native DDL.
+
+    This migration is additive: legacy feed_comments.user_id stays Telegram
+    owned, and existing rows remain unchanged.
+    """
+    ddl = db.execute_native_ddl if db_backend.is_postgres() else db.execute
+    native_pk = "BIGSERIAL PRIMARY KEY" if db_backend.is_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    await ddl(f"""
+        CREATE TABLE IF NOT EXISTS vk_feed_comments (
+            id {native_pk},
+            generation_id BIGINT NOT NULL
+              REFERENCES generation_tasks(id) ON DELETE CASCADE,
+            vk_user_id BIGINT NOT NULL,
+            text TEXT NOT NULL,
+            client_request_id TEXT NOT NULL,
+            cooldown_bucket BIGINT NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (vk_user_id, client_request_id),
+            UNIQUE (vk_user_id, cooldown_bucket)
+        )
+    """)
+    await ddl("""
+        CREATE INDEX IF NOT EXISTS idx_vk_feed_comments_generation_created
+        ON vk_feed_comments(generation_id, created_at DESC, id DESC)
+    """)
+
+
 async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
     await db.execute("""
         CREATE TABLE IF NOT EXISTS user_prompts (
@@ -644,6 +708,9 @@ async def _ensure_prompt_feed_schema(db: db_backend.Connection) -> None:
             UNIQUE(user_id, generation_task_id)
         )
     """)
+    # Cross-platform reactions never reference Telegram users.id.
+    await _ensure_vk_feed_likes_schema(db)
+
     await db.execute("""
         CREATE TABLE IF NOT EXISTS feed_remix_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -980,6 +1047,8 @@ async def init_db():
             )
         """)
 
+        await _ensure_freekassa_reconcile_schema(db)
+
         for statement in (
             "ALTER TABLE transactions ADD COLUMN promo_code_id INTEGER",
             "ALTER TABLE transactions ADD COLUMN promo_code TEXT",
@@ -1250,6 +1319,8 @@ async def init_db():
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_feed_comments_generation_created ON feed_comments(generation_id, created_at DESC)"
         )
+
+        await _ensure_vk_feed_comments_schema(db)
 
         # Backfill missing referral codes for existing users later in get_or_create_user
 
@@ -2377,7 +2448,11 @@ async def complete_payment_atomic(
                 ref1_revenue = float(ref1_row["partner_total_revenue_rub"] or 0) if ref1_row else 0.0
                 ref1_tier = get_partner_tier_by_total(ref1_revenue)
                 terms_cursor = await db.execute(
-                    "SELECT level1_percent, level2_percent, level1_overrides_json FROM partner_payment_terms WHERE order_id = ?",
+                    """SELECT t.level1_percent, t.level2_percent, t.level1_overrides_json,
+                              l2.overrides_json AS level2_overrides_json
+                       FROM partner_payment_terms t
+                       LEFT JOIN partner_l2_payment_terms l2 ON l2.order_id = t.order_id
+                       WHERE t.order_id = ?""",
                     (order_id,),
                 )
                 terms = await terms_cursor.fetchone()
@@ -2428,7 +2503,6 @@ async def complete_payment_atomic(
                         )
                 if ref1_row and ref1_row["referred_by"] and not ref1_is_admin:
                     ref2_id = int(ref1_row["referred_by"])
-                    level2_bonus = round(base_value * payment_level2_percent / 100.0, 2)
                     ref2_cursor = await db.execute(
                         "SELECT telegram_id, partner_total_revenue_rub, partner_tier FROM users WHERE id = ?",
                         (ref2_id,),
@@ -2437,6 +2511,11 @@ async def complete_payment_atomic(
                     ref2_revenue = float(ref2_row["partner_total_revenue_rub"] or 0) if ref2_row else 0.0
                     ref2_tier = get_partner_tier_by_total(ref2_revenue)
                     ref2_telegram_id = int(ref2_row["telegram_id"]) if ref2_row and ref2_row["telegram_id"] else None
+                    payment_level2_percent = frozen_level2_percent(
+                        terms["level2_overrides_json"] if terms else None,
+                        payment_level2_percent, ref2_telegram_id, int(ref1_row["telegram_id"] or 0),
+                    )
+                    level2_bonus = round(base_value * payment_level2_percent / 100.0, 2)
 
                     await db.execute(
                         "UPDATE users SET partner_total_revenue_rub = partner_total_revenue_rub + ?, "
@@ -2531,13 +2610,15 @@ async def credit_referral_commission(
     transaction_credits: int,
     transaction_amount_rub: Optional[float] = None,
     bonus_percent: int = PARTNER_LEVEL1_PERCENT,
-    level2_percent: int = PARTNER_LEVEL2_PERCENT,
+    level2_percent: float | None = None,
 ) -> dict:
     """Начисляет партнёру 1 уровня и 2 уровня с каждой оплаты.
 
     По актуальным условиям 1 уровень получает персональную ставку получателя,
-    а 2 уровень — фиксированные 7% без tier-based надбавок.
+    а 2 уровень — индивидуальную ставку получателя или конкретной ветки.
     """
+    if level2_percent is None:
+        level2_percent = get_partner_policy().level2_percent
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
         cursor = await db.execute(
@@ -2601,6 +2682,10 @@ async def credit_referral_commission(
                 (ref2_id,),
             )
             ref2_row = await ref2_cursor.fetchone()
+            level2_percent = await effective_level2_percent(
+                db, int(ref2_row["telegram_id"]) if ref2_row and ref2_row["telegram_id"] else None,
+                int(ref1_row["telegram_id"] or 0), default=level2_percent,
+            )
             level2_bonus = round(base_value * level2_percent / 100.0, 2)
             ref2_tier = get_partner_tier_by_total(0.0)
             await db.execute(
@@ -2707,12 +2792,52 @@ async def accept_partner_agreement(telegram_id: int) -> bool:
         return True
 
 
+def _calculate_prompt_repeat_balances(
+    user: User, pending_rub: float
+) -> tuple[float, float]:
+    """Keep repeat funds bounded by the withdrawable partner balance."""
+    raw_balance = float(user.partner_balance_rub or 0)
+    available_balance = round(max(0.0, raw_balance - pending_rub), 2)
+    prompt_repeat_balance = round(
+        min(
+            max(0.0, float(user.prompt_repeat_balance_rub or 0)),
+            available_balance,
+        ),
+        2,
+    )
+    return available_balance, prompt_repeat_balance
+
+
+async def get_miniapp_prompt_repeat_snapshot(user: User) -> dict[str, float]:
+    """Read only the repeat balances bootstrap needs, without partner analytics.
+
+    The actor is already authenticated and loaded by bootstrap. A single
+    aggregate read preserves the same pending-withdrawal cap as the full
+    partner overview, without creating another user lookup or a nested checkout.
+    """
+    async with db_backend.connect(DATABASE_PATH) as db:
+        db.row_factory = db_backend.Row
+        cursor = await db.execute(
+            "SELECT COALESCE(SUM(amount_rub), 0) AS pending "
+            "FROM partner_withdrawals WHERE user_id = ? AND status = 'requested'",
+            (user.id,),
+        )
+        row = await cursor.fetchone()
+    pending = float(row["pending"] or 0)
+    _, repeat_balance = _calculate_prompt_repeat_balances(user, pending)
+    return {
+        "prompt_repeat_balance_rub": repeat_balance,
+        "prompt_repeat_total_rub": round(float(user.prompt_repeat_total_rub or 0), 2),
+    }
+
+
 async def get_partner_overview(telegram_id: int) -> dict:
     """Возвращает данные партнёрского кабинета."""
+    # Fetch the actor before reserving a second connection for analytics.
+    target_user = await get_or_create_user(telegram_id)
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
 
-        target_user = await get_or_create_user(telegram_id)
         target_user_id = target_user.id
 
         ref_cursor = await db.execute(
@@ -2760,13 +2885,8 @@ async def get_partner_overview(telegram_id: int) -> dict:
         pending_row = await pending_cur.fetchone()
         pending_rub = float(pending_row["pending"] or 0)
         raw_balance = float(target_user.partner_balance_rub or 0)
-        available_balance = round(max(0.0, raw_balance - pending_rub), 2)
-        prompt_repeat_balance = round(
-            min(
-                max(0.0, float(target_user.prompt_repeat_balance_rub or 0)),
-                available_balance,
-            ),
-            2,
+        available_balance, prompt_repeat_balance = _calculate_prompt_repeat_balances(
+            target_user, pending_rub
         )
 
         tier = get_partner_tier_by_total(target_user.partner_total_revenue_rub or 0)
@@ -2793,7 +2913,8 @@ async def get_partner_overview(telegram_id: int) -> dict:
             "withdrawn_rub": round(target_user.partner_withdrawn_rub or 0, 2),
             "tier": tier,
             "percent": percent,
-            "level2_percent": get_partner_policy().level2_percent,
+            "level2_percent": await effective_level2_percent(db, telegram_id),
+            "level2_has_branch_overrides": await has_level2_branch_overrides(db, telegram_id),
             "repeat_reward_rub": get_partner_policy().repeat_reward_rub,
             "inviter_bonus": PARTNER_INVITER_BONUS,
             "new_user_bonus": PARTNER_NEW_USER_BONUS,
@@ -3568,7 +3689,8 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                 pc2.amount_rub AS recorded_level2_amount,
                 terms.level1_percent AS frozen_level1_percent,
                 terms.level2_percent AS frozen_level2_percent,
-                terms.level1_overrides_json AS frozen_level1_overrides
+                terms.level1_overrides_json AS frozen_level1_overrides,
+                l2_terms.overrides_json AS frozen_level2_overrides
             FROM transactions t
             JOIN users payer ON payer.id = t.user_id
             JOIN users l1 ON l1.id = payer.referred_by
@@ -3578,6 +3700,7 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             LEFT JOIN partner_commissions pc2
                 ON pc2.transaction_id = t.id AND pc2.referrer_id = l2.id AND pc2.level = 2
             LEFT JOIN partner_payment_terms terms ON terms.order_id = t.order_id
+            LEFT JOIN partner_l2_payment_terms l2_terms ON l2_terms.order_id = t.order_id
             WHERE t.status = 'completed'
             ORDER BY datetime(t.created_at) DESC, t.id DESC
             LIMIT ?
@@ -3595,8 +3718,9 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
             recorded_level2_percent = row.pop("recorded_level2_percent")
             recorded_level2_amount = row.pop("recorded_level2_amount")
             frozen_level1_percent = row.pop("frozen_level1_percent")
-            frozen_level2_percent = row.pop("frozen_level2_percent")
+            frozen_level2_base_percent = row.pop("frozen_level2_percent")
             frozen_overrides = row.pop("frozen_level1_overrides")
+            frozen_l2_overrides = row.pop("frozen_level2_overrides")
 
             # The ledger is authoritative, including a recorded zero amount.
             # Missing ledger rows use the invoice snapshot or historical terms,
@@ -3627,12 +3751,16 @@ async def get_admin_finance_report(limit: int = 100) -> dict:
                 int(row["level1_partner_telegram_id"])
             ):
                 level2_percent = (
-                    float(frozen_level2_percent)
-                    if frozen_level2_percent is not None
+                    float(frozen_level2_base_percent)
+                    if frozen_level2_base_percent is not None
                     else LEGACY_LEVEL2_PERCENT
                 )
+                level2_percent = frozen_level2_percent(
+                    frozen_l2_overrides, level2_percent,
+                    int(row["level2_partner_telegram_id"]), int(row["level1_partner_telegram_id"] or 0),
+                )
                 level2_commission = round(amount_rub * level2_percent / 100, 2)
-                level2_source = "frozen_terms" if frozen_level2_percent is not None else "legacy_terms"
+                level2_source = "frozen_terms" if frozen_level2_base_percent is not None else "legacy_terms"
             else:
                 level2_percent = 0.0
                 level2_commission = 0.0
@@ -4218,8 +4346,16 @@ def _saved_reference_is_available(reference: SavedReference) -> bool:
             is_local_upload_source,
             resolve_local_upload_path,
         )
+        from bot.services.media_storage import is_s3_enabled
 
         if is_local_upload_source(reference.file_url):
+            # Saved-reference listing is a read-only UI operation. Resolving
+            # local paths in S3 mode downloads every missing cached object
+            # synchronously, blocking bootstrap and the aiohttp event loop.
+            # Trust the persisted URL here; materialize only when the user
+            # actually submits the reference for generation.
+            if is_s3_enabled():
+                return True
             return bool(resolve_local_upload_path(reference.file_url))
     except Exception:
         logger.exception("Failed to validate saved reference file: %s", reference.file_url)
@@ -5216,6 +5352,11 @@ async def create_transaction(
                 "INSERT INTO partner_payment_terms (order_id, level1_percent, level2_percent, level1_overrides_json) VALUES (?, ?, ?, ?)",
                 (order_id, policy.level1_percent, policy.level2_percent, json.dumps(overrides, sort_keys=True)),
             )
+            l2_overrides = await snapshot_level2_overrides(db, user_id)
+            await db.execute(
+                "INSERT INTO partner_l2_payment_terms (order_id, overrides_json) VALUES (?, ?)",
+                (order_id, l2_overrides),
+            )
             await db.commit()
             return True
         except db_backend.IntegrityError:
@@ -5256,9 +5397,19 @@ async def get_and_clear_miniapp_notifications(telegram_id: int) -> list:
         )
         notes = await cursor.fetchall()
         messages = [n["message"] for n in notes]
-        # Удаляем выбранные
-        await db.execute("DELETE FROM miniapp_notifications WHERE user_id = ?", (uid,))
-        await db.commit()
+        # Only acknowledge what we actually returned. A new notification
+        # inserted after SELECT must remain available for the next bootstrap.
+        if notes:
+            ids = tuple(n["id"] for n in notes)
+            # Bound SQLite placeholder counts for accounts with many notices.
+            for offset in range(0, len(ids), 900):
+                chunk = ids[offset : offset + 900]
+                placeholders = ",".join("?" for _ in chunk)
+                await db.execute(
+                    f"DELETE FROM miniapp_notifications WHERE id IN ({placeholders}) AND user_id = ?",
+                    (*chunk, uid),
+                )
+            await db.commit()
         return messages
 
 
@@ -5823,7 +5974,7 @@ async def mark_task_delivery_status(
         effective_status = normalized_status
         # Historical count increments on claims as well as status transitions.
         attempts = int(request_data.get("delivery_attempts") or 0)
-        if normalized_status != "result_ready":
+        if normalized_status not in {"result_ready", "available_in_app"}:
             attempts += 1
         has_link = bool(request_data.get("delivery_link_sent"))
         if normalized_status == "pending" and (
@@ -5905,7 +6056,77 @@ async def mark_task_delivery_status(
     logger.warning("Telegram delivery status CAS contention exhausted: task_id=%s", task_id)
     return False
 
-async def store_task_result_ready(task_id: str, result_url: str) -> bool:
+def _vk_result_lease_active(lease: dict, now: datetime) -> bool:
+    try:
+        expiry = datetime.fromisoformat(str(lease.get("expires_at") or ""))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        return expiry > now
+    except (TypeError, ValueError):
+        return False
+
+
+async def claim_vk_result_persistence(task_id: str, *, lease_seconds: int = 600) -> str | None:
+    """Fence costly VK result preparation across processes; expired owners may be replaced."""
+    from uuid import uuid4
+
+    token = uuid4().hex
+    for _ in range(4):
+        task = await get_task_by_id(task_id)
+        if not task or task.status == "failed" or (task.status == "completed" and task.result_url):
+            return None
+        old_json = task.request_data or "{}"
+        metadata = _parse_json_dict(old_json)
+        if metadata.get("origin_platform") != "vk":
+            return None
+        now = datetime.now(UTC)
+        lease = metadata.get("vk_result_persistence") or {}
+        if _vk_result_lease_active(lease, now):
+            return None
+        metadata["vk_result_persistence"] = {
+            "token": token,
+            "expires_at": (now + timedelta(seconds=max(30, int(lease_seconds)))).isoformat(),
+        }
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND COALESCE(request_data, '{}') = ?
+                     AND status IN ('pending', 'processing', 'completed')
+                     AND (result_url IS NULL OR result_url = '')""",
+                (json.dumps(metadata, ensure_ascii=False), int(task.id), old_json),
+            )
+            await db.commit()
+            if cursor.rowcount == 1:
+                return token
+    return None
+
+
+async def release_vk_result_persistence(task_id: str, token: str) -> bool:
+    """Release only this owner, never a replacement claim."""
+    for _ in range(4):
+        task = await get_task_by_id(task_id)
+        if not task:
+            return False
+        old_json = task.request_data or "{}"
+        metadata = _parse_json_dict(old_json)
+        if (metadata.get("vk_result_persistence") or {}).get("token") != token:
+            return False
+        metadata.pop("vk_result_persistence", None)
+        async with db_backend.connect(DATABASE_PATH) as db:
+            cursor = await db.execute(
+                """UPDATE generation_tasks SET request_data = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND COALESCE(request_data, '{}') = ?""",
+                (json.dumps(metadata, ensure_ascii=False), int(task.id), old_json),
+            )
+            await db.commit()
+            if cursor.rowcount == 1:
+                return True
+    return False
+
+
+async def store_task_result_ready(
+    task_id: str, result_url: str, *, persistence_token: str | None = None,
+) -> bool:
     """Commit provider completion independently of Telegram delivery.
 
     The result, completed status and recovery marker commit atomically. A live
@@ -5924,10 +6145,19 @@ async def store_task_result_ready(task_id: str, result_url: str) -> bool:
         old_json = task.request_data or "{}"
         request_data = _parse_json_dict(old_json)
         current_status = str(request_data.get("delivery_status") or "").strip().lower()
+        if persistence_token is not None:
+            lease = request_data.get("vk_result_persistence") or {}
+            if (request_data.get("origin_platform") != "vk"
+                    or lease.get("token") != persistence_token
+                    or not _vk_result_lease_active(lease, datetime.now(UTC))):
+                return False
         if task.status == "failed":
             # Never resurrect an already failed/refunded generation.
             return False
-        if task.status == "completed" and current_status in {"delivered", "failed", "link_only", "uncertain"}:
+        if (request_data.get("origin_platform") == "vk"
+                and task.status == "completed" and task.result_url):
+            return True
+        if task.status == "completed" and current_status in {"delivered", "failed", "link_only", "uncertain", "available_in_app"}:
             return bool(task.result_url)
         if task.status == "completed" and current_status == "unavailable":
             return bool(task.result_url)
@@ -5938,6 +6168,8 @@ async def store_task_result_ready(task_id: str, result_url: str) -> bool:
             request_data["delivery_status"] = "result_ready"
         request_data.setdefault("result_ready_at", now.isoformat())
         request_data["delivery_updated_at"] = now.isoformat()
+        if persistence_token is not None:
+            request_data.pop("vk_result_persistence", None)
         new_json = json.dumps(request_data, ensure_ascii=False)
 
         async with db_backend.connect(DATABASE_PATH) as db:
@@ -5949,16 +6181,46 @@ async def store_task_result_ready(task_id: str, result_url: str) -> bool:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND COALESCE(request_data, '{}') = ?
                   AND status IN ('pending', 'processing', 'completed')
+                  AND COALESCE(result_url, '') = ?
                 """,
-                (canonical_url, new_json, int(task.id), old_json),
+                (canonical_url, new_json, int(task.id), old_json, task.result_url or ""),
             )
             await db.commit()
             if int(getattr(cursor, "rowcount", 0) or 0) == 1:
                 return True
 
     # Another callback may have completed while the final CAS was waiting.
+    if persistence_token is not None:
+        return False
     task = await get_task_by_id(task_id)
     return bool(task and task.status == "completed" and task.result_url)
+
+
+async def _record_generation_completion(task_id: str) -> None:
+    """Run idempotent acceptance/repeat hooks without rewriting the result."""
+    await mark_generation_accepted(task_id)
+    await _credit_feed_repeat_on_webhook_completion(task_id)
+
+
+async def complete_task_in_app(task_id: str, result_url: str) -> bool:
+    """Finalize a VK-origin result without inventing a messenger receipt."""
+    task = await get_task_by_id(task_id)
+    if not task or _parse_json_dict(task.request_data).get("origin_platform") != "vk":
+        return False
+    if not await store_task_result_ready(task_id, result_url):
+        return False
+    # Retain the same acceptance/repeat-reward bookkeeping as messenger delivery.
+    await _record_generation_completion(task_id)
+    marked = await mark_task_delivery_status(task_id, "available_in_app")
+    if marked:
+        logger.info("Generation result available in Mini App: task_id=%s origin_platform=vk", task_id)
+        try:
+            from bot.services.vk_result_delivery import enqueue_vk_result
+
+            await enqueue_vk_result(task_id)
+        except Exception as exc:  # noqa: BLE001 - reconciliation repairs a missed enqueue.
+            logger.error("vk_result_enqueue_failed task_id=%s error_type=%s", task_id, type(exc).__name__)
+    return marked
 
 
 async def claim_task_delivery(task_id: str, *, lease_seconds: int = 300) -> bool:
@@ -5973,6 +6235,10 @@ async def claim_task_delivery(task_id: str, *, lease_seconds: int = 300) -> bool
 
     old_json = task.request_data or "{}"
     request_data = _parse_json_dict(old_json)
+    if request_data.get("origin_platform") == "vk":
+        if task.status == "completed" and task.result_url:
+            await mark_task_delivery_status(task_id, "available_in_app")
+        return False
     current_status = str(request_data.get("delivery_status") or "").strip().lower()
     if current_status in TERMINAL_TASK_DELIVERY_STATUSES:
         return False
@@ -6094,8 +6360,7 @@ async def complete_video_task(task_id: str, result_url: str) -> bool:
             final_status,
         )
         if final_status == "completed":
-            await mark_generation_accepted(lookup_value)
-            await _credit_feed_repeat_on_webhook_completion(lookup_value)
+            await _record_generation_completion(lookup_value)
         return True
 
 
@@ -6900,7 +7165,24 @@ async def approve_prompt(prompt_id: int) -> Optional[dict[str, Any]]:
                 (row["source_generation_id"], row["author_id"]),
             )
         await db.commit()
-    return await get_prompt_by_id(prompt_id)
+    approved = await get_prompt_by_id(prompt_id)
+    if approved:
+        # Publish success should include a stable public JPG when possible.
+        # Thumbnail creation is bounded and cannot roll back the approval.
+        from bot.services.trend_catalog_publish_thumbnail import (
+            ensure_published_trend_poster,
+        )
+
+        await ensure_published_trend_poster(approved)
+        # A full source is preserved; conversion of a muted grid loop must not
+        # hold up approval. The startup worker reconciles pending videos after
+        # restarts or temporary S3 errors.
+        from bot.services.trend_catalog_live_video import (
+            schedule_published_live_preview,
+        )
+
+        schedule_published_live_preview(approved)
+    return approved
 
 
 async def reject_prompt(prompt_id: int, reject_reason: str = "") -> Optional[dict[str, Any]]:
@@ -7364,7 +7646,10 @@ def _is_feed_result_expired(row: db_backend.Row, url: str) -> bool:
     return now - timestamp > timedelta(hours=ttl_hours)
 
 
-def _is_feed_result_url_available(row: db_backend.Row, url: str) -> bool:
+def _is_feed_result_url_available(
+    row: db_backend.Row, url: str, *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> bool:
     candidate = str(url or "").strip()
     if not candidate.startswith(("http://", "https://")):
         return False
@@ -7372,10 +7657,19 @@ def _is_feed_result_url_available(row: db_backend.Row, url: str) -> bool:
     try:
         from bot.services.media_input_utils import (
             is_local_upload_source,
+            local_upload_presence_without_download,
             resolve_local_upload_path,
         )
 
         if is_local_upload_source(candidate):
+            if skip_remote_upload_probe:
+                # Owner-scoped history should not block on an S3 HEAD. The
+                # media route will validate existence when it is fetched.
+                return True
+            if not hydrate_local_uploads:
+                # HEAD errors are inconclusive, not evidence of deletion.
+                presence = local_upload_presence_without_download(candidate)
+                return presence is not False
             return bool(resolve_local_upload_path(candidate))
     except Exception:
         logger.exception("Failed to validate local feed result availability")
@@ -7384,18 +7678,48 @@ def _is_feed_result_url_available(row: db_backend.Row, url: str) -> bool:
     return not _is_feed_result_expired(row, candidate)
 
 
-def _feed_result_urls(row: db_backend.Row) -> list[str]:
+def _feed_result_urls(
+    row: db_backend.Row, *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> list[str]:
     available: list[str] = []
     for url in _generation_result_urls(row):
         normalized = str(url or "").strip()
-        if normalized and normalized not in available and _is_feed_result_url_available(row, normalized):
+        if not normalized or normalized in available:
+            continue
+        # Keep the historical two-argument call contract for feed/publication
+        # integrations that wrap this validator.
+        if skip_remote_upload_probe:
+            is_available = _is_feed_result_url_available(
+                row, normalized, hydrate_local_uploads=False,
+                skip_remote_upload_probe=True,
+            )
+        else:
+            is_available = (
+                _is_feed_result_url_available(row, normalized)
+                if hydrate_local_uploads
+                else _is_feed_result_url_available(
+                    row, normalized, hydrate_local_uploads=False,
+                )
+            )
+        if is_available:
             available.append(normalized)
     return available
 
 
-def resolve_public_generation_result_urls(row: db_backend.Row | dict[str, Any]) -> list[str]:
-    """Resolve generation media through the same durability/TTL policy on every public surface."""
-    return _feed_result_urls(row)
+def resolve_public_generation_result_urls(
+    row: db_backend.Row | dict[str, Any], *, hydrate_local_uploads: bool = True,
+    skip_remote_upload_probe: bool = False,
+) -> list[str]:
+    """Resolve media under the shared TTL and availability policy.
+
+    History preview callers may disable local cache hydration; other public
+    surfaces keep the existing behavior.
+    """
+    return _feed_result_urls(
+        row, hydrate_local_uploads=hydrate_local_uploads,
+        skip_remote_upload_probe=skip_remote_upload_probe,
+    )
 
 
 def _reference_url_candidates(urls: Any) -> list[str]:
@@ -7453,19 +7777,31 @@ def _feed_reference_video_candidates(request_data: dict[str, Any]) -> list[str]:
     return candidates
 
 
-def _feed_reference_images(row: db_backend.Row, request_data: dict[str, Any]) -> list[str]:
+def _feed_reference_images(
+    row: db_backend.Row, request_data: dict[str, Any], *, hydrate_local_uploads: bool = True,
+) -> list[str]:
     return [
         url
         for url in _feed_reference_image_candidates(request_data)
-        if _is_feed_result_url_available(row, url)
+        if (
+            _is_feed_result_url_available(row, url)
+            if hydrate_local_uploads
+            else _is_feed_result_url_available(row, url, hydrate_local_uploads=False)
+        )
     ]
 
 
-def _feed_reference_videos(row: db_backend.Row, request_data: dict[str, Any]) -> list[str]:
+def _feed_reference_videos(
+    row: db_backend.Row, request_data: dict[str, Any], *, hydrate_local_uploads: bool = True,
+) -> list[str]:
     return [
         url
         for url in _feed_reference_video_candidates(request_data)
-        if _is_feed_result_url_available(row, url)
+        if (
+            _is_feed_result_url_available(row, url)
+            if hydrate_local_uploads
+            else _is_feed_result_url_available(row, url, hydrate_local_uploads=False)
+        )
     ]
 
 
@@ -7596,13 +7932,40 @@ def _author_display_name(row: db_backend.Row) -> str:
     return f"user_{row['user_id']}"
 
 
+def resolve_feed_model(model: Any, preset_id: Any, request_data: dict[str, Any]) -> str:
+    """Keep the original provider identity of legacy Banana 2 publications."""
+    raw_model = str(model or preset_id or "")
+    if raw_model == "banana_2" and request_data.get("provider_model") == "nano-banana-2":
+        return "banana_2_classic"
+    return raw_model
+
+
+def feed_model_sql(*, postgres: bool | None = None) -> str:
+    """Same identity as resolve_feed_model, evaluated before pagination (gt alias)."""
+    if postgres is None:
+        postgres = db_backend.is_postgres()
+    safe_json = "CASE WHEN json_valid(gt.request_data) THEN gt.request_data ELSE '{}' END"
+    provider = (
+        f"(({safe_json})::jsonb ->> 'provider_model')"
+        if postgres
+        else f"json_extract({safe_json}, '$.provider_model')"
+    )
+    raw_model = "COALESCE(NULLIF(gt.model, ''), gt.preset_id)"
+    return (
+        f"CASE WHEN {raw_model} = 'banana_2' AND {provider} = 'nano-banana-2' "
+        f"THEN 'banana_2_classic' ELSE {raw_model} END"
+    )
+
+
 def _generation_row_to_card(
     row: db_backend.Row,
     *,
     viewer_user_id: Optional[int] = None,
     include_unavailable: bool = False,
 ) -> Optional[dict[str, Any]]:
-    feed_urls = _feed_result_urls(row)
+    # Card listing only needs existence, not a local copy of each original.
+    # Actual media reads and repeat preparation retain their hydration paths.
+    feed_urls = _feed_result_urls(row, hydrate_local_uploads=False)
     media_unavailable = not feed_urls
     if media_unavailable and not include_unavailable:
         return None
@@ -7626,8 +7989,8 @@ def _generation_row_to_card(
     references_allowed_for_viewer = bool(
         viewer_is_owner and references_visible and not is_remix and not generation_has_private_recipe(row)
     )
-    all_reference_images = _feed_reference_images(row, request_data)
-    all_reference_videos = _feed_reference_videos(row, request_data)
+    all_reference_images = _feed_reference_images(row, request_data, hydrate_local_uploads=False)
+    all_reference_videos = _feed_reference_videos(row, request_data, hydrate_local_uploads=False)
     selection = generation_reference_selection(row)
     selected_reference_images = (
         [url for url in all_reference_images if url in selection["images"]]
@@ -7669,7 +8032,7 @@ def _generation_row_to_card(
         "id": row["id"],
         "user_id": row["user_id"],
         "task_id": row["task_id"],
-        "model": row["model"] or row["preset_id"],
+        "model": resolve_feed_model(row["model"], row["preset_id"], request_data),
         "gen_type": row["type"],
         "result_url": feed_urls[0] if feed_urls else "",
         "preview_url": preview_url,
@@ -7732,6 +8095,33 @@ def _generation_row_to_card(
     }
 
 
+async def _serialize_feed_cards_nonblocking(
+    rows: Iterable[dict[str, Any] | db_backend.Row],
+    *,
+    viewer_user_id: int | None = None,
+    include_unavailable: bool = False,
+) -> list[dict[str, Any]]:
+    """Resolve public feed media with bounded worker threads, preserving order.
+
+    Generation rows are copied before thread handoff to avoid sharing DB-backed
+    objects across threads. Only the synchronous card/media work is offloaded;
+    all PostgreSQL operations stay on the caller's asyncio event loop.
+    """
+    limiter = asyncio.Semaphore(4)
+
+    async def one(row: dict[str, Any]) -> dict[str, Any] | None:
+        async with limiter:
+            return await asyncio.to_thread(
+                _generation_row_to_card,
+                row,
+                viewer_user_id=viewer_user_id,
+                include_unavailable=include_unavailable,
+            )
+
+    resolved = await asyncio.gather(*(one(dict(row)) for row in rows))
+    return [card for card in resolved if card is not None]
+
+
 async def get_feed_generations(
     *,
     limit: int = 0,
@@ -7755,11 +8145,21 @@ async def get_feed_generations(
     if source == "top_day":
         where.append("gt.created_at >= datetime('now', '-1 day')")
     model_values = [str(model).strip() for model in (models or ()) if str(model).strip()]
+    model_params: list[Any] = []
     if model_values:
-        placeholders = ",".join("?" for _ in model_values)
-        where.append(
-            f"COALESCE(NULLIF(gt.model, ''), gt.preset_id) IN ({placeholders})"
-        )
+        # Keep the existing indexed raw model filter. Only the two Banana
+        # variants need additional classification by historical provider metadata.
+        raw_models = list(dict.fromkeys([
+            *model_values,
+            *(["banana_2"] if "banana_2_classic" in model_values else []),
+        ]))
+        raw_placeholders = ",".join("?" for _ in raw_models)
+        where.append(f"COALESCE(NULLIF(gt.model, ''), gt.preset_id) IN ({raw_placeholders})")
+        model_params.extend(raw_models)
+        if {"banana_2", "banana_2_classic"}.intersection(model_values):
+            placeholders = ",".join("?" for _ in model_values)
+            where.append(f"{feed_model_sql()} IN ({placeholders})")
+            model_params.extend(model_values)
 
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -7777,9 +8177,10 @@ async def get_feed_generations(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -7808,19 +8209,20 @@ async def get_feed_generations(
                 COALESCE(ranked.feed_published_at, ranked.created_at) DESC
                 {"LIMIT ? OFFSET ?" if limit else ""}
             """
-        params: list[Any] = [*model_values, *([limit, offset] if limit else [])]
+        params: list[Any] = [*model_params, *([limit, offset] if limit else [])]
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
 
     from .trend_task_privacy import recipe_privacy_rows
 
     rows = await recipe_privacy_rows(rows)
-    cards = [
-        card
-        for row in rows
-        if (card := _generation_row_to_card(row, viewer_user_id=viewer_user_id, include_unavailable=include_unavailable))
-    ]
-    return cards
+    # Card conversion may perform S3 HEAD/PUT or build a missing thumbnail.
+    # It is synchronous; do not block all aiohttp/Telegram updates on the event loop.
+    return await _serialize_feed_cards_nonblocking(
+        rows,
+        viewer_user_id=viewer_user_id,
+        include_unavailable=include_unavailable,
+    )
 
 
 async def get_user_feed_generations(
@@ -7874,9 +8276,10 @@ async def get_user_feed_generations(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -7963,9 +8366,10 @@ async def get_feed_generation_card(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -8016,9 +8420,10 @@ async def get_profile_generation_card(
                          AND child.status = 'completed'
                    ) AS remix_count,
                    (
-                       SELECT COUNT(*)
-                       FROM feed_comments fc
-                       WHERE fc.generation_id = gt.id
+                       (SELECT COUNT(*) FROM feed_comments fc
+                        WHERE fc.generation_id = gt.id)
+                       + (SELECT COUNT(*) FROM vk_feed_comments vfc
+                          WHERE vfc.generation_id = gt.id)
                    ) AS comments_count
             FROM generation_tasks gt
             LEFT JOIN users u ON u.id = gt.user_id
@@ -8073,6 +8478,7 @@ async def get_feed_comments(
     *,
     limit: int = 80,
     viewer_user_id: Optional[int] = None,
+    viewer_vk_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     safe_limit = min(max(int(limit or 80), 1), 150)
     try:
@@ -8097,10 +8503,29 @@ async def get_feed_comments(
             (internal_id, safe_limit),
         )
         rows = await cursor.fetchall()
-    return [
+        native = await db.execute(
+            """SELECT id, generation_id, vk_user_id, text, created_at
+               FROM vk_feed_comments WHERE generation_id = ?
+               ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (internal_id, safe_limit),
+        )
+        native_rows = await native.fetchall()
+    from bot.shared_accounts.vk_feed_comments import _native_comment_payload
+
+    merged = [
         _feed_comment_row_to_payload(row, viewer_user_id=viewer_user_id)
-        for row in reversed(rows)
+        for row in rows
+    ] + [
+        _native_comment_payload(row, viewer_vk_user_id=viewer_vk_user_id)
+        for row in native_rows
     ]
+    # Stable cross-platform order, newest N comments, then chronological for UI.
+    merged.sort(key=lambda item: (
+        str(item["created_at"]),
+        1 if isinstance(item["id"], str) else 0,
+        int(str(item["id"]).rsplit(":", 1)[-1]),
+    ))
+    return merged[-safe_limit:]
 
 
 async def add_feed_comment(
@@ -8250,6 +8675,9 @@ async def share_to_feed(
             repeat_reference_image_indices,
             repeat_reference_video_indices,
         )
+        from bot.repeat_personalization import validate_saved_catalog_slots
+
+        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
         references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = _generation_result_urls(row)

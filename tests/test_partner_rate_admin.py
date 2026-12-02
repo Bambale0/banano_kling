@@ -489,3 +489,37 @@ async def test_reopening_editor_invalidates_existing_confirmation(editor):
     cb.data = previous
     await admin.partner_rate_callback(cb, state)
     assert not setter.await_count
+
+
+@pytest.mark.asyncio
+async def test_second_line_branch_editor_zero_reset_and_stale_confirm(monkeypatch):
+    from bot import database
+    from bot import db as db_backend
+    from bot.partner_level2_settings import get_level2_setting
+
+    monkeypatch.setattr(admin.config, "is_admin", lambda user_id: user_id == ADMIN)
+    monkeypatch.setenv("PARTNER_LEVEL2_PERCENT", "7")
+    root = await database.get_or_create_user(TARGET + 1)
+    direct = await database.get_or_create_user(TARGET)
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE users SET referred_by = ? WHERE id = ?", (root.id, direct.id))
+        await db.commit()
+    state, cb = FakeState(), callback()
+    await lookup(state, cb)
+    await click(state, cb, "scope", "branch")
+    snapshot = state.data["partner_rate_snapshot"]
+    assert snapshot["recipient_telegram_id"] == root.telegram_id
+    assert snapshot["effective_percent"] == 7
+    await click(state, cb, "quick", 0)
+    assert (await get_level2_setting(TARGET, scope="branch"))["effective_percent"] == 7
+    stale = action(state, "confirm")
+    await click(state, cb, "confirm")
+    assert (await get_level2_setting(TARGET, scope="branch"))["effective_percent"] == 0
+    cb.data = stale
+    await admin.partner_rate_callback(cb, state)
+    assert (await get_level2_setting(TARGET, scope="branch"))["revision"] == 1
+    assert (await get_level2_setting(root.telegram_id))["effective_percent"] == 7
+    await click(state, cb, "reset")
+    await click(state, cb, "confirm")
+    assert (await get_level2_setting(TARGET, scope="branch"))["effective_percent"] == 7
+    assert (await get_level2_setting(TARGET, scope="branch"))["override_percent"] is None

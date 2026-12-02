@@ -35,6 +35,7 @@ let privateContentRequests = 0
 let privatePrompt = "Use @Image1 in a garden"
 let contentRevision = "v1"
 let legacyPromptRequests = 0
+let catalogRequests = 0
 let adminMode = false
 const category = {
   id: 101, title:'День рождения', emoji:'🧁', sort_order:0, revision:3,
@@ -82,6 +83,8 @@ try {
           video_models:[{id:'seedance_2_5',label:'Seedance 2.5', supports:['imgtxt'], ratios:['9:16'],durations:[10],costs:{}}],
           recent_tasks:[], saved_references:[], actions:[], payment_packages:[]}
       }else if(url.pathname.endsWith('/trends/catalog')){
+        catalogRequests += 1
+        if (catalogRequests === 1) return route.abort('failed')
         body={ok:true,categories:[category,reels]}
       }else if(url.pathname.endsWith('/trends/category')){
         const p=route.request().postDataJSON()
@@ -124,7 +127,13 @@ try {
     return route.abort()
   })
   await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'networkidle'})
+  // A failed catalog transport must release the spinner and permit retry.
+  await page.getByRole('button',{name:'Повторить загрузку трендов'}).waitFor()
+  assert.equal(await page.locator('.animate-spin').count(),0,
+    'A rejected catalog must not leave an infinite loading spinner')
+  await page.getByRole('button',{name:'Повторить загрузку трендов'}).click()
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
+  assert.equal(catalogRequests,2)
   assert.equal(legacyPromptRequests, 0, 'A successful catalog must not download and convert legacy grids')
   assert.equal(await page.getByText('Новинка',{exact:true}).count(),2)
   assert.equal(await page.getByRole('button',{name:'Все тренды категории Липсинги'}).count(),1)
@@ -133,11 +142,47 @@ try {
   // Deliberately keep admin metrics in the fixture to exercise stale-response defence.
   assert.doesNotMatch(await live.innerText(),/328 повторов/, 'Viewer tiles must hide private repeat counts')
   assert.equal(await page.getByLabel(/Успешных повторов/).count(),0)
-  const videoTag=live.locator('video')
-  await videoTag.waitFor()
-  assert.equal(await videoTag.evaluate(video => video.muted), true)
+  // Grid never fetches full original videos, including extensionless media.
+  assert.equal(await live.locator('video').count(),0)
   const noExtension=page.getByRole('button',{name:'Открыть тренд Видео без расширения'}).first()
-  await noExtension.locator('video').waitFor()
+  assert.equal(await noExtension.locator('video').count(),0)
+  const initialViewport = page.viewportSize()
+  await page.setViewportSize({ width: 375, height: 640 })
+  // Simulate an Android Telegram fullscreen header and device navigation area.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--tg-content-safe-area-inset-top', '80px')
+    document.documentElement.style.setProperty('--tg-safe-area-inset-bottom', '28px')
+  })
+  await live.click()
+  const portraitDialog = page.getByRole('dialog')
+  assert.match(await portraitDialog.locator('video').getAttribute('src'),/motion\.mp4/)
+  await portraitDialog.locator('video').evaluate((video) => { video.style.aspectRatio = '9 / 16' })
+  const layout = await portraitDialog.evaluate((dialog) => {
+    const header = dialog.querySelector('[data-testid="trend-preview-header"]')
+    const scroller = dialog.querySelector('[data-testid="trend-preview-scroll-region"]')
+    const close = dialog.querySelector('[data-slot="dialog-close"]')
+    if (!header || !scroller || !close) throw new Error('Trend preview requires a fixed header, scroll region and close button')
+    return {
+      top: dialog.getBoundingClientRect().top,
+      bottom: dialog.getBoundingClientRect().bottom,
+      headerBottom: header.getBoundingClientRect().bottom,
+      scrollTop: scroller.getBoundingClientRect().top,
+      closeTop: close.getBoundingClientRect().top,
+      viewportHeight: window.innerHeight,
+    }
+  })
+  assert.ok(layout.top >= 79, '9:16 preview must start below Telegram native header: ' + JSON.stringify(layout))
+  assert.ok(layout.bottom <= layout.viewportHeight - 27, '9:16 preview must end above bottom inset: ' + JSON.stringify(layout))
+  assert.ok(layout.closeTop >= 79, 'dialog close must remain below Telegram native header')
+  assert.ok(layout.headerBottom <= layout.scrollTop + 2, 'title must be outside scrolling video region')
+  await portraitDialog.getByRole('button', { name: 'Поделиться трендом' }).scrollIntoViewIfNeeded()
+  assert.equal(await portraitDialog.getByRole('button', { name: 'Поделиться трендом' }).isVisible(), true)
+  await portraitDialog.getByRole('button',{name:'Close'}).click()
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('--tg-content-safe-area-inset-top')
+    document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
+  })
+  if (initialViewport) await page.setViewportSize(initialViewport)
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).click()
   await page.getByRole('button',{name:'Показать ещё'}).click()
   await page.getByRole('button',{name:'Открыть тренд Другой праздник'}).waitFor()

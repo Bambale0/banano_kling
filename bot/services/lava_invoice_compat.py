@@ -3,17 +3,213 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Any
+from uuid import UUID
 
+from bot.config import config
 from bot.services import lava_payment_safety as safety
-from bot.services.lava_service import LavaService, lava_service
+from bot.services.lava_service import LavaProviderUnavailable, LavaService, lava_service
 
 logger = logging.getLogger(__name__)
 
 _INSTALL_MARKER = "_lava_invoice_compat_installed"
 _TRANSACTION_MARKER = "_lava_invoice_transaction_normalizer"
+
+
+# The invoice detail API may return 404 even when its list endpoint contains
+# the exact invoice. Keep this snapshot bounded, short-lived and PII-free.
+_LIST_CACHE_TTL_SECONDS = 120.0
+_LIST_MAX_PAGES = 15
+_LIST_PAGE_SIZE = 100
+_LIST_LOOKBACK_DAYS = 14
+_lava_list_lock = asyncio.Lock()
+_lava_list_cache: dict[str, dict[str, Any]] = {}
+_lava_list_cache_until = 0.0
+
+# The provider expects an acknowledgement within ten seconds. An orphaned
+# contract may need the historical invoice list (up to ten sequential pages),
+# so let its bounded lookup continue after returning a retryable 503.
+_WEBHOOK_DISCOVERY_WAIT_SECONDS = 6.0
+_WEBHOOK_DISCOVERY_TASK_SECONDS = 30.0
+_MAX_WEBHOOK_DISCOVERIES = 8
+_webhook_discovery_lock = asyncio.Lock()
+_webhook_discovery_inflight: dict[str, asyncio.Task[str | None]] = {}
+
+
+def _finish_webhook_discovery(contract_id: str, task: asyncio.Task[str | None]) -> None:
+    if _webhook_discovery_inflight.get(contract_id) is task:
+        _webhook_discovery_inflight.pop(contract_id, None)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        logger.info("Lava contract discovery stopped during shutdown")
+    except Exception as exc:  # noqa: BLE001 - consume detached discovery failures safely
+        # Never log the raw contract, provider response, or account identifiers.
+        logger.warning("Lava contract discovery failed code=%s", type(exc).__name__)
+
+
+async def _discover_invoice_for_webhook(contract_id: str) -> str | None:
+    async with _webhook_discovery_lock:
+        task = _webhook_discovery_inflight.get(contract_id)
+        if task is None:
+            if len(_webhook_discovery_inflight) >= _MAX_WEBHOOK_DISCOVERIES:
+                logger.warning("Lava contract discovery concurrency limit reached")
+                raise LavaProviderUnavailable(None)
+            task = asyncio.create_task(
+                asyncio.wait_for(
+                    safety._discover_invoice_id_by_contract(contract_id),
+                    timeout=_WEBHOOK_DISCOVERY_TASK_SECONDS,
+                ),
+                name="lava-orphan-contract-discovery",
+            )
+            _webhook_discovery_inflight[contract_id] = task
+            task.add_done_callback(
+                lambda finished: _finish_webhook_discovery(contract_id, finished)
+            )
+
+    try:
+        # Shield leaves provider verification and its persisted binding intact.
+        # The next authenticated callback rechecks local state before settlement.
+        return await asyncio.wait_for(
+            asyncio.shield(task), timeout=_WEBHOOK_DISCOVERY_WAIT_SECONDS
+        )
+    except TimeoutError as exc:
+        logger.warning("Lava contract discovery exceeds webhook ACK budget")
+        raise LavaProviderUnavailable(None) from exc
+
+
+def _clear_lava_invoice_list_cache() -> None:
+    """Test/operator reset; never changes payment records."""
+    global _lava_list_cache_until, _lava_list_cache
+    _lava_list_cache = {}
+    _lava_list_cache_until = 0.0
+
+
+def _is_recent_transaction(transaction: Any) -> bool:
+    timestamp = getattr(transaction, "created_at", None)
+    if not isinstance(timestamp, datetime):
+        return False
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=UTC)
+    age = datetime.now(UTC) - timestamp
+    return timedelta(seconds=-300) <= age <= timedelta(days=_LIST_LOOKBACK_DAYS)
+
+
+async def _list_verified_invoice(transaction: Any) -> dict[str, Any] | None:
+    """Find a locally created invoice by exact ID and verified receipt.
+
+    A missing or incomplete vendor list must NEVER imply failed payment.
+    A receipt mismatch returns a nonterminal marker: no credit, no refund.
+    """
+    global _lava_list_cache_until, _lava_list_cache
+
+    invoice_id = str(getattr(transaction, "payment_id", "") or "").strip()
+    if not invoice_id or not _is_recent_transaction(transaction):
+        return None
+    try:
+        UUID(invoice_id)
+    except (TypeError, ValueError):
+        # Non-UUID legacy/test references preserve the existing detail lookup.
+        return None
+
+    async with _lava_list_lock:
+        if time.monotonic() >= _lava_list_cache_until:
+            begin = (datetime.now(UTC) -
+                     timedelta(days=_LIST_LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            records: dict[str, dict[str, Any]] = {}
+            # Bound the entire vendor pagination operation. A provider outage
+            # should produce a retryable 503 instead of a minutes-long webhook.
+            deadline = time.monotonic() + max(
+                0.05, float(config.LAVA_INVOICE_LIST_TIMEOUT_SECONDS)
+            )
+            total = None
+            complete = False
+            for page in range(1, _LIST_MAX_PAGES + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("Lava invoice listing timed out page=%s", page)
+                    raise LavaProviderUnavailable(None)
+                try:
+                    response = await asyncio.wait_for(
+                        lava_service._request(
+                            "GET", "/api/v2/invoices",
+                            params={
+                                # The provider currently returns all lifecycle
+                                # states; validate every returned status.
+                                "invoiceStatuses": "IN_PROGRESS",
+                                "beginDate": begin,
+                                "page": page,
+                                "size": _LIST_PAGE_SIZE,
+                            },
+                        ),
+                        timeout=remaining,
+                    )
+                except TimeoutError as exc:
+                    logger.warning("Lava invoice listing timed out page=%s", page)
+                    raise LavaProviderUnavailable(None) from exc
+                except Exception as exc:
+                    logger.warning("Lava invoice listing unavailable: %s",
+                                   type(exc).__name__)
+                    raise LavaProviderUnavailable(None) from exc
+                if not isinstance(response, dict) or not response.get("ok"):
+                    status_code = response.get("status") if isinstance(response, dict) else None
+                    logger.warning("Lava invoice listing failed status=%s", status_code)
+                    if status_code == 404:
+                        # Some installations expose only the detail endpoint.
+                        return None
+                    raise LavaProviderUnavailable(status_code)
+                items = response.get("items")
+                if not isinstance(items, list):
+                    logger.warning("Lava invoice listing malformed: items not an array")
+                    return None
+                raw_total = response.get("total")
+                if isinstance(raw_total, int) and raw_total >= 0:
+                    total = raw_total
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("id") or "").strip()
+                    state = str(item.get("status") or "").lower()
+                    receipt = item.get("receipt")
+                    if not key:
+                        continue
+                    if state not in {"new", "in_progress", "completed", "failed"}:
+                        # Unknown status must not authorize payment state change.
+                        state = ""
+                    if not isinstance(receipt, dict):
+                        receipt = {}
+                    # Do not cache buyer / contact / provider PII.
+                    records[key] = {
+                        "id": key, "status": state,
+                        "receipt": {
+                            "amount": receipt.get("amount"),
+                            "currency": receipt.get("currency"),
+                        },
+                    }
+                if not items or (total is not None and page * _LIST_PAGE_SIZE >= total):
+                    complete = True
+                    break
+                if len(items) < _LIST_PAGE_SIZE and total is None:
+                    complete = True
+                    break
+            if not complete:
+                # No partial vendor snapshot: missing pages could hide a paid invoice.
+                logger.warning("Lava invoice listing exceeded page safety limit")
+                return None
+            _lava_list_cache = records
+            _lava_list_cache_until = time.monotonic() + _LIST_CACHE_TTL_SECONDS
+
+        record = _lava_list_cache.get(invoice_id)
+        if record is None:
+            return None
+        if not safety._payload_amount_matches(transaction, record["receipt"]):
+            logger.error("Lava invoice listing receipt mismatch; confirmation blocked")
+            return {"id": invoice_id, "status": ""}
+        return dict(record)
 
 
 async def _create_invoice_compatible(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -106,7 +302,7 @@ def _make_lookup_with_discovery(
         # New invoice creation responses may not expose contractId. Resolve the
         # relation when the first webhook arrives, then retry the local lookup by
         # the invoice ID stored in transactions.payment_id.
-        invoice_id = await safety._discover_invoice_id_by_contract(contract_id)
+        invoice_id = await _discover_invoice_for_webhook(contract_id)
         if not invoice_id:
             return None
 
@@ -142,27 +338,48 @@ async def _provider_status_compatible(
 
     last_status = ""
     resolved_invoice_id: str | None = None
+    catalog_attempted = False
 
     for delay in retry_delays:
         if delay:
             await asyncio.sleep(delay)
 
-        invoice: dict[str, Any] | None = None
+        # Use the immutable local invoice ID for direct provider verification
+        # before querying the account-wide invoice catalog. A full paginated
+        # scan previously delayed even ordinary webhooks beyond Lava's 10s
+        # acknowledgement deadline. Provider errors propagate fail-closed.
+        invoice = None
+        resolved_lookup_id = None
         for candidate in candidates:
             invoice = await lava_service.get_invoice(candidate)
             if invoice:
+                resolved_lookup_id = candidate
                 break
+
+        if invoice is None and not catalog_attempted:
+            # Some historic contract IDs return 404 on the detail endpoint.
+            # Fall back to the receipt-verified list at most once; a missing
+            # provider status must never authorize settlement.
+            catalog_attempted = True
+            invoice = await _list_verified_invoice(transaction)
+            if invoice is not None:
+                resolved_lookup_id = payment_id
         if not invoice:
             continue
 
-        extracted_invoice_id = lava_service.extract_invoice_id(invoice)
-        if extracted_invoice_id:
-            resolved_invoice_id = str(extracted_invoice_id)
-        elif candidate == payment_id:
-            # Current transactions persist the invoice ID directly. Some
-            # status endpoints omit it from the response body, so keep the
-            # identifier that successfully resolved the invoice.
+        # GET /api/v2/invoices/{invoice_id} may return the contract ID
+        # as the top-level "id". Do not overwrite the invoice ID used in
+        # the successful lookup with that unrelated response identifier.
+        # Otherwise a webhook can poison contract -> invoice bindings and
+        # cause later status requests to return 404.
+        if resolved_lookup_id == payment_id:
             resolved_invoice_id = payment_id
+        else:
+            # For legacy contract-based transactions, only accept an
+            # explicitly named invoice identifier from the response.
+            explicit_invoice_id = invoice.get("invoiceId") or invoice.get("invoice_id")
+            if explicit_invoice_id:
+                resolved_invoice_id = str(explicit_invoice_id)
 
         if contract and resolved_invoice_id and contract != resolved_invoice_id:
             try:

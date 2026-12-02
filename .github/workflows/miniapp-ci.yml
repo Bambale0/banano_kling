@@ -37,6 +37,11 @@ jobs:
   test-and-build:
     name: GitHub runner — Mini App tests and static build
     runs-on: ubuntu-24.04
+    # Match the locked Playwright 1.61.1 browser image used by the main and
+    # dedicated browser CI; it contains Chromium and system dependencies.
+    # Avoid flaky Ubuntu apt mirrors in the VK root smoke step.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
     timeout-minutes: 30
 
     defaults:
@@ -57,16 +62,65 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check Telegram and VK export profiles
+        run: node --test scripts/check-build-profile.mjs scripts/check-vk-init-handshake.mjs
+
       - name: Run Mini App regression tests
         run: >-
           npm test -- --runInBand
+          lib/__tests__/api-upload-origin.test.ts
+          lib/__tests__/payment-api.test.ts
+          lib/__tests__/web-payments.test.ts
+          lib/__tests__/task-history-api.test.ts
+          lib/__tests__/account-credentials-cache.test.ts
+          lib/__tests__/platform-session.test.ts
+          components/__tests__/vk-native-services.test.tsx
+          __tests__/media-ux-contract.test.ts
+          components/__tests__/account-platform-entry.test.tsx
+          components/__tests__/astro-admin-access.test.tsx
+          components/__tests__/vk-motion-optional.test.tsx
+          components/tabs/astro-tab.test.tsx
+          components/tabs/astro-report-panel.test.tsx
+          components/__tests__/shared-account-link-preview.test.tsx
+          components/__tests__/bot-write-access-gate.test.tsx
+          components/__tests__/shared-account-preview.test.tsx
+          components/__tests__/vk-chat-delivery.test.tsx
+          lib/__tests__/vk-chat-delivery-api.test.ts
+          lib/__tests__/vk-message-permission.test.ts
+          components/__tests__/shared-account-auth-recovery.test.tsx
+          components/forms/image-reference-selection.test.tsx
+          components/personal-reference-library.test.tsx
+          lib/__tests__/shared-account-api.test.ts
           components/__tests__/task-detail-publication-references.test.tsx
           __tests__/wan3-manual-trend.test.tsx
           components/__tests__/balance-sheet-payment.test.tsx
+          components/generation-funding-offer.test.tsx
+          components/__tests__/trend-runner-user-fields.test.tsx
+          components/forms/video-generator-form-topup.test.tsx
+          lib/contextual-topup.test.ts
           lib/__tests__/trend-api.test.ts
           components/tabs/__tests__/video-tab-repeat.test.tsx
+          components/forms/video-generator-form-repeat-pricing.test.tsx
+          components/forms/video-generator-form-repeat.test.tsx
+          components/forms/wan3-prime-form.test.tsx
+          components/forms/repeat-image-choices.test.tsx
+          lib/__tests__/personalization-errors.test.ts
           components/forms/image-generator-form-remix.test.tsx
           components/tabs/__tests__/feed-image-remix.test.tsx
+          components/__tests__/genjutsu-edit-result.test.tsx
 
       - name: Build static Mini App
         run: npm run build
+
+      - name: Build VK Mini App at domain root
+        run: npm run build:vk
+
+      - name: Verify Chromium for VK root smoke
+        timeout-minutes: 5
+        run: npx playwright install chromium
+
+      - name: Check VK root entry and administrator surface
+        run: node --test scripts/check-vk-root-browser.mjs
+
+      - name: Check VK result chat delivery states
+        run: E2E_APP_PATH=/ node e2e/vk-chat-delivery.mjs

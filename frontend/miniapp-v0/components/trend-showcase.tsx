@@ -37,12 +37,33 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
   const [visible, setVisible] = useState(false)
   const [failed, setFailed] = useState(false)
   const [documentVisible, setDocumentVisible] = useState(true)
+  const [posterFailed, setPosterFailed] = useState(false)
+  const [originalFailed, setOriginalFailed] = useState(false)
+  // Browsers can render a black <video> surface over a perfectly valid poster
+  // while the compact preview redirects to S3, stalls or is autoplay-blocked.
+  const [videoPlaying, setVideoPlaying] = useState(false)
   const video = isVideoPreview(trend)
   const poster = trend.preview_poster_url ? normalizeMiniAppMediaUrl(trend.preview_poster_url) : ''
+  // Public JPGs are streamed by our own origin. Do not use signed S3 hosts:
+  // some browser networks never complete requests to that endpoint.
+  const activePoster = poster && !posterFailed ? poster : ''
   const preview = trend.preview_url ? normalizeMiniAppMediaUrl(trend.preview_url) : ''
+  // Only a compact, pre-encoded MP4 may autoplay in the grid.
+  // Keep preview_url as the full original for the detail dialog and repeats.
+  const livePreview = trend.preview_video_url
+    ? normalizeMiniAppMediaUrl(trend.preview_video_url)
+    : (/\/uploads\/trend-previews\//.test(preview) ? preview : '')
+  const canAutoPlay = video && Boolean(poster) && Boolean(livePreview)
+    && /\/uploads\/trend-previews\//.test(livePreview)
 
   useEffect(() => {
-    if (!video || !ref.current) return
+    setPosterFailed(false)
+    setOriginalFailed(false)
+    setVideoPlaying(false)
+  }, [poster, preview])
+
+  useEffect(() => {
+    if (!canAutoPlay || !ref.current) return
     const element = ref.current
     if (typeof IntersectionObserver === 'undefined') {
       setVisible(true)
@@ -56,18 +77,18 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
       observer.disconnect()
       stopVideo(element)
     }
-  }, [video, trend.id])
+  }, [canAutoPlay, trend.id])
 
   useEffect(() => {
-    if (!video) return
+    if (!canAutoPlay) return
     const onVisibility = () => setDocumentVisible(document.visibilityState === 'visible')
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [video])
+  }, [canAutoPlay])
 
   useEffect(() => {
     const element = ref.current
-    if (!video || !element) return
+    if (!canAutoPlay || !element) return
     const reducedMotion = typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const saveData = Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData)
@@ -86,34 +107,48 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
       stopVideo(element)
     }
     return () => stopVideo(element)
-  }, [video, visible, documentVisible, failed])
+  }, [canAutoPlay, visible, documentVisible, failed])
 
   if (!video) {
-    return preview
-      ? <img src={preview} alt="" loading="lazy" className="h-full w-full object-cover" />
-      : <div className="flex h-full items-center justify-center bg-secondary/70"><Sparkles className="h-9 w-9 text-gold/70" /></div>
+    const image = activePoster || preview
+    return image && !originalFailed
+      ? <img src={image} alt="" loading="eager" decoding="async"
+          onError={() => image === poster ? setPosterFailed(true) : setOriginalFailed(true)}
+          className="h-full w-full object-cover" />
+      : <div className="flex h-full items-center justify-center bg-secondary/70">
+          <Sparkles className="h-9 w-9 text-gold/70" />
+        </div>
   }
 
+  // No video file download until click unless it has a known small H.264
+  // derivative. A missing poster has an immediate, visible fallback.
   return (
     <>
-      {poster ? <img src={poster} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" /> : null}
-      {!failed ? (
+      {activePoster ? (
+        <img src={activePoster} alt="" loading="eager" decoding="async"
+          onError={() => setPosterFailed(true)}
+          className="absolute inset-0 h-full w-full object-cover" />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center bg-secondary/70">
+          <Film className="h-9 w-9 text-muted-foreground" />
+        </div>
+      )}
+      {canAutoPlay && !failed ? (
         <video
           ref={ref}
-          src={visible ? videoPreviewFrameUrl(preview) : undefined}
-          poster={poster || undefined}
+          src={visible ? videoPreviewFrameUrl(livePreview) : undefined}
+          poster={activePoster || undefined}
           muted
           loop
           playsInline
           preload={visible ? 'metadata' : 'none'}
-          onError={() => setFailed(true)}
-          className="relative h-full w-full object-cover"
+          onPlaying={() => setVideoPlaying(true)}
+          onPause={() => setVideoPlaying(false)}
+          onEmptied={() => setVideoPlaying(false)}
+          onError={() => { setFailed(true); setVideoPlaying(false) }}
+          className={'relative h-full w-full object-cover ' + (videoPlaying && visible && documentVisible ? 'opacity-100' : 'opacity-0')}
           aria-hidden="true"
         />
-      ) : !poster ? (
-        <div className="flex h-full items-center justify-center bg-secondary/70">
-          <Film className="h-9 w-9 text-muted-foreground" />
-        </div>
       ) : null}
     </>
   )
@@ -134,14 +169,40 @@ function LiveTile({ trend, onPreview, isAdmin, className = '' }: {
   isAdmin: boolean
   className?: string
 }) {
+  const tileRef = useRef<HTMLButtonElement | null>(null)
+  const [nearViewport, setNearViewport] = useState(false)
+
+  useEffect(() => {
+    const tile = tileRef.current
+    if (!tile) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true)
+      return
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNearViewport(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '240px 0px', threshold: 0 })
+    observer.observe(tile)
+    return () => observer.disconnect()
+  }, [trend.id])
+
   return (
     <button
+      ref={tileRef}
       type="button"
       aria-label={'Открыть тренд ' + trend.title}
       onClick={() => onPreview(trend)}
       className={'group relative block aspect-[3/4] min-w-0 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-secondary/40 text-left shadow-md transition-transform active:scale-[0.98] ' + className}
     >
-      <LivePreview trend={trend} />
+      {nearViewport ? <LivePreview trend={trend} /> : (
+        <div aria-hidden="true" className="flex h-full w-full items-center justify-center bg-secondary/60">
+          {isVideoPreview(trend) ? <Film className="h-9 w-9 text-muted-foreground/60" />
+            : <Sparkles className="h-9 w-9 text-gold/40" />}
+        </div>
+      )}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
       <div className="pointer-events-none absolute left-2 top-2 flex max-w-[calc(100%-4rem)] flex-col items-start gap-1">
         {trend.badge === 'new' ? (
@@ -291,11 +352,13 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
       )}
 
       <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null) }}>
-        <DialogContent className="max-h-[92dvh] max-w-md overflow-y-auto border-border/60 bg-background p-4">
-          <DialogTitle className="pr-8 font-serif text-lg">{selected?.title || 'Тренд'}</DialogTitle>
-          <DialogDescription className="text-xs">{selected?.description || 'Посмотрите пример и повторите со своими данными'}</DialogDescription>
+        <DialogContent className="miniapp-trend-preview-dialog flex max-w-md flex-col gap-0 overflow-hidden border-border/60 bg-background p-0">
+          <div data-testid="trend-preview-header" className="shrink-0 border-b border-border/50 px-4 pb-3 pt-4">
+            <DialogTitle className="break-words pr-10 font-serif text-lg leading-snug">{selected?.title || 'Тренд'}</DialogTitle>
+            <DialogDescription className="mt-2 break-words text-xs">{selected?.description || 'Посмотрите пример и повторите со своими данными'}</DialogDescription>
+          </div>
           {selected ? (
-            <div className="space-y-3">
+            <div data-testid="trend-preview-scroll-region" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4 pt-3">
               {isAdmin === true && typeof selected.successful_runs_count === 'number' && Number.isSafeInteger(selected.successful_runs_count) && selected.successful_runs_count >= 0 ? (
                 <p className="text-xs font-semibold text-foreground" aria-label={'Успешных повторов: ' + selected.successful_runs_count}>
                   ✅ Успешных повторов: {selected.successful_runs_count.toLocaleString('ru-RU')}
@@ -311,7 +374,7 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
                   src={videoPreviewFrameUrl(normalizeMiniAppMediaUrl(selected.preview_url))}
                   preload="metadata"
                   data-audio-enabled="true"
-                  className="max-h-[60dvh] w-full rounded-xl bg-black object-contain"
+                  className="max-h-[52dvh] w-full rounded-xl bg-black object-contain"
                 />
               ) : (
                 <img src={normalizeMiniAppMediaUrl(selected.preview_url)} alt={selected.title} className="max-h-[60dvh] w-full rounded-xl object-contain" />
