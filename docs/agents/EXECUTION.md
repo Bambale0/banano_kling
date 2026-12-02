@@ -3693,3 +3693,12 @@ private references and browser-provided actor information fail closed.
   unnecessary manual restart while the bot is receiving updates.
 
 - 2026-11-30: reconciled PR #717 against production 2e45c19864203b909eaf8b50d28e74a08d4f4b93; preserved current ledger and reapplied only the reviewed feed-card and regression-test changes. New CI and production verification pending.
+
+## 2026-12-02 — Mini App history worker dispatch budget (#534)
+
+- Baseline tanyapi `87ff3f7084f5145cd68a6f8cfa9a91a57159234f`; branch `fix/miniapp-history-worker-batch-20261202`.
+- Slow-only 6h telemetry: 734 bootstrap warnings (p50 4613.9ms, p95 11367.4ms); recent history 521 slow warnings (median media phase 1912.9ms, p95 4535.0ms). These are not whole-traffic percentiles.
+- Existing history resolver already skips remote HEAD/download; nevertheless an eight-row page dispatches eight executor jobs. Reduce the bounded page to one worker dispatch while keeping the synchronous resolver off the event loop. This is a contention mitigation hypothesis, not proof of production latency improvement.
+- No changes to authentication, pagination, prompt privacy, TTL, media policy, provider routing, billing, Lava.Top or other channels. No remote calls in tests. No production DB write.
+- Isolated RED reproduced 8 vs 1 dispatches; GREEN 27 passed across task history, media HEAD, recent task timing and bootstrap query budget; git diff --check passed.
+- Skills: diagnosing-bugs/TDD; preserve existing off-loop and privacy regressions. Review actual p50/p95 and queue timing after required CI, merge and exact production SHA verification.
