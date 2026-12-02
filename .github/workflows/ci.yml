@@ -5,6 +5,7 @@ on:
     branches: [tanyapi]
   pull_request:
     branches: [tanyapi]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,6 +31,18 @@ jobs:
       passed: ${{ steps.result.outputs.passed }}
 
     steps:
+      - name: Require production branch for manual recovery
+        id: recovery_guard
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = "refs/heads/tanyapi" ] || {
+              echo "::error::Manual production CI is allowed only from refs/heads/tanyapi"
+              exit 1
+            }
+          fi
+
       - name: Checkout
         id: checkout
         uses: actions/checkout@v6
@@ -110,12 +123,14 @@ jobs:
           CHECKOUT: ${{ steps.checkout.outcome }}
           SETUP: ${{ steps.setup_python.outcome }}
           DEPENDENCIES: ${{ steps.dependencies.outcome }}
+          RECOVERY_GUARD: ${{ steps.recovery_guard.outcome }}
           SHELL_VALIDATION: ${{ steps.shell_validation.outcome }}
           RUFF: ${{ steps.ruff.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
             && [ "$SETUP" = success ] \
             && [ "$DEPENDENCIES" = success ] \
+            && [ "$RECOVERY_GUARD" = success ] \
             && [ "$SHELL_VALIDATION" = success ] \
             && [ "$RUFF" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
@@ -420,7 +435,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         id: registry_login
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tanyapi')
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -429,7 +444,7 @@ jobs:
 
       - name: Publish verified image
         id: publish
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tanyapi')
         env:
           LOCAL_IMAGE: ${{ steps.image.outputs.local }}
           IMAGE_REPOSITORY: ${{ steps.image.outputs.repository }}
@@ -463,7 +478,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           publish_ok=true
-          if [ "$EVENT_NAME" = push ]; then
+          if [ "$EVENT_NAME" = push ] || [ "$EVENT_NAME" = workflow_dispatch ]; then
             [ "$LOGIN" = success ] && [ "$PUBLISH" = success ] || publish_ok=false
           fi
 
@@ -486,6 +501,7 @@ jobs:
     # The required status belongs to the actual PR head, not the synthetic merge SHA.
     if: >-
       ${{ always() && (github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/tanyapi') ||
           (github.event_name == 'pull_request' &&
            github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-24.04

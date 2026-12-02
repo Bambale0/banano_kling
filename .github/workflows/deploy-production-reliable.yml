@@ -51,19 +51,39 @@ jobs:
             fi
           fi
 
+          # Manual recovery must execute the same four CI gates and publish
+          # the exact release image; a PR run is never a production CI run.
+          ci_filter=(-f event=push)
+          ci_selector='.workflow_runs | sort_by(.created_at) | last // {}'
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            ci_filter=()
+            ci_selector='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | sort_by(.created_at) | last // {}'
+          fi
+
           deadline=$((SECONDS + 2700))
           while [ "$SECONDS" -lt "$deadline" ]; do
             run="$(
               gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
-                -f head_sha="$GITHUB_SHA" -f event=push -f branch=tanyapi -F per_page=10 \
-                --jq '.workflow_runs | sort_by(.created_at) | last // {}'
+                -f head_sha="$GITHUB_SHA" -f branch=tanyapi "${ci_filter[@]}" -F per_page=100 \
+                --jq "$ci_selector"
             )"
             status="$(jq -r '.status // empty' <<< "$run")"
             conclusion="$(jq -r '.conclusion // empty' <<< "$run")"
             run_id="$(jq -r '.id // empty' <<< "$run")"
             echo "CI ${run_id:-missing}: status=${status:-missing} conclusion=${conclusion:-pending}"
             if [ "$status" = completed ]; then
+              ci_sha="$(jq -r '.head_sha // empty' <<< "$run")"
+              ci_branch="$(jq -r '.head_branch // empty' <<< "$run")"
+              ci_event="$(jq -r '.event // empty' <<< "$run")"
+              [ "$ci_sha" = "$GITHUB_SHA" ] && [ "$ci_branch" = tanyapi ] || {
+                echo "::error::CI run does not match the exact production SHA and branch"
+                exit 1
+              }
+              if [ "$ci_event" != push ] && { [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$ci_event" != workflow_dispatch ]; }; then
+                echo "::error::CI run event is not allowed for this deployment"
+                exit 1
+              fi
               [ "$conclusion" = success ] || {
                 echo "::error::Exact CI failed with conclusion=$conclusion"
                 exit 1
