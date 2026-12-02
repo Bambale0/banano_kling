@@ -3717,3 +3717,10 @@ private references and browser-provided actor information fail closed.
 - Classify HTTP errors before JSON decode, report status without raw body, reject non-object task data; retain None on ambiguous status. No POST retry, financial mutation, provider routing or Lava.Top changes.
 - Skills: diagnosing-bugs/TDD; first test harness imported a singleton instead of module, corrected before RED. RED 3 failed/1 passed; GREEN 65 tests across advanced video contract, Kling aliases and Seedance fallback; git diff --check passed.
 - Stage independently while exact production release of #738/#739 is in flight; hold merge until that deployment is verified, then normal required gates and production SHA/health/log verification.
+
+## 2026-12-02 — Bootstrap synchronous stage telemetry (#534)
+
+- Production baseline `ca524a1a167765597c1839cdd246e43eec279891` verified healthy, 0 restarts; five slow bootstrap logs median 3005.2ms/max 12194.8ms, recent_tasks max 324.3ms in these slow samples; async stage durations do not explain all wall time. Saved reference serialization can synchronously materialize and persist PNGs in S3; 58,545 of 69,939 image references have exact canonical PNG URL and MIME; no proof of attribution to an individual slow request.
+- Measure synchronous model catalogue and saved-reference payload serialization separately; add nonnegative residual wall time, preserving existing log threshold, async stage keys, payload, order of operations, ownership and recovery semantics. Do not remove normalization or add concurrent file writes; measure before optimizing.
+- RED actual bootstrap response succeeded but catalogue timing absent; GREEN 30 targeted tests passed (bootstrap query budget, creator tariff, task history), three pre-existing datetime.utcnow deprecation warnings. Test synthetic private URL and initData absent from timing logs. No real provider calls, payment or storage data changes. Full CI and production SHA/health/log verification required.
+- Skills refreshed: diagnosing-bugs, tdd, code-review; claw release guidance and anthropic skills current. No excluded project changes.

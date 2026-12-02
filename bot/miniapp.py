@@ -3670,6 +3670,15 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
                 (time.monotonic() - stage_started) * 1000, 1
             )
 
+    def measured_sync(stage: str, operation, *args, **kwargs):
+        stage_started = time.monotonic()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            stages_ms[stage] = round(
+                (time.monotonic() - stage_started) * 1000, 1
+            )
+
     try:
         body = await measured("payload", _miniapp_payload(request))
         init_data = body.get("init_data", "")
@@ -3706,7 +3715,8 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
         )
         from bot.model_catalog_service import native_model_metadata
 
-        catalog = native_model_metadata(
+        catalog = measured_sync(
+            "catalog", native_model_metadata,
             tariff=tariff,
             is_admin=config.is_admin(telegram_id),
             kling4_public=kling4_public_enabled,
@@ -3754,12 +3764,13 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             "image_models": catalog["image_models"],
             "video_models": catalog["video_models"],
             "recent_tasks": recent_tasks,
-            "saved_references": [
-                _saved_reference_payload(item)
-                for item in await measured(
+            "saved_references": measured_sync(
+                "saved_reference_payloads",
+                lambda items: [_saved_reference_payload(item) for item in items],
+                await measured(
                     "saved_references", list_saved_references(telegram_id, limit=24)
-                )
-            ],
+                ),
+            ),
             "notifications": await measured(
                 "notifications", get_and_clear_miniapp_notifications(telegram_id)
             ),
@@ -3778,9 +3789,10 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             slow_ms = 2500.0
         if total_ms >= slow_ms:
             logger.warning(
-                "Mini App bootstrap slow: platform=%s total_ms=%.1f stages_ms=%s",
+                "Mini App bootstrap slow: platform=%s total_ms=%.1f unaccounted_ms=%.1f stages_ms=%s",
                 str(ctx.get("platform") or "telegram"),
                 total_ms,
+                max(0.0, total_ms - sum(stages_ms.values())),
                 stages_ms,
             )
         return web.json_response(safe_data, headers={"Cache-Control": "no-store"})

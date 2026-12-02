@@ -163,3 +163,40 @@ def test_saved_reference_list_never_materializes_s3_files_on_bootstrap(
     available = database._filter_available_saved_references(references, limit=24)
     assert len(available) == expected_count
     assert len(resolves) == expected_resolves
+
+@pytest.mark.asyncio
+async def test_bootstrap_logs_sync_reference_and_catalog_stages_without_private_payload(
+    monkeypatch, caplog
+):
+    import json
+    from unittest.mock import AsyncMock
+
+    from bot import model_catalog_service
+
+    user = SimpleNamespace(id=137, credits=10, referral_code="", channel_url=None)
+    reference = SimpleNamespace(id=1)
+    monkeypatch.setenv("MINIAPP_BOOTSTRAP_SLOW_LOG_MS", "0")
+    monkeypatch.setattr(miniapp, "_miniapp_payload", AsyncMock(return_value={"init_data": "synthetic-secret-init"}))
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(123, {"user": user, "payload": {"user": {}}})))
+    monkeypatch.setattr(miniapp.creator_tariff_display, "get_actor_tariff", AsyncMock(return_value="standard"))
+    monkeypatch.setattr(miniapp, "_cached_bot_me", AsyncMock(return_value=SimpleNamespace(username="fixture_bot")))
+    monkeypatch.setattr(miniapp, "_fetch_recent_tasks", AsyncMock(return_value=[]))
+    monkeypatch.setattr(miniapp, "get_miniapp_prompt_repeat_snapshot", AsyncMock(return_value={}))
+    monkeypatch.setattr(miniapp, "can_attempt_telegram_delivery", AsyncMock(return_value=True))
+    monkeypatch.setattr(miniapp, "needs_telegram_bot_start", AsyncMock(return_value=False))
+    monkeypatch.setattr(miniapp, "list_saved_references", AsyncMock(return_value=[reference]))
+    monkeypatch.setattr(miniapp, "get_and_clear_miniapp_notifications", AsyncMock(return_value=[]))
+    monkeypatch.setattr(miniapp.preset_manager, "get_packages", list)
+    monkeypatch.setattr(model_catalog_service, "native_model_metadata", lambda **_: {"image_models": [], "video_models": []})
+    private_url = "https://example.test/private-synthetic.png"
+    monkeypatch.setattr(miniapp, "_saved_reference_payload", lambda item: {"id": str(item.id), "url": private_url})
+
+    response = await miniapp.miniapp_bootstrap(SimpleNamespace(app={}))
+    assert response.status == 200
+    assert json.loads(response.text)["saved_references"] == [{"id": "1", "url": private_url}]
+    log = next(record.getMessage() for record in caplog.records if "Mini App bootstrap slow" in record.getMessage())
+    assert "'catalog':" in log
+    assert "'saved_reference_payloads':" in log
+    assert "unaccounted_ms=" in log
+    assert private_url not in log
+    assert "synthetic-secret-init" not in log
