@@ -3701,3 +3701,12 @@ private references and browser-provided actor information fail closed.
 - Seam: Telegram manual FreeKassa check; missing/empty/foreign currency must not reach completion; explicit matching RUB can proceed. Mini App unchanged; existing poller already requires explicit currency.
 - Isolated synthetic tests: RED 2 failed and 2 passed; GREEN 19 passed (manual-currency and reconcile-identity suites). `git diff --check` passed. Skills: diagnosing-bugs, tdd; review against existing poller semantics. CI and production SHA pending.
 - Duplicate external checkout attempts and old pending orders remain separate investigation, not resolved by this patch.
+
+## 2026-12-02 — Mini App history worker dispatch budget (#534)
+
+- Baseline tanyapi `87ff3f7084f5145cd68a6f8cfa9a91a57159234f`; branch `fix/miniapp-history-worker-batch-20261202`.
+- Slow-only 6h telemetry: 734 bootstrap warnings (p50 4613.9ms, p95 11367.4ms); recent history 521 slow warnings (median media phase 1912.9ms, p95 4535.0ms). These are not whole-traffic percentiles.
+- Existing history resolver already skips remote HEAD/download; nevertheless an eight-row page dispatches eight executor jobs. Reduce the bounded page to one worker dispatch while keeping the synchronous resolver off the event loop. This is a contention mitigation hypothesis, not proof of production latency improvement.
+- No changes to authentication, pagination, prompt privacy, TTL, media policy, provider routing, billing, Lava.Top or other channels. No remote calls in tests. No production DB write.
+- Isolated RED reproduced 8 vs 1 dispatches; GREEN 27 passed across task history, media HEAD, recent task timing and bootstrap query budget; git diff --check passed.
+- Skills: diagnosing-bugs/TDD; preserve existing off-loop and privacy regressions. Review actual p50/p95 and queue timing after required CI, merge and exact production SHA verification.
