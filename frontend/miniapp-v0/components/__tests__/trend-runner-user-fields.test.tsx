@@ -250,8 +250,9 @@ describe('TrendRunnerDialog user fields', () => {
         credits: 96,
       })
 
-    const { container } = render(
-      <TrendRunnerDialog trend={trend} open onOpenChange={jest.fn()} />,
+    const onOpenChange = jest.fn()
+    const { container, rerender } = render(
+      <TrendRunnerDialog trend={trend} open onOpenChange={onOpenChange} />,
     )
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(fileInput, {
@@ -268,6 +269,13 @@ describe('TrendRunnerDialog user fields', () => {
     await screen.findByRole('button', { name: /Подтвердить 20🍌 и запустить/ })
     fireEvent.click(generateButton)
     expect(await screen.findByText('Временная ошибка')).toBeInTheDocument()
+
+    // The first request may have reserved credits before the response was lost.
+    const fixture = mockedUseApp.getMockImplementation()?.() as ReturnType<typeof useApp>
+    const updated = { ...fixture, state: { ...fixture.state, user: { ...fixture.state.user, credits: 0 } } }
+    mockedUseApp.mockReturnValue(updated)
+    mockedUseOptionalApp.mockReturnValue(updated)
+    rerender(<TrendRunnerDialog trend={trend} open onOpenChange={onOpenChange} />)
 
     fireEvent.click(screen.getByRole('button', { name: /Рассчитать точную стоимость/ }))
     await screen.findByRole('button', { name: /Подтвердить 20🍌 и запустить/ })
