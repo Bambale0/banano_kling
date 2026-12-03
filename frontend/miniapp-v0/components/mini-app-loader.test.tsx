@@ -17,7 +17,9 @@ describe('seasonal loading screen', () => {
     await waitFor(() => expect(container.querySelector('[data-christmas-splash]')).toBeInTheDocument())
     expect(screen.getByText('Загружаем магию NEUROMIX...')).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow')
-    expect(container.querySelectorAll('[data-christmas-splash] img')).toHaveLength(3)
+    const image = container.querySelector('[data-christmas-splash] img')
+    expect(container.querySelectorAll('[data-christmas-splash] img')).toHaveLength(1)
+    expect(image).toHaveAttribute('src', expect.stringContaining('reference-splash.webp'))
   })
 
   it('never waits for the optional setting or blocks the normal loader on failure', async () => {

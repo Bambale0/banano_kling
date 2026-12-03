@@ -9,12 +9,11 @@ function ChristmasSplash({ detail }: { detail: string }) {
   return (
     <ChristmasTheme enabled className="christmas-splash">
       <main className="christmas-splash-main" data-christmas-splash aria-busy="true">
-        <img className="christmas-splash-art christmas-splash-top" src={christmasAssetPath('splash-top.webp')} alt="" decoding="async" />
-        <img className="christmas-splash-art christmas-splash-bottom" src={christmasAssetPath('splash-bottom.webp')} alt="" decoding="async" />
-        <section className="christmas-splash-content" role="status" aria-live="polite">
+        <section className="christmas-splash-frame" role="status" aria-live="polite">
           <h1 className="sr-only">{BRAND_NAME}</h1>
-          <img className="christmas-splash-logo" src={christmasAssetPath('splash-logo.webp')} alt="" decoding="async" />
-          <p className="christmas-splash-message">Загружаем магию NEUROMIX...</p>
+          <img className="christmas-splash-reference" src={christmasAssetPath('reference-splash.webp')}
+            width={941} height={1672} alt="" decoding="async" fetchPriority="high" />
+          <p className="sr-only">Загружаем магию NEUROMIX...</p>
           <div className="christmas-splash-progress" role="progressbar" aria-label="Загрузка приложения">
             <div className="christmas-splash-progress-light" />
           </div>
