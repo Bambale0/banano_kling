@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from io import BytesIO
 
 import pytest
 from PIL import Image
 
+import bot.services.wan3_prime_storage as storage_module
 from bot import database
+from bot.services import reference_storage_service
 from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 from bot.services.wan3_prime_media import Wan3PrimeValidationError
 from bot.services.wan3_prime_storage import (
@@ -75,15 +78,17 @@ async def test_chunk_retry_same_hash_ok_changed_hash_conflict():
 
 @pytest.mark.asyncio
 async def test_trend_preview_chunks_are_admin_only_idempotent_and_saved_as_trend(monkeypatch, tmp_path):
-    from dataclasses import replace
-    from bot.services import reference_storage_service, wan3_prime_storage as storage_module
-
     monkeypatch.setattr(storage_module, "CHUNK_ROOT", tmp_path / "chunks")
     part_size = storage_module.TREND_PREVIEW_CHUNK_SIZE
     raw = b"\x00\x00\x00\x18ftypisom" + b"x" * (part_size + 3 - 12)
     owner = await actor()
     admin = replace(owner, is_admin=True)
-    metadata = dict(kind="trend_video_preview", filename="preview.mp4", size=len(raw), content_type="video/mp4")
+    metadata = {
+        "kind": "trend_video_preview",
+        "filename": "preview.mp4",
+        "size": len(raw),
+        "content_type": "video/mp4",
+    }
     with pytest.raises(Wan3PrimeValidationError) as denied:
         await wan3_prime_storage.init_upload(owner, **metadata)
     assert denied.value.status == 403
