@@ -72,7 +72,11 @@ def _uses_kie_fallback(payload: dict) -> bool:
 
 
 def _neironych_role(payload: dict) -> str:
-    return "primary" if payload.get("_seedance_primary_provider") == "neironych" else "fallback"
+    return (
+        "primary"
+        if payload.get("_seedance_primary_provider") == "neironych"
+        else "fallback"
+    )
 
 
 def _compatibility_reason(error: ValueError) -> str:
@@ -92,7 +96,13 @@ def _compatibility_reason(error: ValueError) -> str:
         return "missing_prompt_references"
     if message.startswith("prompt "):
         return "invalid_prompt"
-    for field in ("reference_images", "reference_videos", "reference_audios", "start_image", "end_image"):
+    for field in (
+        "reference_images",
+        "reference_videos",
+        "reference_audios",
+        "start_image",
+        "end_image",
+    ):
         if message.startswith(field + " must"):
             return "invalid_" + field
     if "accepts at most" in message:
@@ -120,8 +130,11 @@ def _route_metadata(route: dict) -> dict:
             "provider": "kie",
             "role": payload.get("_seedance_role", "primary"),
             "request_id": route["task_id"],
-            **({"reason": payload["_seedance_compatibility_reason"]}
-               if payload.get("_seedance_compatibility_reason") else {}),
+            **(
+                {"reason": payload["_seedance_compatibility_reason"]}
+                if payload.get("_seedance_compatibility_reason")
+                else {}
+            ),
         }
     if phase == "primary":
         return {"provider": "kie", "role": "primary", "request_id": route["task_id"]}
@@ -143,12 +156,17 @@ def _route_metadata(route: dict) -> dict:
 
 def _compact_payload(route: dict) -> str:
     payload = json.loads(route["payload"])
-    return json.dumps({
-        "model": payload["model"],
-        **{key: payload[key] for key in ("_seedance_primary_provider", "_seedance_fallback_provider")
-           if key in payload},
-        "_seedance_result_metadata": _route_metadata(route),
-    })
+    return json.dumps(
+        {
+            "model": payload["model"],
+            **{
+                key: payload[key]
+                for key in ("_seedance_primary_provider", "_seedance_fallback_provider")
+                if key in payload
+            },
+            "_seedance_result_metadata": _route_metadata(route),
+        }
+    )
 
 
 async def _persist_generation_provider(task_id: str) -> None:
@@ -160,16 +178,20 @@ async def _persist_generation_provider(task_id: str) -> None:
                 db.row_factory = db_backend.Row
                 if not await _table_exists(db, "generation_tasks"):
                     return
-                owner = await (await db.execute(
-                    "SELECT request_data FROM generation_tasks WHERE task_id = ?",
-                    (task_id,),
-                )).fetchone()
+                owner = await (
+                    await db.execute(
+                        "SELECT request_data FROM generation_tasks WHERE task_id = ?",
+                        (task_id,),
+                    )
+                ).fetchone()
                 if not owner:
                     return
-                route = await (await db.execute(
-                    "SELECT * FROM seedance_provider_routes WHERE task_id = ?",
-                    (task_id,),
-                )).fetchone()
+                route = await (
+                    await db.execute(
+                        "SELECT * FROM seedance_provider_routes WHERE task_id = ?",
+                        (task_id,),
+                    )
+                ).fetchone()
                 if not route:
                     return
                 identity = _route_metadata(dict(route))
@@ -177,7 +199,10 @@ async def _persist_generation_provider(task_id: str) -> None:
                     return
                 old = owner["request_data"] or "{}"
                 data = json.loads(old)
-                if not isinstance(data, dict) or data.get("seedance_routing") == identity:
+                if (
+                    not isinstance(data, dict)
+                    or data.get("seedance_routing") == identity
+                ):
                     return
                 data["seedance_routing"] = identity
                 updated = await db.execute(
@@ -192,23 +217,30 @@ async def _persist_generation_provider(task_id: str) -> None:
     except Exception as exc:  # noqa: BLE001 - never fail an accepted generation for telemetry
         logger.warning(
             "Seedance provider metadata unavailable: task_id=%s error_type=%s",
-            task_id, type(exc).__name__,
+            task_id,
+            type(exc).__name__,
         )
 
 
-async def _register_direct_kie(result: dict, model: str, *, reason: str | None = None) -> None:
+async def _register_direct_kie(
+    result: dict, model: str, *, reason: str | None = None
+) -> None:
     task_id = result.get("task_id")
     if not task_id:
         return
     try:
-        payload = {"model": model, "_seedance_role": "compatibility" if reason else "primary"}
+        payload = {
+            "model": model,
+            "_seedance_role": "compatibility" if reason else "primary",
+        }
         if reason:
             payload["_seedance_compatibility_reason"] = reason
         await _register(task_id, payload, "direct_kie")
     except Exception as exc:  # noqa: BLE001 - keep accepted provider task ID
         logger.warning(
             "Seedance direct KIE metadata unavailable: task_id=%s error_type=%s",
-            task_id, type(exc).__name__,
+            task_id,
+            type(exc).__name__,
         )
 
 
@@ -330,7 +362,8 @@ async def _content_failed(route: dict, error: Exception) -> dict:
     attempts = int(row[0]) if row else 0
     logger.warning(
         "Seedance %s content unavailable: task_id=%s request_id=%s attempt=%s error_type=%s status=%s",
-        _neironych_role(json.loads(route["payload"])), route["task_id"],
+        _neironych_role(json.loads(route["payload"])),
+        route["task_id"],
         route["request_id"],
         attempts,
         type(error).__name__,
@@ -462,12 +495,14 @@ async def submit_seedance(
         if not _kie_fallback_enabled():
             logger.warning(
                 "Seedance primary incompatible: model=%s provider=neironych reason=%s fallback=disabled",
-                payload["model"], reason,
+                payload["model"],
+                reason,
             )
             return {"error": "unsupported_primary_parameters", "status": "failed"}
         logger.info(
             "Seedance compatibility route selected: model=%s provider=kie reason=%s",
-            payload["model"], reason,
+            payload["model"],
+            reason,
         )
         result = await primary(wire_payload)
         await _register_direct_kie(result, payload["model"], reason=reason)
@@ -558,7 +593,9 @@ async def _submit_fallback(task_id: str) -> None:
     role = _neironych_role(payload)
     logger.info(
         "Seedance %s submit: task_id=%s model=%s provider=neironych",
-        role, task_id, body["model"],
+        role,
+        task_id,
+        body["model"],
     )
     try:
         result = await neironych_seedance_admin_service.submit(
@@ -573,21 +610,24 @@ async def _submit_fallback(task_id: str) -> None:
             await _neironych_failed(task_id, payload, str(exc.status))
         logger.warning(
             "Seedance %s submission response: task_id=%s status=%s",
-            role, task_id,
+            role,
+            task_id,
             exc.status,
         )
         return
     except (OSError, TimeoutError, RuntimeError) as exc:
         logger.warning(
             "Seedance %s submission uncertain: task_id=%s error_type=%s",
-            role, task_id,
+            role,
+            task_id,
             type(exc).__name__,
         )
         return
     except Exception as exc:  # noqa: BLE001 - preserve idempotent receipt on unknown acceptance
         logger.warning(
             "Seedance %s submission uncertain: task_id=%s error_type=%s",
-            role, task_id,
+            role,
+            task_id,
             type(exc).__name__,
         )
         return
@@ -597,7 +637,9 @@ async def _submit_fallback(task_id: str) -> None:
     await _persist_generation_provider(task_id)
     logger.info(
         "Seedance %s accepted: task_id=%s request_id=%s provider=neironych",
-        role, task_id, result["request_id"],
+        role,
+        task_id,
+        result["request_id"],
     )
 
 
@@ -755,8 +797,11 @@ def _record(
     return {
         "taskId": route["task_id"],
         "model": payload["model"],
-        **({"provider": identity["provider"], "provider_role": identity["role"]}
-           if identity else {}),
+        **(
+            {"provider": identity["provider"], "provider_role": identity["role"]}
+            if identity
+            else {}
+        ),
         "state": state,
         "resultJson": json.dumps({"resultUrls": [url] if url else []}),
         "failCode": code,
@@ -869,7 +914,8 @@ async def resolve_seedance_status(
         )
         logger.info(
             "Seedance %s result stored: task_id=%s request_id=%s provider=neironych",
-            _neironych_role(json.loads(route["payload"])), task_id,
+            _neironych_role(json.loads(route["payload"])),
+            task_id,
             route["request_id"],
         )
         return _record(route, "success", url=url)
@@ -885,7 +931,8 @@ async def resolve_seedance_status(
             return await _content_failed(route, exc)
         logger.warning(
             "Seedance %s result unresolved: task_id=%s request_id=%s error_type=%s status=%s",
-            _neironych_role(json.loads(route["payload"])), task_id,
+            _neironych_role(json.loads(route["payload"])),
+            task_id,
             route["request_id"],
             type(exc).__name__,
             getattr(exc, "status", None),
