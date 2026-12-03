@@ -182,13 +182,42 @@ try {
   }
   await checkSplash()
   const originalSplashViewport=page.viewportSize()
-  await page.setViewportSize({width:1280,height:900})
-  await checkSplash()
-  if(process.env.CHRISTMAS_QA_SCREENSHOTS){
-    mkdirSync(process.env.CHRISTMAS_QA_SCREENSHOTS,{recursive:true})
-    await page.screenshot({path:process.env.CHRISTMAS_QA_SCREENSHOTS+'/christmas-loader-desktop.png'})
+  for (const [width,height] of [[1280,900],[1366,768],[1920,1080],[1024,768]]) {
+    await page.setViewportSize({width,height})
+    await page.waitForFunction(() => {
+      const img=document.querySelector('[data-christmas-splash] img')
+      return img?.complete && img.naturalHeight===660 && img.currentSrc.includes('landscape-center')
+    })
+    await splashImages.first().evaluate(img=>img.decode())
+    const geometry=await splash.evaluate(el=>{
+      const img=el.querySelector('img'), bar=el.querySelector('[role="progressbar"]')
+      const a=img.getBoundingClientRect(), b=bar.getBoundingClientRect()
+      const bg=el.querySelector('.christmas-splash-landscape')
+      const r=bg.getBoundingClientRect(), style=getComputedStyle(bg)
+      return { w:r.width,h:r.height, left:r.left,top:r.top,display:style.display,
+        vw:innerWidth,vh:innerHeight, ratio:a.width/a.height, y:(b.y-a.y)/a.height,
+        x:(b.x-a.x)/a.width, barBottom:b.bottom, scrollWidth:document.documentElement.scrollWidth,
+        topArt:getComputedStyle(bg,'::before').backgroundImage,bottomArt:getComputedStyle(bg,'::after').backgroundImage }
+    })
+    assert.notEqual(geometry.display,'none')
+    assert.ok(Math.abs(geometry.w-width)<2 && Math.abs(geometry.h-height)<2, 'Landscape fills viewport')
+    assert.ok(Math.abs(geometry.left)<2 && Math.abs(geometry.top)<2, 'Landscape starts at viewport origin')
+    assert.ok(Math.abs(geometry.ratio-941/660)<.01, 'Logo composition is not distorted')
+    assert.ok(Math.abs(geometry.x-.168)<.012 && Math.abs(geometry.y-(1017-450)/660)<.012, 'Landscape bar stays aligned')
+    assert.ok(geometry.barBottom<=height+1 && geometry.scrollWidth<=width+1, 'No clipped controls or horizontal scroll')
+    assert.match(geometry.topArt,/reference-top\.webp/)
+    assert.match(geometry.bottomArt,/reference-bottom\.webp/)
+    if(process.env.CHRISTMAS_QA_SCREENSHOTS){
+      mkdirSync(process.env.CHRISTMAS_QA_SCREENSHOTS,{recursive:true})
+      await page.screenshot({path:process.env.CHRISTMAS_QA_SCREENSHOTS+'/christmas-loader-desktop-'+width+'x'+height+'.png'})
+    }
   }
   await page.setViewportSize(originalSplashViewport)
+  await page.waitForFunction(() => {
+    const img=document.querySelector('[data-christmas-splash] img')
+    return img?.complete && img.naturalHeight===1672
+  })
+  await checkSplash()
   assert.equal(await splash.getByRole('progressbar').getAttribute('aria-valuenow'),null,'Indeterminate loading must not fabricate percentage')
   const splashQa=process.env.CHRISTMAS_QA_SCREENSHOTS
   if(splashQa){mkdirSync(splashQa,{recursive:true});await page.screenshot({path:splashQa+'/christmas-loader.png'})}

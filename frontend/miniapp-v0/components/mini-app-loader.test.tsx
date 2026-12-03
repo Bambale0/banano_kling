@@ -20,6 +20,10 @@ describe('seasonal loading screen', () => {
     const image = container.querySelector('[data-christmas-splash] img')
     expect(container.querySelectorAll('[data-christmas-splash] img')).toHaveLength(1)
     expect(image).toHaveAttribute('src', expect.stringContaining('reference-splash.webp'))
+    const source = container.querySelector('[data-christmas-splash] picture source')
+    expect(source).toHaveAttribute('media', '(min-width: 640px) and (min-aspect-ratio: 1/1)')
+    expect(source).toHaveAttribute('srcset', expect.stringContaining('reference-splash-landscape-center.webp'))
+    expect(container.querySelector('.christmas-splash-landscape')).toBeInTheDocument()
   })
 
   it('never waits for the optional setting or blocks the normal loader on failure', async () => {
