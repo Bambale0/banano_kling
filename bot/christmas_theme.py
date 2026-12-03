@@ -22,7 +22,7 @@ async def is_christmas_theme_enabled() -> bool:
     """Optional decoration must never make authenticated bootstrap fail."""
     try:
         return await asyncio.wait_for(read_christmas_theme_enabled(), timeout=0.75)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - optional visual settings must fail closed
         logger.warning("Christmas theme unavailable; using normal UI: %s", type(exc).__name__)
         return False
 
