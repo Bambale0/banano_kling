@@ -391,6 +391,11 @@ class FreeKassaService:
             and str(item.get("merchant_order_id") or "") == lookup_id
         ]
         # Never infer a merchant order from an unrelated or ambiguous response.
+        if len(matches) > 1 and all(str(item.get("status")) == "0" for item in matches):
+            # Several checkout attempts can share a merchant order. No attempt
+            # is payable yet, and there is no unique provider ID to return.
+            _lookup_reason.set("multiple_new_attempts")
+            return None
         if len(matches) != 1:
             _lookup_reason.set("identity_mismatch" if not matches else "ambiguous_identity")
             logger.warning("FreeKassa order lookup unverified: exact_matches=%s", len(matches))
@@ -510,7 +515,10 @@ class FreeKassaService:
             finally:
                 _lookup_reason.reset(token)
             if not payment:
-                item["action"] = "not_found"
+                if reason == "multiple_new_attempts":
+                    item.update(action="still_pending", status="new")
+                else:
+                    item["action"] = "not_found"
                 item["lookup_reason"] = reason
                 results.append(item)
                 continue
