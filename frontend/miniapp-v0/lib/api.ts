@@ -765,6 +765,7 @@ function shouldPreferJsonUpload(
     fileKind === 'image_reference' ||
     fileKind === 'video_reference' ||
     fileKind === 'trend_video_preview' ||
+    fileKind === 'repeat_choice_image' ||
     fileKind === 'seedance25_image_reference' ||
     fileKind === 'seedance25_video_reference' ||
     fileKind === 'seedance25_video_chunk'

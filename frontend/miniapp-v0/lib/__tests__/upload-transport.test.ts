@@ -104,7 +104,7 @@ describe('Mini App upload transport', () => {
     )
   })
 
-  it.each(['seedance25_image_reference', 'seedance25_video_reference', 'seedance25_video_chunk'])(
+  it.each(['repeat_choice_image', 'seedance25_image_reference', 'seedance25_video_reference', 'seedance25_video_chunk'])(
     'avoids broken native multipart for %s in mobile WebViews', async (fileKind) => {
       Object.defineProperty(navigator, 'userAgent', { configurable: true,
         value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) Mobile/15E148' })

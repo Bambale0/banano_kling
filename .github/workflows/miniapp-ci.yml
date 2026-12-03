@@ -68,7 +68,7 @@ jobs:
       - name: Run Mini App regression tests
         run: >-
           npm test -- --runInBand
-          lib/__tests__/api-upload-origin.test.ts
+          lib/__tests__/api-upload-origin.test.ts lib/__tests__/upload-transport.test.ts lib/api-upload.test.ts
           lib/__tests__/payment-api.test.ts
           lib/__tests__/web-payments.test.ts
           lib/__tests__/task-history-api.test.ts
