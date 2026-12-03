@@ -94,6 +94,8 @@ async def test_trend_preview_chunks_are_admin_only_idempotent_and_saved_as_trend
     assert denied.value.status == 403
     upload = await wan3_prime_storage.init_upload(admin, **metadata)
     assert upload["chunk_size"] == part_size
+    assert 1 <= upload["retry_policy"]["chunk_retries"] <= 5
+    assert upload["retry_policy"]["finalization_budget_ms"] >= 120_000
     upload_id = upload["upload_id"]
     with pytest.raises(Wan3PrimeValidationError) as denied:
         await wan3_prime_storage.save_chunk(owner, upload_id=upload_id, index=0, total=2, chunk=raw[:part_size])
