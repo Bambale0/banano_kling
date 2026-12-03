@@ -133,7 +133,18 @@ def harness(tmp_path, monkeypatch):
         "ActualWan3PrimeProbe": Probe,
         "_public_url_for_path": lambda path: "/uploads/" + Path(path).name,
     })
-    selected_source("bot/services/wan3_prime_storage.py", ["_now", "_expires", "_safe_basename", "_kind_limit", "_allowed_ext", "_sqlite_path", "Wan3PrimeStorage"], namespace)
+    storage_path = "bot/services/wan3_prime_storage.py"
+    storage_tree = ast.parse((ROOT / storage_path).read_text())
+    constant_names = {"TREND_PREVIEW_KIND", "TREND_PREVIEW_CHUNK_SIZE", "TREND_PREVIEW_LIMIT", "_TREND_PREVIEW_TYPES"}
+    constants = [
+        node for node in storage_tree.body if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in constant_names for target in node.targets)
+    ]
+    exec(compile(ast.Module(body=constants, type_ignores=[]), storage_path, "exec"), namespace)  # noqa: S102 - use actual upload constants with synthetic DB
+    selected_source(storage_path, [
+        "_now", "_expires", "_safe_basename", "_kind_limit", "_allowed_ext", "_sqlite_path",
+        "_chunk_size", "_require_trend_preview_admin", "_trend_preview_upload_policy", "Wan3PrimeStorage",
+    ], namespace)
     storage = namespace["Wan3PrimeStorage"]()
     return types.SimpleNamespace(storage=storage, actor=actor, foreign=foreign,
         db_path=database_path, module=storage_module, media=media,
