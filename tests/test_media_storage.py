@@ -103,6 +103,30 @@ def test_s3_missing_object_is_negative_cached_until_reupload(monkeypatch, tmp_pa
     assert fake.download_calls == 2
 
 
+def test_confirmed_head_miss_skips_download_and_recovery_is_visible(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from bot.services import media_storage
+
+    monkeypatch.chdir(tmp_path)
+    fake = FakeS3Client()
+    configure_s3(monkeypatch, fake)
+    monkeypatch.setattr(config, "MEDIA_S3_MISSING_CACHE_TTL_SECONDS", 60)
+    download = Mock(wraps=fake.download_file)
+    monkeypatch.setattr(fake, "download_file", download)
+    relative = "feed/recovered.jpg"
+
+    assert not media_storage.upload_exists(relative)
+    assert media_storage.materialize_upload(relative) is None
+    download.assert_not_called()
+
+    fake.objects[("neuromix-media", "uploads/" + relative)] = b"restored"
+    assert media_storage.upload_exists(relative)
+    path = media_storage.materialize_upload(relative)
+    assert Path(path).read_bytes() == b"restored"
+    download.assert_called_once()
+
+
 def test_s3_upstream_server_error_is_not_negative_cached(monkeypatch, tmp_path):
     from botocore.exceptions import ClientError
 

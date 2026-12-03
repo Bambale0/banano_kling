@@ -669,13 +669,16 @@ def upload_exists(relative_path: str) -> bool:
     if not is_s3_enabled():
         return local_upload_path(relative).is_file()
     settings = S3Settings.from_config()
+    key = object_key(relative, settings)
     try:
-        _s3_client(settings).head_object(
-            Bucket=settings.bucket, Key=object_key(relative, settings)
-        )
+        _s3_client(settings).head_object(Bucket=settings.bucket, Key=key)
+        _forget_missing(settings, key)
         return True
     except Exception as exc:  # noqa: BLE001 - S3 SDK exception boundary
         if _is_missing_object_error(exc):
+            # Feed normalization tries local recovery next. Share a definitive
+            # HEAD miss with materialization so it skips a redundant download.
+            _remember_missing(settings, key)
             return False
         logger.warning(
             "Media storage existence check failed: key=%s error=%s",
