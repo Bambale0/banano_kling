@@ -42,7 +42,7 @@ describe('Christmas theme', () => {
     expect(screen.getByRole('button', { name: 'Баланс' })).toBeEnabled()
   })
 
-  it('uses inline muted looping video only while enabled, retaining poster fallbacks', () => {
+  it('uses approved alpha-edged artwork with animated snow, no rectangular video', () => {
     jest.spyOn(window, 'matchMedia').mockImplementation(query => ({
       matches: false, media: query, onchange: null,
       addListener: jest.fn(), removeListener: jest.fn(),
@@ -51,15 +51,12 @@ describe('Christmas theme', () => {
     }))
     const { container, rerender } = render(renderTheme(true))
     act(() => { jest.advanceTimersByTime(1000) })
-    const videos = Array.from(container.querySelectorAll('video'))
-    expect(videos).toHaveLength(2)
-    for (const video of videos) {
-      expect(video.muted).toBe(true)
-      expect(video.loop).toBe(true)
-      expect(video.playsInline).toBe(true)
-      expect(video).toHaveAttribute('poster')
-    }
-    expect(container.querySelectorAll('img')).toHaveLength(2)
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('[data-christmas-motion]')).toHaveAttribute('data-christmas-motion', 'on')
+    const images = Array.from(container.querySelectorAll('img'))
+    expect(images).toHaveLength(2)
+    expect(images[0]).toHaveAttribute('src', expect.stringContaining('reference-top.webp'))
+    expect(images[1]).toHaveAttribute('src', expect.stringContaining('reference-bottom.webp'))
     rerender(renderTheme(false))
     expect(container.querySelector('video')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
