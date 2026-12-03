@@ -242,6 +242,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
     setState(prev => ({
       mode: 'live',
+      christmasThemeEnabled: data.christmas_theme_enabled === true,
       isLoading: false,
       error: null,
       user: {

@@ -233,6 +233,7 @@ export interface BootstrapResponse {
   credits: number
   is_admin: boolean
   astro_facts_enabled?: boolean
+  christmas_theme_enabled?: boolean
   mini_app_url: string
   actions?: string[]
   payment_packages?: PaymentPackage[]
@@ -404,6 +405,7 @@ export interface FeedComment {
 
 export interface AppState {
   mode: AppMode
+  christmasThemeEnabled?: boolean
   isLoading: boolean
   error: string | null
   user: {

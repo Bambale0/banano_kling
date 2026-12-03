@@ -7,6 +7,7 @@ import { AppProvider, useApp } from '@/lib/app-context'
 import { getStartParamFallback } from '@/lib/api'
 import { genjutsuRecipeStartParam, parseMiniAppStartParam, startParamFromLocation } from '@/lib/start-params'
 import { HeroHeader } from './hero-header'
+import { ChristmasTheme } from './christmas-theme'
 import { TabNav } from './tab-nav'
 import { Toaster } from '@/components/ui/sonner'
 import { currentAccountPlatform } from '@/lib/account-platform'
@@ -55,7 +56,10 @@ function MiniAppBody({ children }: MiniAppShellProps) {
   }, [setActiveTab, state.mode])
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-background flex flex-col">
+    <ChristmasTheme
+      enabled={!isVk && !isBootstrapping && !isLocked && state.christmasThemeEnabled === true}
+      className="min-h-screen overflow-x-clip bg-background flex flex-col"
+    >
       <div className="fixed inset-0 pointer-events-none">
         <div className="absolute inset-0 bg-gradient-to-b from-gold/[0.03] via-transparent to-cyan/[0.02]" />
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[400px] bg-gold/[0.05] blur-[120px] rounded-full" />
@@ -92,7 +96,7 @@ function MiniAppBody({ children }: MiniAppShellProps) {
         </>
       )}
       <Toaster richColors position="top-center" />
-    </div>
+    </ChristmasTheme>
   )
 }
 
