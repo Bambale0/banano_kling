@@ -157,13 +157,15 @@ describe('Mini App upload transport', () => {
     const sessions = new Set<string>()
     const progress: number[] = []
     let completed = 0
+    let finalizationRequests = 0
     const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body))
       sessions.add(body.upload_id)
       const json = (data: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) })
       if (url.endsWith('/init')) {
         expect(body).toMatchObject({ kind: 'trend_video_preview', size: file.size })
-        return json({ ok: true, upload_id: body.upload_id, chunk_size: chunkSize })
+        return json({ ok: true, upload_id: body.upload_id, chunk_size: chunkSize,
+          retry_policy: { chunk_retries: 3, retry_delay_ms: 250, finalization_budget_ms: 360_000 } })
       }
       if (url.endsWith('/chunk')) {
         expect(body.total).toBe(3)
@@ -176,6 +178,10 @@ describe('Mini App upload transport', () => {
         return json({ ok: true })
       }
       expect(url).toMatch(/\/upload\/complete$/)
+      finalizationRequests += 1
+      if (finalizationRequests === 1) {
+        return { ok: false, status: 409, text: async () => JSON.stringify({ ok: false, code: 'upload_finalizing' }) }
+      }
       completed += 1
       return json({ ok: true, url: 'https://example.test/preview.mp4', kind: 'video', filename: file.name })
     })
@@ -187,6 +193,7 @@ describe('Mini App upload transport', () => {
     expect(sessions.size).toBe(1)
     expect(indices).toEqual([0, 1, 1, 2])
     expect(progress).toEqual([0, chunkSize, chunkSize * 2, file.size])
+    expect(finalizationRequests).toBe(2)
     expect(completed).toBe(1)
   })
 
