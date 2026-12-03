@@ -44,9 +44,6 @@ export function MiniAppLoader({ seasonal, detail = 'Получаем данны�
   if (enabled === null) return <main className="min-h-svh bg-[#070b12]" role="status" aria-busy="true">
     <span className="sr-only">{detail}</span>
   </main>
-  return () => { mounted = false }
-  }, [seasonal])
-  if (seasonal ?? earlySeasonal) return <ChristmasSplash detail={detail} />
   return (
     <main
       className="relative flex min-h-svh items-center justify-center overflow-hidden px-5 py-10"
