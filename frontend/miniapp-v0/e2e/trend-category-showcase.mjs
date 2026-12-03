@@ -158,8 +158,30 @@ try {
   const splash=page.locator('[data-christmas-splash]')
   await splash.waitFor()
   const splashImages=splash.locator('img')
-  assert.equal(await splashImages.count(),3)
-  for(const image of await splashImages.all()) await image.evaluate(img=>img.decode())
+  assert.equal(await splashImages.count(),1, 'Approved artwork must remain one composition')
+  await splashImages.first().evaluate(img=>img.decode())
+  assert.equal(await splashImages.first().evaluate(img=>img.naturalWidth),941)
+  assert.equal(await splashImages.first().evaluate(img=>img.naturalHeight),1672)
+  const checkSplash = async () => {
+    const geometry = await splash.evaluate(el => {
+      const img=el.querySelector('img'), bar=el.querySelector('[role="progressbar"]')
+      const a=img.getBoundingClientRect(), b=bar.getBoundingClientRect()
+      return { ratio:a.width/a.height, x:(b.x-a.x)/a.width, y:(b.y-a.y)/a.height,
+        width:b.width/a.width, bottom:a.bottom, top:a.top, viewport:innerHeight }
+    })
+    assert.ok(Math.abs(geometry.ratio-941/1672)<.01, 'Artwork must not be stretched or cropped')
+    assert.ok(Math.abs(geometry.x-.168)<.012 && Math.abs(geometry.y-.608)<.012, 'Loading bar aligned to approved art')
+    assert.ok(geometry.top >= -1 && geometry.bottom<=geometry.viewport+1, 'Full portrait fits screen')
+  }
+  await checkSplash()
+  const originalSplashViewport=page.viewportSize()
+  await page.setViewportSize({width:1280,height:900})
+  await checkSplash()
+  if(process.env.CHRISTMAS_QA_SCREENSHOTS){
+    mkdirSync(process.env.CHRISTMAS_QA_SCREENSHOTS,{recursive:true})
+    await page.screenshot({path:process.env.CHRISTMAS_QA_SCREENSHOTS+'/christmas-loader-desktop.png'})
+  }
+  await page.setViewportSize(originalSplashViewport)
   assert.equal(await splash.getByRole('progressbar').getAttribute('aria-valuenow'),null,'Indeterminate loading must not fabricate percentage')
   const splashQa=process.env.CHRISTMAS_QA_SCREENSHOTS
   if(splashQa){mkdirSync(splashQa,{recursive:true});await page.screenshot({path:splashQa+'/christmas-loader.png'})}
@@ -200,7 +222,7 @@ try {
   assert.equal(await seasonalImages.count(), 2)
   for (const image of await seasonalImages.all()) {
     await image.evaluate(img => img.decode())
-    assert.equal(await image.evaluate(img => img.naturalWidth), 960)
+    assert.equal(await image.evaluate(img => img.naturalWidth), initialViewport.width < 640 ? 750 : 1672)
   }
   for (const name of ['christmas-top.mp4','christmas-bottom.mp4']) {
     const response = await context.request.get(base+'/mini-app/seasonal/christmas/'+name)
@@ -230,6 +252,8 @@ try {
       const n = nav.getBoundingClientRect()
       return { snow: snow.length, largeSnow: snow.filter(el => parseFloat(getComputedStyle(el).fontSize) >= 20).length,
         branchHeight:b.height, branchBottom:b.bottom, navBottom:n.bottom,
+        panelHeight:nav.querySelector('.christmas-nav-panel').getBoundingClientRect().height,
+        topWidth:document.querySelector('.christmas-media--top').getBoundingClientRect().width, viewportWidth:innerWidth,
         viewportHeight:innerHeight, garlands:document.querySelectorAll('.christmas-garland').length }
     })
     assert.ok(decoration.snow >= minimumSnow, 'Snowfall is visibly dense: '+JSON.stringify(decoration))
@@ -237,6 +261,8 @@ try {
     assert.ok(decoration.branchHeight >= minimumBranchHeight, 'Bottom decoration is not a thin strip')
     assert.ok(decoration.branchBottom <= decoration.viewportHeight + 1, 'Bottom decoration stays on screen')
     assert.ok(decoration.garlands >= 2, 'Header and navigation carry their own garlands')
+    assert.ok(decoration.topWidth >= decoration.viewportWidth * .95, 'Top branches span the viewport')
+    assert.ok(decoration.panelHeight <= 105, 'Nav is compact, without an empty decorative extension')
     const tab = page.getByRole('navigation', {name:'Разделы приложения'}).getByRole('button',{name:'Тренды'})
     assert.ok(await tab.evaluate(el => {
       const r=el.getBoundingClientRect()
@@ -252,6 +278,10 @@ try {
     document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
   })
   await festiveLayout(56, 90)
+  for(const image of await seasonalImages.all()){
+    await image.evaluate(img=>img.decode())
+    assert.equal(await image.evaluate(img=>img.naturalWidth),1672)
+  }
   if (qa) await page.screenshot({path:qa+'/christmas-desktop.png', animations:'disabled'})
   await page.setViewportSize({width:375,height:640})
   await page.evaluate(() => {
