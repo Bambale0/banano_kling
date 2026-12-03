@@ -1,9 +1,45 @@
 'use client'
 
 import { LoaderCircle, Send } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChristmasTheme, christmasAssetPath } from './christmas-theme'
 import { BRAND_NAME } from '@/lib/brand'
 
-export function MiniAppLoader() {
+function ChristmasSplash({ detail }: { detail: string }) {
+  return (
+    <ChristmasTheme enabled className="christmas-splash">
+      <main className="christmas-splash-main" data-christmas-splash aria-busy="true">
+        <img className="christmas-splash-art christmas-splash-top" src={christmasAssetPath('splash-top.webp')} alt="" decoding="async" />
+        <img className="christmas-splash-art christmas-splash-bottom" src={christmasAssetPath('splash-bottom.webp')} alt="" decoding="async" />
+        <section className="christmas-splash-content" role="status" aria-live="polite">
+          <h1 className="sr-only">{BRAND_NAME}</h1>
+          <img className="christmas-splash-logo" src={christmasAssetPath('splash-logo.webp')} alt="" decoding="async" />
+          <p className="christmas-splash-message">Загружаем магию NEUROMIX...</p>
+          <div className="christmas-splash-progress" role="progressbar" aria-label="Загрузка приложения">
+            <div className="christmas-splash-progress-light" />
+          </div>
+          <span className="sr-only">{detail}</span>
+        </section>
+      </main>
+    </ChristmasTheme>
+  )
+}
+
+export function MiniAppLoader({ seasonal, detail = 'Получаем данные Telegram' }: {
+  seasonal?: boolean; detail?: string
+} = {}) {
+  const [earlySeasonal, setEarlySeasonal] = useState(false)
+  useEffect(() => {
+    if (seasonal !== undefined) return
+    let mounted = true
+    window.__NEUROMIX_SEASONAL_THEME__?.then(value => {
+      if (mounted) setEarlySeasonal(value === true)
+    }, () => {
+      if (mounted) setEarlySeasonal(false)
+    })
+    return () => { mounted = false }
+  }, [seasonal])
+  if (seasonal ?? earlySeasonal) return <ChristmasSplash detail={detail} />
   return (
     <main
       className="relative flex min-h-svh items-center justify-center overflow-hidden px-5 py-10"
@@ -41,7 +77,7 @@ export function MiniAppLoader() {
 
           <div className="mt-5 flex items-center gap-2 text-xs text-muted-foreground/80">
             <LoaderCircle className="h-3.5 w-3.5 animate-spin text-gold" />
-            Получаем данные Telegram
+            {detail}
           </div>
         </div>
       </section>

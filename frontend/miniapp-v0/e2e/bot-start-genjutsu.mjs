@@ -55,7 +55,14 @@ try {
       if (url.pathname.includes('/mini-app/api/')) {
         const body = JSON.parse(request.postData() || '{}'), path = url.pathname.split('/api/')[1]
         let response = { ok: true }
-        if (path === 'bootstrap') response = { ...bootstrap, telegram_chat_available: started, telegram_bot_start_required: !started }
+        if (path === 'seasonal-theme') {
+          assert.equal(request.method(), 'GET')
+          assert.equal(request.postData(), null)
+          assert.equal(request.headers()['authorization'], undefined)
+          assert.equal(request.headers()['cookie'], undefined)
+          response = { christmas_theme_enabled: false }
+        }
+        else if (path === 'bootstrap') response = { ...bootstrap, telegram_chat_available: started, telegram_bot_start_required: !started }
         else if (path === 'prompts/detail') response = { ok: true, prompt: { id: 77, title: 'Recipe link', model: 'genjutsu', category: 'video', tags: ['trend'], generation_settings: { genjutsu_recipe_id: recipe.id } } }
         else if (path === 'feed/item') {
           assert.equal(body.gen_id, 77)

@@ -33,3 +33,17 @@ async def test_only_admin_can_set_explicit_theme_state(monkeypatch):
     write.assert_awaited_once_with(
         "miniapp_christmas_theme", True, updated_by_telegram_id=42
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_public_seasonal_flag_exposes_only_appearance(monkeypatch, enabled):
+    import json
+
+    from bot import miniapp
+
+    monkeypatch.setattr(miniapp, "is_christmas_theme_enabled", AsyncMock(return_value=enabled))
+    response = await miniapp.miniapp_seasonal_theme(None)
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert json.loads(response.text) == {"christmas_theme_enabled": enabled}

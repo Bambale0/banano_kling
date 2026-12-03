@@ -25,6 +25,7 @@ import type {
 
 declare global {
   interface Window {
+    __NEUROMIX_SEASONAL_THEME__?: Promise<boolean>
     Telegram?: {
       WebApp?: {
         platform?: string

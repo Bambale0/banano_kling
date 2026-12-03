@@ -38,7 +38,7 @@ function subscribeMotion(notify: () => void): () => void {
   }
 }
 
-function assetPath(file: string): string {
+export function christmasAssetPath(file: string): string {
   const configured = process.env.NEXT_PUBLIC_MINIAPP_BASE_PATH
   const pathname = typeof window === 'undefined' ? '' : window.location.pathname
   const base = configured === undefined
@@ -167,12 +167,12 @@ function AnimatedMedia({ source, poster }: { source: string; poster: string }) {
 export function ChristmasMedia({ position }: { position: 'top' | 'bottom' }) {
   const { enabled, animate } = useContext(ChristmasContext)
   if (!enabled) return null
-  const poster = assetPath('christmas-' + position + '.webp')
+  const poster = christmasAssetPath('christmas-' + position + '.webp')
   return (
     <div className={'christmas-media christmas-media--' + position} aria-hidden="true">
       {/* An actual image underneath survives autoplay denial and decode failures. */}
       <img src={poster} alt="" draggable={false} decoding="async" />
-      {animate && <AnimatedMedia source={assetPath('christmas-' + position + '.mp4')} poster={poster} />}
+      {animate && <AnimatedMedia source={christmasAssetPath('christmas-' + position + '.mp4')} poster={poster} />}
     </div>
   )
 }
