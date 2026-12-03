@@ -34,6 +34,30 @@ from bot.services.wan3_prime_media import (
 )
 
 CHUNK_SIZE = 7 * 1024 * 1024
+TREND_PREVIEW_KIND = "trend_video_preview"
+TREND_PREVIEW_CHUNK_SIZE = 1024 * 1024
+TREND_PREVIEW_LIMIT = 200 * 1024 * 1024
+_TREND_PREVIEW_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/x-m4v", ".webm": "video/webm"}
+
+
+def _trend_preview_upload_policy() -> dict[str, int]:
+    from bot.services.wan3_prime_storage_policy import positive_setting
+
+    return {
+        "chunk_retries": min(positive_setting("TREND_PREVIEW_CHUNK_RETRIES", 3), 5),
+        "retry_delay_ms": max(250, min(positive_setting("TREND_PREVIEW_RETRY_DELAY_MS", 750), 5000)),
+        "finalization_budget_ms": max(120_000, min(positive_setting("TREND_PREVIEW_FINALIZE_MS", 360_000), 900_000)),
+    }
+
+
+def _chunk_size(kind: str) -> int:
+    return TREND_PREVIEW_CHUNK_SIZE if kind == TREND_PREVIEW_KIND else CHUNK_SIZE
+
+
+def _require_trend_preview_admin(actor, kind: str) -> None:
+    if kind == TREND_PREVIEW_KIND and not getattr(actor, "is_admin", False):
+        raise Wan3PrimeValidationError("Trend preview upload requires admin access", status=403)
+
 MAX_UNFINISHED_SESSIONS = 5
 ROOT = Path("static/uploads/wan3_prime")
 UPLOAD_ROOT = ROOT / "references"
@@ -71,6 +95,7 @@ def _kind_limit(kind: str) -> int:
         "video": 100 * 1024 * 1024,
         "audio": 15 * 1024 * 1024,
         "file": 100 * 1024 * 1024,
+        TREND_PREVIEW_KIND: TREND_PREVIEW_LIMIT,
     }.get(kind, 0)
 
 
@@ -80,6 +105,7 @@ def _allowed_ext(kind: str) -> set[str]:
         "video": VIDEO_EXTENSIONS,
         "audio": AUDIO_EXTENSIONS,
         "file": DOCUMENT_EXTENSIONS,
+        TREND_PREVIEW_KIND: set(_TREND_PREVIEW_TYPES),
     }.get(kind, set())
 
 
@@ -176,8 +202,9 @@ class Wan3PrimeStorage:
 
         await self.init_schema()
         kind = str(kind or "").strip().lower()
-        if kind not in {"image", "video", "audio", "file"}:
+        if kind not in {"image", "video", "audio", "file", TREND_PREVIEW_KIND} or (importing and kind == TREND_PREVIEW_KIND):
             raise Wan3PrimeValidationError("Unsupported upload kind")
+        _require_trend_preview_admin(actor, kind)
         if isinstance(size, bool) or not isinstance(size, int) or size <= 0 or size > _kind_limit(kind):
             raise Wan3PrimeValidationError("Upload size is not allowed")
         filename = _safe_basename(filename)
@@ -185,6 +212,7 @@ class Wan3PrimeStorage:
             raise Wan3PrimeValidationError("Upload extension is not allowed")
         if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r"[0-9a-f]{32}", upload_id)):
             raise Wan3PrimeValidationError("Invalid upload ID")
+        upload_policy = {"retry_policy": _trend_preview_upload_policy()} if kind == TREND_PREVIEW_KIND else {}
         async with db_backend.connect(_sqlite_path()) as db:
             db.row_factory = db_backend.Row
             await lock_storage(db)
@@ -205,8 +233,8 @@ class Wan3PrimeStorage:
                             or importing or previous["status"] != "open"
                             or expires <= datetime.fromisoformat(_now())):
                         raise Wan3PrimeValidationError("Upload session conflict", status=409)
-                    return {"ok": True, "upload_id": upload_id, "chunk_size": CHUNK_SIZE,
-                            "expires_at": str(previous["expires_at"])}
+                    return {"ok": True, "upload_id": upload_id, "chunk_size": _chunk_size(kind),
+                            "expires_at": str(previous["expires_at"]), **upload_policy}
             await assert_capacity(db, actor.user_id, size)
             row = await (await db.execute(
                 f"SELECT COUNT(*) FROM wan3_prime_upload_sessions WHERE user_id = ? AND status IN {ACTIVE_UPLOAD_STATES}",
@@ -224,7 +252,7 @@ class Wan3PrimeStorage:
             )
             await db.commit()
         await asyncio.to_thread(canonical_child_path(CHUNK_ROOT, upload_id).mkdir, parents=True, exist_ok=True)
-        return {"ok": True, "upload_id": upload_id, "chunk_size": CHUNK_SIZE, "expires_at": expires_at}
+        return {"ok": True, "upload_id": upload_id, "chunk_size": _chunk_size(kind), "expires_at": expires_at, **upload_policy}
 
     async def cancel_upload(self, actor, *, upload_id: str) -> dict[str, Any]:
         """Cancel only owned temporary work; finalized media remains untouched."""
@@ -278,8 +306,10 @@ class Wan3PrimeStorage:
             if not row:
                 await db.rollback()
                 raise Wan3PrimeValidationError("Upload session not found", status=404)
-            expected_total = (int(row["declared_size"]) + CHUNK_SIZE - 1) // CHUNK_SIZE
-            expected_size = min(CHUNK_SIZE, int(row["declared_size"]) - index * CHUNK_SIZE)
+            _require_trend_preview_admin(actor, row["kind"])
+            chunk_size = _chunk_size(row["kind"])
+            expected_total = (int(row["declared_size"]) + chunk_size - 1) // chunk_size
+            expected_size = min(chunk_size, int(row["declared_size"]) - index * chunk_size)
             if total != expected_total or len(chunk) != expected_size:
                 await db.rollback()
                 raise Wan3PrimeValidationError("Chunk does not match the declared upload size", status=409)
@@ -318,6 +348,7 @@ class Wan3PrimeStorage:
             )).fetchone()
             if not row:
                 raise Wan3PrimeValidationError("Upload session not found", status=404)
+            _require_trend_preview_admin(actor, row["kind"])
             if row["status"] == "completed" and row["completed_result"]:
                 return json.loads(row["completed_result"])
             now = datetime.fromisoformat(_now())
@@ -335,7 +366,8 @@ class Wan3PrimeStorage:
             elif row["status"] != "open":
                 raise Wan3PrimeValidationError("Upload session is not open", status=409)
             total = int(row["total_chunks"] or 0)
-            expected_total = (int(row["declared_size"]) + CHUNK_SIZE - 1) // CHUNK_SIZE
+            chunk_size = _chunk_size(row["kind"])
+            expected_total = (int(row["declared_size"]) + chunk_size - 1) // chunk_size
             if total != expected_total or int(row["received_chunks"] or 0) != total:
                 raise Wan3PrimeValidationError("Upload is incomplete", status=409)
             stamp = _now()
@@ -345,8 +377,14 @@ class Wan3PrimeStorage:
         assembled = session_dir / ("assembled-" + uuid.uuid4().hex + Path(row["filename"]).suffix.lower())
         try:
             await asyncio.to_thread(assemble_chunks, session_dir, assembled, json.loads(row["chunk_hashes"]), total, int(row["declared_size"]))
-            saved = await self.save_owned_file(actor, kind=row["kind"], filename=row["filename"], path=assembled,
-                content_type=row["content_type"], source="miniapp_wan3_prime_upload", upload_id=upload_id, assembly_stamp=stamp)
+            if row["kind"] == TREND_PREVIEW_KIND:
+                saved = await self._save_trend_preview(
+                    actor, path=assembled, filename=row["filename"], size=int(row["declared_size"]),
+                    upload_id=upload_id, assembly_stamp=stamp,
+                )
+            else:
+                saved = await self.save_owned_file(actor, kind=row["kind"], filename=row["filename"], path=assembled,
+                    content_type=row["content_type"], source="miniapp_wan3_prime_upload", upload_id=upload_id, assembly_stamp=stamp)
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(shutil.rmtree, session_dir)
             return saved
@@ -363,6 +401,48 @@ class Wan3PrimeStorage:
                 # Retain quota until the actual rejected bytes are removed.
                 await self.discard_import(actor, upload_id)
             raise
+        finally:
+            if row["kind"] == TREND_PREVIEW_KIND:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(assembled.unlink, missing_ok=True)
+
+    async def _save_trend_preview(self, actor, *, path: Path, filename: str, size: int,
+                                  upload_id: str, assembly_stamp: str) -> dict[str, Any]:
+        # Preserve normal trend-preview storage and deduplication. Never send
+        # this file to a generation provider or apply its duration restrictions.
+        from bot.services.reference_storage_service import save_reference_file
+        from bot.services.wan3_prime_probe_cache import probe_slot
+
+        extension = path.suffix.lower()
+        content_type = _TREND_PREVIEW_TYPES[extension]
+        async with probe_slot(actor.user_id):
+            raw = await asyncio.to_thread(path.read_bytes)
+            # Match the supported containers without accepting unrelated content
+            # merely because it was renamed to a video extension.
+            signature_ok = (
+                raw.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in raw[:256].lower()
+                if extension == ".webm"
+                else len(raw) >= 12 and raw[4:8] in {b"ftyp", b"wide", b"moov", b"mdat", b"free"}
+            )
+            if not signature_ok:
+                raise Wan3PrimeValidationError("Выберите корректное видео MP4, MOV или WebM.")
+            public_url, _ = await save_reference_file(
+                actor.telegram_id, raw, file_ext=extension, kind="video",
+                original_filename=filename, content_type=content_type, source="miniapp_trend",
+            )
+        if not public_url:
+            raise Wan3PrimeValidationError("Не удалось сохранить промо-видео. Повторите попытку.", status=503)
+        result = {"ok": True, "url": public_url, "kind": "video", "filename": filename, "size": size}
+        async with db_backend.connect(_sqlite_path()) as db:
+            changed = await db.execute(
+                "UPDATE wan3_prime_upload_sessions SET status = 'completed', completed_result = ?, updated_at = ? "
+                "WHERE upload_id = ? AND user_id = ? AND status = 'assembling' AND updated_at = ?",
+                (json.dumps(result), _now(), upload_id, actor.user_id, assembly_stamp),
+            )
+            if changed.rowcount != 1:
+                raise Wan3PrimeValidationError("Upload assembly lease changed", status=409)
+            await db.commit()
+        return result
 
     async def save_owned_file(self, actor, *, kind: str, filename: str, path: Path, content_type: str | None = None,
                               source: str = "miniapp_wan3_prime", upload_id: str | None = None, assembly_stamp: str | None = None) -> dict[str, Any]:

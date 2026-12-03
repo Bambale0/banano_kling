@@ -431,7 +431,8 @@ async def _upload_complete_route(request: web.Request) -> web.Response:
         result = await wan3_prime_storage.complete_upload(actor, upload_id=str(body.get("upload_id") or ""))
         return _json_ok(result)
     except Wan3PrimeValidationError as exc:
-        return _json_error(str(exc), status=exc.status, code="validation_error")
+        code = "upload_finalizing" if exc.status == 409 and str(exc) == "Upload is being finalized" else "validation_error"
+        return _json_error(str(exc), status=exc.status, code=code)
     except Wan3PrimeLifecycleError as exc:
         return _json_error(str(exc), status=exc.status, code=exc.code)
 

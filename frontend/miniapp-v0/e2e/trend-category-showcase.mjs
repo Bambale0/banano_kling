@@ -94,10 +94,19 @@ try {
           mini_app_url:base+'/mini-app/', image_models:[{id:'banana_pro',label:'Nano Banana Pro',ratios:['1:1'], qualities:['2K'], max_references:8,costs:{}}],
           video_models:[{id:'seedance_2_5',label:'Seedance 2.5', supports:['imgtxt'], ratios:['9:16'],durations:[10],costs:{}}],
           recent_tasks:recentTasks, saved_references:[], actions:[], payment_packages:[]}
-      }else if(url.pathname.endsWith('/upload')){
+      }else if(url.pathname.endsWith('/wan3/upload/init')){
+        const request=route.request().postDataJSON()
+        assert.equal(request.kind,'trend_video_preview')
+        body={ok:true, upload_id:request.upload_id, chunk_size:1024*1024,
+          retry_policy:{chunk_retries:3,retry_delay_ms:250,finalization_budget_ms:360000}}
+      }else if(url.pathname.endsWith('/wan3/upload/chunk')){
+        assert.ok(route.request().postDataJSON().chunk_base64)
+      }else if(url.pathname.endsWith('/wan3/upload/cancel')){
+        body={ok:true,status:'cancelled'}
+      }else if(url.pathname.endsWith('/wan3/upload/complete')){
         videoUploads += 1
         if (videoUploads === 1) {
-          return route.fulfill({ status:400, json:{ok:false,error:'Формат файла не распознан'} })
+          return route.fulfill({ status:400, json:{ok:false,error:'Формат файла не распознан',code:'validation_error'} })
         }
         body={ok:true, filename:'motion.mp4', kind:'video', url:'/uploads/motion.mp4'}
       }else if(url.pathname.endsWith('/trends/catalog')){
@@ -303,9 +312,9 @@ try {
   const previewUpload = page.getByLabel('Preview тренда', { exact:true })
   const fixture = {name:'motion.mp4', mimeType:'video/mp4', buffer:readFileSync('e2e/fixtures/seedance25-source.mp4')}
   await previewUpload.setInputFiles(fixture)
-  await page.getByText('Формат файла не распознан',{exact:true}).waitFor()
+  await page.getByText(/Не удалось сохранить промо-видео/).waitFor()
   assert.equal(videoUploads,1)
-  await previewUpload.setInputFiles(fixture)
+  await page.getByRole('button',{name:'Повторить загрузку видео',exact:true}).click()
   await page.locator('video[src="/uploads/motion.mp4"]').waitFor()
   assert.equal(videoUploads,2)
   await page.getByRole('button',{name:'Закрыть',exact:true}).click()

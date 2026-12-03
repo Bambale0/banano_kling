@@ -12,7 +12,7 @@ import { MediaUploadError } from '@/lib/media-upload-error'
 import { publishSeedanceTrendUpload } from '@/lib/seedance-trend-admin-api'
 import { SeedanceTrendUploadReferences, emptySeedanceUploadReferences, type SeedanceUploadReference } from '@/components/seedance-trend-upload-references'
 import { Wan3TrendDraftEditor, type Wan3TrendDraft } from '@/components/wan3-trend-draft-editor'
-import { wan3SafeError } from '@/lib/wan3-prime-api'
+import { TREND_PREVIEW_MAX_BYTES, uploadTrendPreviewVideo, wan3SafeError } from '@/lib/wan3-prime-api'
 import { updateTrendPreview } from '@/lib/trend-admin-api'
 import { mediaAspectRatio, normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { formatTrendRepeatPrice } from '@/lib/trend-price'
@@ -48,7 +48,6 @@ type TrendPreviewKind = 'image' | 'video'
 
 const TREND_TAG = 'trend'
 const VIDEO_TREND_TAG = 'trend-video'
-const VIDEO_TREND_PREVIEW_MAX_BYTES = 200 * 1024 * 1024
 const VIDEO_PREVIEW_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm'])
 const IMAGE_PREVIEW_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'avif'])
 
@@ -172,6 +171,19 @@ export function TrendsTab() {
   const [editingTrend, setEditingTrend] = useState<PromptItem | null>(null)
   const [editPreviewUrl, setEditPreviewUrl] = useState('')
   const [uploadingEditPreview, setUploadingEditPreview] = useState(false)
+  const [previewProgress, setPreviewProgress] = useState<number | null>(null)
+  const [editPreviewProgress, setEditPreviewProgress] = useState<number | null>(null)
+  const [retryPreviewFile, setRetryPreviewFile] = useState<File | null>(null)
+  const [retryEditPreviewFile, setRetryEditPreviewFile] = useState<File | null>(null)
+  const createUploadAbort = useRef<AbortController | null>(null)
+  const editUploadAbort = useRef<AbortController | null>(null)
+
+  useEffect(() => () => {
+    previewUploadAttemptRef.current += 1
+    editUploadAttemptRef.current += 1
+    createUploadAbort.current?.abort()
+    editUploadAbort.current?.abort()
+  }, [])
   const [savingEdit, setSavingEdit] = useState(false)
   const [previewTrend, setPreviewTrend] = useState<PromptItem | null>(null)
   const [videoAspectRatios, setVideoAspectRatios] = useState<Record<number, string>>({})
@@ -366,7 +378,10 @@ export function TrendsTab() {
 
   const clearPreview = () => {
     previewUploadAttemptRef.current += 1
+    createUploadAbort.current?.abort()
     previewUploadPromiseRef.current = null
+    setRetryPreviewFile(null)
+    setPreviewProgress(null)
     setUploadingPreview(false)
     setPreviewUrl((current) => {
       if (current.startsWith('blob:')) URL.revokeObjectURL(current)
@@ -407,6 +422,10 @@ export function TrendsTab() {
   }
 
   const openEditTrend = (trend: PromptItem) => {
+    editUploadAttemptRef.current += 1
+    editUploadAbort.current?.abort()
+    setRetryEditPreviewFile(null)
+    setEditPreviewProgress(null)
     setEditingTrend(trend)
     setEditPreviewUrl('')
     setError(null)
@@ -429,27 +448,34 @@ export function TrendsTab() {
       setError(previewKind === 'video' ? 'Выберите видео MP4/WebM/MOV' : 'Выберите изображение JPG/PNG/WebP')
       return
     }
-    if (detectedKind === 'video' && file.size > VIDEO_TREND_PREVIEW_MAX_BYTES) {
+    if (detectedKind === 'video' && file.size > TREND_PREVIEW_MAX_BYTES) {
       setError('Промо-видео слишком большое, максимум 200MB')
       return
     }
 
     const attemptId = ++previewUploadAttemptRef.current
     const localPreviewUrl = URL.createObjectURL(file)
+    createUploadAbort.current?.abort()
+    const controller = new AbortController()
+    createUploadAbort.current = controller
+    setRetryPreviewFile(null)
+    setPreviewProgress(detectedKind === 'video' ? 0 : null)
     setUploadingPreview(true)
     setError(null)
     setPreviewUrl((current) => {
       if (current.startsWith('blob:')) URL.revokeObjectURL(current)
       return localPreviewUrl
     })
-    const uploadPromise = uploadFile(
-      detectedKind === 'video' ? 'trend_video_preview' : 'image_reference',
-      file,
-    )
+    const uploadPromise = (detectedKind === 'video'
+      ? uploadTrendPreviewVideo(file, controller.signal, (sent, total) => {
+        if (previewUploadAttemptRef.current === attemptId) setPreviewProgress(Math.floor(sent / total * 100))
+      })
+      : uploadFile('image_reference', file))
       .then((uploaded) => uploaded.url)
       .catch((failure) => {
         if (previewUploadAttemptRef.current === attemptId) {
           setPreviewUrl((current) => current === localPreviewUrl ? '' : current)
+          if (detectedKind === 'video') setRetryPreviewFile(file)
           setError(failure instanceof MediaUploadError ? failure.message : 'Не удалось загрузить превью. Повторите загрузку файла.')
         }
         return null
@@ -476,31 +502,39 @@ export function TrendsTab() {
       setError('Выберите изображение JPG/PNG/WebP или видео MP4/WebM/MOV')
       return
     }
-    if (detectedKind === 'video' && file.size > VIDEO_TREND_PREVIEW_MAX_BYTES) {
+    if (detectedKind === 'video' && file.size > TREND_PREVIEW_MAX_BYTES) {
       setError('Промо-видео слишком большое, максимум 200MB')
       return
     }
 
     const attemptId = ++editUploadAttemptRef.current
     const localPreviewUrl = URL.createObjectURL(file)
+    editUploadAbort.current?.abort()
+    const controller = new AbortController()
+    editUploadAbort.current = controller
+    setRetryEditPreviewFile(null)
+    setEditPreviewProgress(detectedKind === 'video' ? 0 : null)
     setUploadingEditPreview(true)
     setError(null)
     setEditPreviewUrl((current) => {
       if (current.startsWith('blob:')) URL.revokeObjectURL(current)
       return localPreviewUrl
     })
-    const uploadPromise = uploadFile(
-      detectedKind === 'video' ? 'trend_video_preview' : 'image_reference',
-      file,
-    )
+    const uploadPromise = (detectedKind === 'video'
+      ? uploadTrendPreviewVideo(file, controller.signal, (sent, total) => {
+        if (editUploadAttemptRef.current === attemptId) setEditPreviewProgress(Math.floor(sent / total * 100))
+      })
+      : uploadFile('image_reference', file))
       .then(async (uploaded) => {
+        if (editUploadAttemptRef.current !== attemptId || controller.signal.aborted) return null
         const updated = await updateTrendPreview(trend.id, uploaded.url, detectedKind)
         return { uploadedUrl: uploaded.url, updated }
       })
       .catch((e) => {
         if (editUploadAttemptRef.current === attemptId) {
           setEditPreviewUrl((current) => current === localPreviewUrl ? '' : current)
-          setError(e instanceof Error ? e.message : 'Не удалось обновить preview')
+          if (detectedKind === 'video') setRetryEditPreviewFile(file)
+          setError(e instanceof MediaUploadError ? e.message : 'Не удалось обновить превью.')
         }
         return null
       })
@@ -727,6 +761,7 @@ export function TrendsTab() {
     setSavingEdit(true)
     try {
       setEditingTrend(null)
+      setRetryEditPreviewFile(null)
       setEditPreviewUrl('')
       if (editFileInputRef.current) editFileInputRef.current.value = ''
     } finally {
@@ -986,7 +1021,7 @@ export function TrendsTab() {
                 setWanDraft(null)
                 setOwnReferences(emptySeedanceUploadReferences())
                 setUploadingOwnReferences(false)
-                if (uploadingPreview) clearPreview()
+                if (uploadingPreview || retryPreviewFile) clearPreview()
                 setError(null)
               }
               setIsCreateOpen((value) => !value)
@@ -1200,7 +1235,11 @@ export function TrendsTab() {
               </div>
             )}
             {uploadingPreview ? (
-              <p className="text-xs text-muted-foreground">Сохраняю preview на сервере. Не закрывайте mini app до завершения.</p>
+              <p role="status" className="text-xs text-muted-foreground">
+                {previewProgress === null || previewProgress === 100 ? 'Сохраняю превью…' : `Загружаю промо-видео: ${previewProgress}%`}
+              </p>
+            ) : retryPreviewFile ? (
+              <Button type="button" variant="secondary" onClick={() => void handlePreviewUpload(retryPreviewFile)}>Повторить загрузку видео</Button>
             ) : null}
           </div>
 
@@ -1556,7 +1595,12 @@ export function TrendsTab() {
                   onChange={(event) => void handleEditPreviewUpload(event.target.files?.[0])}
                 />
                 {uploadingEditPreview ? (
-                  <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />Загружаю и сохраняю preview…</p>
+                  <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {editPreviewProgress === null || editPreviewProgress === 100 ? 'Сохраняю превью…' : `Загружаю промо-видео: ${editPreviewProgress}%`}
+                  </p>
+                ) : retryEditPreviewFile ? (
+                  <Button type="button" variant="secondary" onClick={() => void handleEditPreviewUpload(retryEditPreviewFile)}>Повторить загрузку видео</Button>
                 ) : null}
               </div>
 
