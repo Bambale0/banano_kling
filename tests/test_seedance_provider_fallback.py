@@ -1197,3 +1197,67 @@ async def test_explicit_video_edit_intent_reaches_fallback_without_changing_kie_
     assert body["duration"] == -1
     assert body["aspect_ratio"] == "adaptive"
     assert body["omni_reference_task_type"] == "edit"
+
+
+@pytest.mark.asyncio
+async def test_neironych_primary_logging_and_provider_metadata(neironych_primary, caplog):
+    import logging
+
+    from bot.services import seedance_provider_fallback as routing
+
+    caplog.set_level(logging.INFO, logger=routing.__name__)
+    result = await _submit_and_attach(primary_payload(), AsyncMock())
+    record = await resolve_seedance_status(result["task_id"], AsyncMock())
+    assert record["provider"] == "neironych"
+    assert record["provider_role"] == "primary"
+    assert "Seedance primary accepted:" in caplog.text
+    assert "Seedance fallback accepted:" not in caplog.text
+    async with db.connect() as conn:
+        row = await (await conn.execute(
+            "SELECT request_data FROM generation_tasks WHERE task_id = ?",
+            (result["task_id"],),
+        )).fetchone()
+    assert json.loads(row[0])["seedance_routing"]["provider"] == "neironych"
+    assert json.loads(row[0])["seedance_routing"]["role"] == "primary"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("control", "reason"),
+    [
+        ({"generate_audio": False}, "unsupported_control_generate_audio"),
+        ({"return_last_frame": True}, "unsupported_control_return_last_frame"),
+        ({"output_format": "mov"}, "unsupported_control_output_format"),
+        ({"web_search": True}, "unsupported_control_web_search"),
+        ({"nsfw_checker": True}, "unsupported_control_nsfw_checker"),
+        ({"aspect_ratio": "adaptive"}, "invalid_aspect_ratio"),
+        ({"prompt": "private text @Image5"}, "missing_prompt_references"),
+        ({"reference_image_urls": ["http://example.org/private.png"]}, "invalid_reference_images"),
+    ],
+)
+async def test_compatibility_bypass_logs_safe_reason(neironych_primary, caplog, control, reason):
+    import logging
+
+    from bot.services import seedance_provider_fallback as routing
+
+    caplog.set_level(logging.INFO, logger=routing.__name__)
+    payload = primary_payload()
+    payload["input"].update(control)
+    kie = AsyncMock(return_value={"task_id": "kie-compatible", "status": "pending"})
+    result = await _submit_and_attach(payload, kie)
+    assert result["task_id"] == "kie-compatible"
+    kie.assert_awaited_once_with(payload)
+    neironych_primary.submit.assert_not_awaited()
+    assert f"reason={reason}" in caplog.text
+    assert "private text" not in caplog.text
+    assert "private.png" not in caplog.text
+    await resolve_seedance_status(result["task_id"], AsyncMock())
+    async with db.connect() as conn:
+        row = await (await conn.execute(
+            "SELECT request_data FROM generation_tasks WHERE task_id = ?",
+            (result["task_id"],),
+        )).fetchone()
+    metadata = json.loads(row[0])["seedance_routing"]
+    assert metadata["provider"] == "kie"
+    assert metadata["role"] == "compatibility"
+    assert metadata["reason"] == reason
