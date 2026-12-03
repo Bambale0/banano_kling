@@ -16,48 +16,70 @@ describe('Mini App upload transport', () => {
     jest.restoreAllMocks()
   })
 
-  it('uses JSON directly for small trend videos in Telegram iOS WebView', async () => {
-    Object.defineProperty(navigator, 'userAgent', {
-      configurable: true,
-      value:
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
-    })
-    Object.defineProperty(navigator, 'sendBeacon', {
-      configurable: true,
-      value: jest.fn(() => true),
-    })
+  it.each([11, 20_589_712, 50 * 1024 * 1024])(
+    'uses JSON directly for a %i byte trend video in Telegram iOS WebView',
+    async (size) => {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+      })
+      Object.defineProperty(navigator, 'sendBeacon', {
+        configurable: true,
+        value: jest.fn(() => true),
+      })
 
-    const xhrConstructor = jest.fn(() => {
-      throw new Error('multipart transport must not be attempted')
-    })
+      const xhrConstructor = jest.fn(() => {
+        throw new Error('multipart transport must not be attempted')
+      })
+      global.XMLHttpRequest = xhrConstructor as unknown as typeof XMLHttpRequest
+      global.fetch = jest.fn(async () => ({
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            ok: true,
+            url: 'https://example.test/trend.mov',
+            kind: 'video',
+            filename: 'trend.mov',
+          }),
+      })) as unknown as typeof fetch
+
+      // Override the reported size; this test exercises transport selection, not memory use.
+      const file = new File(['video-bytes'], 'trend.mov', { type: 'video/quicktime' })
+      Object.defineProperty(file, 'size', { value: size })
+      const uploaded = await uploadFile('trend_video_preview', file)
+
+      expect(uploaded.url).toBe('https://example.test/trend.mov')
+      expect(xhrConstructor).not.toHaveBeenCalled()
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/upload'),
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+          }),
+        }),
+      )
+    },
+  )
+
+  it.each([
+    ['iPhone', 'trend_video_preview', 50 * 1024 * 1024 + 1],
+    ['iPhone', 'video_reference', 16 * 1024 * 1024 + 1],
+    ['Telegram-Android', 'trend_video_preview', 16 * 1024 * 1024 + 1],
+    ['Desktop Chrome', 'trend_video_preview', 20_589_712],
+  ] as const)('keeps multipart for %s / %s at %i bytes', async (ua, kind, size) => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: ua })
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: jest.fn(() => true) })
+    const xhrConstructor = jest.fn(() => { throw new Error('multipart selected') })
     global.XMLHttpRequest = xhrConstructor as unknown as typeof XMLHttpRequest
-    global.fetch = jest.fn(async () => ({
-      status: 200,
-      text: async () =>
-        JSON.stringify({
-          ok: true,
-          url: 'https://example.test/trend.mov',
-          kind: 'video',
-          filename: 'trend.mov',
-        }),
-    })) as unknown as typeof fetch
+    global.fetch = jest.fn() as typeof fetch
+    const file = new File(['video-bytes'], 'trend.mp4', { type: 'video/mp4' })
+    Object.defineProperty(file, 'size', { value: size })
 
-    const uploaded = await uploadFile(
-      'trend_video_preview',
-      new File(['video-bytes'], 'trend.mov', { type: 'video/quicktime' }),
-    )
-
-    expect(uploaded.url).toBe('https://example.test/trend.mov')
-    expect(xhrConstructor).not.toHaveBeenCalled()
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/upload'),
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-        }),
-      }),
-    )
+    await expect(uploadFile(kind, file)).rejects.toThrow('multipart selected')
+    expect(xhrConstructor).toHaveBeenCalledTimes(1)
+    expect(global.fetch).not.toHaveBeenCalled()
   })
 
   it('uses JSON directly for image references in Telegram Android WebView', async () => {
