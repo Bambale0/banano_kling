@@ -87,6 +87,28 @@ const telegramBootstrapScript = `
     return;
   }
 
+  // Start this optional, public appearance lookup before hydration. It is
+  // independent of login/bootstrap and carries no credentials or user data.
+  if (!window.__NEUROMIX_SEASONAL_THEME__ && typeof fetch === 'function') {
+    try {
+      var seasonalAbort = typeof AbortController === 'function' ? new AbortController() : null;
+      var seasonalTimeout = window.setTimeout(function () {
+        if (seasonalAbort) seasonalAbort.abort();
+      }, 1200);
+      window.__NEUROMIX_SEASONAL_THEME__ = fetch('/mini-app/api/seasonal-theme', {
+        method: 'GET', credentials: 'omit', cache: 'no-store',
+        signal: seasonalAbort ? seasonalAbort.signal : undefined
+      }).then(function (response) {
+        return response.ok ? response.json() : null;
+      }).then(function (data) {
+        return !!data && data.christmas_theme_enabled === true;
+      }).catch(function () { return false; }).then(function (enabled) {
+        window.clearTimeout(seasonalTimeout);
+        return enabled;
+      });
+    } catch (e) {}
+  }
+
   function postTelegramEvent(eventType, eventData) {
     if (eventData === undefined) {
       eventData = '';

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { MiniAppLoader } from './mini-app-loader'
 import { SharedAccountLinkPreview } from '@/components/shared-account-link-preview'
 import { BrowserAccountWorkspace } from '@/components/browser-account-workspace'
 import { VkNativeWorkspace } from '@/components/vk-native-workspace'
@@ -129,7 +130,7 @@ export function AccountPlatformEntry({ children }: { children: ReactNode }) {
   // to execute/hydrate the JS bundle. Returning null here produces an indefinite
   // white screen with no way back to VK.
   if (platform === null) {
-    if (process.env.NEXT_PUBLIC_MINIAPP_PLATFORM !== 'vk') return null
+    if (process.env.NEXT_PUBLIC_MINIAPP_PLATFORM !== 'vk') return <MiniAppLoader />
     return <main className="mx-auto min-h-dvh w-full max-w-lg space-y-5 p-6" aria-label="Загрузка ВКонтакте">
       <h1 className="text-xl font-semibold">Открываем приложение ВКонтакте…</h1>
       <p role="status" className="text-sm text-muted-foreground">

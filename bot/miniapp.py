@@ -3684,6 +3684,14 @@ async def miniapp_client_log(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def miniapp_seasonal_theme(request: web.Request) -> web.Response:
+    """Public, non-personal visual flag used before the app authenticates."""
+    return web.json_response(
+        {"christmas_theme_enabled": await is_christmas_theme_enabled()},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def miniapp_bootstrap(request: web.Request) -> web.Response:
     started_at = time.monotonic()
     stages_ms: dict[str, float] = {}
@@ -6939,6 +6947,7 @@ def setup_miniapp_routes(app: web.Application):
     setup_trend_catalog_routes(app, miniapp_root)
     from bot.astro_api import setup_astro_routes
     setup_astro_routes(app, miniapp_root)
+    app.router.add_get(miniapp_root + "/api/seasonal-theme", miniapp_seasonal_theme)
     app.router.add_post(miniapp_root + "/api/bootstrap", miniapp_bootstrap)
     app.router.add_post(miniapp_root + "/api/write-access", miniapp_write_access)
     app.router.add_post(miniapp_root + "/api/client-log", miniapp_client_log)
