@@ -160,7 +160,10 @@ export function ChristmasMedia({ position }: { position: 'top' | 'bottom' }) {
   if (!enabled) return null
   return (
     <div className={'christmas-media christmas-media--' + position} aria-hidden="true">
-      <img src={christmasAssetPath('reference-' + position + '.webp')} alt="" draggable={false} decoding="async" />
+      <picture>
+        <source media="(max-width: 639px)" srcSet={christmasAssetPath('reference-mobile-' + position + '.webp')} />
+        <img src={christmasAssetPath('reference-' + position + '.webp')} alt="" draggable={false} decoding="async" />
+      </picture>
     </div>
   )
 }

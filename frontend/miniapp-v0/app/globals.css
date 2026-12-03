@@ -484,9 +484,10 @@
   [data-christmas-theme="on"] .christmas-nav-panel { padding-bottom: 8px; }
 }
 @media (max-width: 639px) {
-  [data-christmas-theme="on"] .christmas-media--top { height: 88px; }
-  [data-christmas-theme="on"] .christmas-media--top img { object-fit: cover; }
-  [data-christmas-theme="on"] .christmas-media--bottom img { object-fit: cover; }
+  [data-christmas-theme="on"] .christmas-media--top { height: 130px; }
+  [data-christmas-theme="on"] .christmas-media--top img { object-fit: cover; object-position: center top; }
+  [data-christmas-theme="on"] .christmas-media--bottom { height: clamp(125px, 40vw, 200px); }
+  [data-christmas-theme="on"] .christmas-media--bottom img { object-fit: cover; object-position: center bottom; }
   [data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) { width: calc(100% - 12px); margin-bottom: 8px; }
   [data-christmas-theme="on"] .christmas-nav-panel { border-radius: 24px; }
   .christmas-garland--nav-bottom { height: 16px; bottom: -10px; }

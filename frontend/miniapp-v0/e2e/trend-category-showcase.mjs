@@ -177,6 +177,10 @@ try {
   const originalSplashViewport=page.viewportSize()
   await page.setViewportSize({width:1280,height:900})
   await checkSplash()
+  if(process.env.CHRISTMAS_QA_SCREENSHOTS){
+    mkdirSync(process.env.CHRISTMAS_QA_SCREENSHOTS,{recursive:true})
+    await page.screenshot({path:process.env.CHRISTMAS_QA_SCREENSHOTS+'/christmas-loader-desktop.png'})
+  }
   await page.setViewportSize(originalSplashViewport)
   assert.equal(await splash.getByRole('progressbar').getAttribute('aria-valuenow'),null,'Indeterminate loading must not fabricate percentage')
   const splashQa=process.env.CHRISTMAS_QA_SCREENSHOTS
@@ -218,7 +222,7 @@ try {
   assert.equal(await seasonalImages.count(), 2)
   for (const image of await seasonalImages.all()) {
     await image.evaluate(img => img.decode())
-    assert.equal(await image.evaluate(img => img.naturalWidth), 1672)
+    assert.equal(await image.evaluate(img => img.naturalWidth), initialViewport.width < 640 ? 750 : 1672)
   }
   for (const name of ['christmas-top.mp4','christmas-bottom.mp4']) {
     const response = await context.request.get(base+'/mini-app/seasonal/christmas/'+name)
@@ -274,6 +278,10 @@ try {
     document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
   })
   await festiveLayout(56, 90)
+  for(const image of await seasonalImages.all()){
+    await image.evaluate(img=>img.decode())
+    assert.equal(await image.evaluate(img=>img.naturalWidth),1672)
+  }
   if (qa) await page.screenshot({path:qa+'/christmas-desktop.png', animations:'disabled'})
   await page.setViewportSize({width:375,height:640})
   await page.evaluate(() => {
