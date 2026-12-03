@@ -125,6 +125,10 @@ def _compatibility_reason(error: ValueError) -> str:
 def _route_metadata(route: dict) -> dict:
     payload = json.loads(route["payload"])
     phase = route["phase"]
+    if phase in {"completed", "kie_completed", "failed"} and payload.get(
+        "_seedance_result_metadata"
+    ):
+        return payload["_seedance_result_metadata"]
     if phase == "direct_kie":
         return {
             "provider": "kie",
@@ -148,7 +152,13 @@ def _route_metadata(route: dict) -> dict:
     if phase in {"submitted", "completed"} and route.get("request_id"):
         return {
             "provider": "neironych",
-            "role": _neironych_role(payload),
+            # Legacy completed rows removed all route markers. Do not invent
+            # primary/fallback history for those records.
+            "role": (
+                "unknown"
+                if phase == "completed" and "_seedance_primary_provider" not in payload
+                else _neironych_role(payload)
+            ),
             "request_id": route["request_id"],
         }
     return payload.get("_seedance_result_metadata") or {}
@@ -178,17 +188,11 @@ async def _persist_generation_provider(task_id: str) -> None:
                 db.row_factory = db_backend.Row
                 if not await _table_exists(db, "generation_tasks"):
                     return
-                owner = await (
-                    await db.execute(
-                        "SELECT request_data FROM generation_tasks WHERE task_id = ?",
-                        (task_id,),
-                    )
-                ).fetchone()
-                if not owner:
-                    return
                 route = await (
                     await db.execute(
-                        "SELECT * FROM seedance_provider_routes WHERE task_id = ?",
+                        "SELECT r.*, g.request_data AS generation_metadata "
+                        "FROM seedance_provider_routes r JOIN generation_tasks g "
+                        "ON r.task_id = g.task_id WHERE r.task_id = ?",
                         (task_id,),
                     )
                 ).fetchone()
@@ -197,8 +201,9 @@ async def _persist_generation_provider(task_id: str) -> None:
                 identity = _route_metadata(dict(route))
                 if not identity:
                     return
-                old = owner["request_data"] or "{}"
-                data = json.loads(old)
+                raw = route["generation_metadata"]
+                old = raw if raw is not None else "{}"
+                data = json.loads(old or "{}")
                 if (
                     not isinstance(data, dict)
                     or data.get("seedance_routing") == identity
@@ -320,7 +325,7 @@ async def cleanup_seedance_routes() -> int:
             else "datetime('now', '-' || ? || ' seconds')"
         )
         cursor = await db.execute(
-            "DELETE FROM seedance_provider_routes WHERE phase IN ('ready', 'primary') "
+            "DELETE FROM seedance_provider_routes WHERE phase IN ('ready', 'primary', 'direct_kie') "
             "AND request_id IS NULL AND created_at < "
             + cutoff
             + " AND NOT EXISTS (SELECT 1 FROM generation_tasks g "
