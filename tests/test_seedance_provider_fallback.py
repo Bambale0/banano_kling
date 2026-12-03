@@ -1360,7 +1360,9 @@ async def test_legacy_completed_neironych_role_remains_unknown():
     await routing._register(task_id, {"model": "bytedance/seedance-2-5"}, "completed")
     await _attach(task_id)
     await routing._update(
-        task_id, request_id="legacy-request", result_url="https://example.org/result.mp4"
+        task_id,
+        request_id="legacy-request",
+        result_url="https://example.org/result.mp4",
     )
     record = await resolve_seedance_status(task_id, AsyncMock())
     assert record["provider"] == "neironych"
