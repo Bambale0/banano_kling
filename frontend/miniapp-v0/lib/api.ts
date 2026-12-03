@@ -752,6 +752,7 @@ function fileToBase64(file: File, signal?: AbortSignal): Promise<string> {
 }
 
 const TELEGRAM_JSON_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+const IOS_TREND_PREVIEW_JSON_MAX_BYTES = 50 * 1024 * 1024
 
 export type MediaUploadKind = 'image_reference' | 'video_reference' | 'audio_reference' | 'repeat_choice_image'
   | 'assistant_audio' | 'trend_video_preview' | 'seedance25_image_reference'
@@ -769,13 +770,16 @@ function shouldPreferJsonUpload(
     fileKind === 'seedance25_image_reference' ||
     fileKind === 'seedance25_video_reference' ||
     fileKind === 'seedance25_video_chunk'
-  if (!jsonFriendlyKind || file.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
+  if (!jsonFriendlyKind || typeof navigator === 'undefined') {
     return false
   }
-  if (typeof navigator === 'undefined') {
-    return false
-  }
-  return /iPhone|iPad|iPod|Telegram-Android/i.test(navigator.userAgent)
+  const userAgent = navigator.userAgent
+  const isAppleMobile = /iPhone|iPad|iPod/i.test(userAgent)
+  // Large trend previews on iOS can fail in native multipart; keep other limits unchanged.
+  const maxBytes = isAppleMobile && fileKind === 'trend_video_preview'
+    ? IOS_TREND_PREVIEW_JSON_MAX_BYTES
+    : TELEGRAM_JSON_UPLOAD_MAX_BYTES
+  return file.size <= maxBytes && (isAppleMobile || /Telegram-Android/i.test(userAgent))
 }
 
 async function uploadFileAsJson(
