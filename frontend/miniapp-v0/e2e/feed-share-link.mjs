@@ -71,7 +71,14 @@ try {
         if (url.pathname.endsWith('/telegram-web-app.js')) return route.fulfill({ contentType: 'application/javascript', body: '// fixture' })
         if (url.pathname.includes('/mini-app/api/')) {
           let data
-          if (url.pathname.endsWith('/bootstrap')) data = { ok: true, telegram_id: 720003, first_name: 'Synthetic', last_name: '', telegram_username: 'synthetic',
+          if (url.pathname === '/mini-app/api/seasonal-theme') {
+            assert.equal(route.request().method(), 'GET')
+            assert.equal(route.request().postData(), null)
+            assert.equal(route.request().headers()['authorization'], undefined)
+            assert.equal(route.request().headers()['cookie'], undefined)
+            data = { christmas_theme_enabled: false }
+          }
+          else if (url.pathname.endsWith('/bootstrap')) data = { ok: true, telegram_id: 720003, first_name: 'Synthetic', last_name: '', telegram_username: 'synthetic',
             photo_url: '', referral_code: 'SYNTHETIC', profile_link: '', referral_link: '', channel_url: '', bot_username: 'fixture_bot', credits: 100,
             prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0, is_admin: false, telegram_chat_available: true,
             mini_app_url: baseUrl, actions: [], payment_packages: [], image_models: [{ id: 'banana_pro', label: 'Nano Banana Pro', cost: 1, ratios: ['1:1'], qualities: ['2K'], max_references: 8 }], video_models: [], recent_tasks: [], saved_references: [] }
