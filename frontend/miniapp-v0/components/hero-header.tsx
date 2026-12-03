@@ -4,7 +4,7 @@ import { useApp } from '@/lib/app-context'
 import { Banana, RefreshCw, Wifi } from 'lucide-react'
 import { BRAND_NAME } from '@/lib/brand'
 import { cn } from '@/lib/utils'
-import { ChristmasMedia } from './christmas-theme'
+import { ChristmasMedia, ChristmasGarland, ChristmasBow, ChristmasHat } from './christmas-theme'
 import { isTelegramPaymentSurface } from '@/lib/web-payments'
 
 export function HeroHeader() {
@@ -23,8 +23,11 @@ export function HeroHeader() {
     <header className="sticky miniapp-sticky-header z-40 bg-background px-3 pb-2 pt-3 sm:px-4 lg:px-6">
       <ChristmasMedia position="top" />
       <div className="relative z-[1] mx-auto w-full max-w-[1180px]">
-        <div className="christmas-frost relative flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/55 px-3 py-2.5 shadow-lg shadow-background/30">
-          <div className="min-w-0">
+        <div className="christmas-frost christmas-header-panel relative flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/55 px-3 py-2.5 shadow-lg shadow-background/30">
+          <ChristmasGarland position="header" />
+          <ChristmasBow className="christmas-header-bow" />
+          <div className="christmas-brand relative min-w-0">
+            <ChristmasHat />
             <div className="truncate text-xs font-black tracking-[0.16em] text-gold">
               {BRAND_NAME}
             </div>
@@ -38,7 +41,7 @@ export function HeroHeader() {
           <div className="flex items-center gap-2">
             {isTelegramPaymentSurface() ? (
               <button aria-label="Оплатить Stars" onClick={() => openBalance({ nativeStars: true })}
-                className="rounded-full border border-gold/25 px-2 py-1.5 text-xs text-gold">⭐ Stars</button>
+                className="christmas-control relative rounded-full border border-gold/25 px-2 py-1.5 text-xs text-gold">⭐ Stars</button>
             ) : null}
             <button
               onClick={refreshTasks}
@@ -55,7 +58,7 @@ export function HeroHeader() {
 
             <button
               onClick={() => openBalance()}
-              className="inline-flex items-center gap-2 rounded-full border border-gold/25 bg-gold/10 px-3 py-1.5 transition-colors hover:bg-gold/15"
+              className="christmas-control relative inline-flex items-center gap-2 rounded-full border border-gold/25 bg-gold/10 px-3 py-1.5 transition-colors hover:bg-gold/15"
             >
               <Banana className="h-4 w-4 text-gold" />
               <span className="text-sm font-bold text-gold">{user.credits}</span>

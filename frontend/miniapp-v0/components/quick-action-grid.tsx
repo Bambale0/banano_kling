@@ -62,7 +62,7 @@ export function QuickActionGrid({
             type="button"
             onClick={item.onClick}
             className={cn(
-              'group flex min-w-0 flex-col items-center gap-2 rounded-2xl py-3 text-center lg:py-2.5',
+              'christmas-frost christmas-control relative group flex min-w-0 flex-col items-center gap-2 rounded-2xl py-3 text-center lg:py-2.5',
               'transition-all duration-200 active:scale-95',
               actionStyles[index]
             )}

@@ -196,12 +196,38 @@ try {
     document.documentElement.style.setProperty('--tg-content-safe-area-inset-top', '80px')
     document.documentElement.style.setProperty('--tg-safe-area-inset-bottom', '28px')
   })
+  const festiveLayout = async (minimumSnow, minimumBranchHeight) => {
+    const decoration = await page.evaluate(() => {
+      const bottom = document.querySelector('.christmas-media--bottom')
+      const nav = document.querySelector('nav[aria-label="Разделы приложения"]')
+      const snow = [...document.querySelectorAll('.christmas-flake')]
+        .filter(el => getComputedStyle(el).display !== 'none')
+      const b = bottom.getBoundingClientRect()
+      const n = nav.getBoundingClientRect()
+      return { snow: snow.length, largeSnow: snow.filter(el => parseFloat(getComputedStyle(el).fontSize) >= 20).length,
+        branchHeight:b.height, branchBottom:b.bottom, navBottom:n.bottom,
+        viewportHeight:innerHeight, garlands:document.querySelectorAll('.christmas-garland').length }
+    })
+    assert.ok(decoration.snow >= minimumSnow, 'Snowfall is visibly dense: '+JSON.stringify(decoration))
+    assert.ok(decoration.largeSnow >= 6, 'Large visible snow crystals')
+    assert.ok(decoration.branchHeight >= minimumBranchHeight, 'Bottom decoration is not a thin strip')
+    assert.ok(decoration.branchBottom <= decoration.viewportHeight + 1, 'Bottom decoration stays on screen')
+    assert.ok(decoration.garlands >= 2, 'Header and navigation carry their own garlands')
+    const tab = page.getByRole('navigation', {name:'Разделы приложения'}).getByRole('button',{name:'Тренды'})
+    assert.ok(await tab.evaluate(el => {
+      const r=el.getBoundingClientRect()
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+      return !!hit && el.contains(hit)
+    }), 'Decorative layers do not intercept the navigation')
+  }
+  await festiveLayout(32, 76)
   if (qa) await page.screenshot({path:qa+'/christmas-mobile.png', animations:'disabled'})
   await page.setViewportSize({width:1280,height:900})
   await page.evaluate(() => {
     document.documentElement.style.removeProperty('--tg-content-safe-area-inset-top')
     document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
   })
+  await festiveLayout(56, 90)
   if (qa) await page.screenshot({path:qa+'/christmas-desktop.png', animations:'disabled'})
   await page.setViewportSize({width:375,height:640})
   await page.evaluate(() => {

@@ -1,5 +1,6 @@
 'use client'
 
+import { ChristmasBow } from '../christmas-theme'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -866,7 +867,7 @@ export function TrendsTab() {
               : ''
             const repeatPrice = formatTrendRepeatPrice(trend)
             return (
-              <article key={trend.id} className="glass min-w-0 overflow-hidden rounded-2xl border border-border/50">
+              <article key={trend.id} className="christmas-frost relative glass min-w-0 overflow-hidden rounded-2xl border border-border/50">
                 <div className="relative bg-secondary/40">
                   {trend.preview_url ? mediaKind === 'video' ? (
                     <div className="relative w-full overflow-hidden bg-black">
@@ -963,7 +964,7 @@ export function TrendsTab() {
         <div>
           <div className="flex items-center gap-2">
             <Flame className="h-5 w-5 text-gold" />
-            <h2 className="font-serif text-xl font-semibold text-foreground">Тренды</h2>
+            <h2 className="christmas-heading font-serif text-xl font-semibold text-foreground">Тренды</h2>
           </div>
           <p className="mt-1 max-w-xl text-sm text-muted-foreground">
             Готовые фото- и видео-шаблоны от команды NEUROMIX.
@@ -971,13 +972,13 @@ export function TrendsTab() {
         </div>
         {isAdmin ? (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          <Button type="button" size="sm" variant="secondary" onClick={() => setCategoryManagerOpen(true)}>
+          <Button type="button" size="sm" variant="secondary" className="christmas-control relative" onClick={() => setCategoryManagerOpen(true)}>
             Категории
           </Button>
           <Button
             type="button"
             size="sm"
-            className="shrink-0 bg-gold text-primary-foreground hover:bg-gold/90"
+            className="christmas-control relative shrink-0 bg-gold text-primary-foreground hover:bg-gold/90"
             disabled={submitting}
             onClick={() => {
               if (submittingRef.current) return
@@ -991,6 +992,7 @@ export function TrendsTab() {
               setIsCreateOpen((value) => !value)
             }}
           >
+            <ChristmasBow className="christmas-button-bow" />
             {isCreateOpen ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {isCreateOpen ? 'Закрыть' : 'Добавить'}
           </Button>
