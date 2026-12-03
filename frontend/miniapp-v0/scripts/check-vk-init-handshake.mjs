@@ -5,10 +5,18 @@ import vm from 'node:vm'
 
 const layoutSource = readFileSync(new URL('../app/layout.tsx', import.meta.url), 'utf8')
 
+// Fixture values for the layout's build-time interpolations.
+const seasonalHintKey = 'neuromix-seasonal-hint-v1'
+const seasonalHintTtlMs = 15 * 60 * 1000
+
 function compiledEarlyBootstrap(vkBuild) {
   const match = layoutSource.match(/const telegramBootstrapScript = `([\s\S]*?)`\n\nexport const metadata/)
   assert.ok(match, 'early bootstrap script must remain discoverable')
-  return match[1].replace("${JSON.stringify(process.env.NEXT_PUBLIC_MINIAPP_PLATFORM === 'vk')}", JSON.stringify(vkBuild)).replace("${containsAccountLink.toString()}", 'function containsAccountLink() { return false }')
+  return match[1]
+    .replace("${JSON.stringify(process.env.NEXT_PUBLIC_MINIAPP_PLATFORM === 'vk')}", JSON.stringify(vkBuild))
+    .replace('${containsAccountLink.toString()}', 'function containsAccountLink() { return false }')
+    .replace('${JSON.stringify(SEASONAL_HINT_KEY)}', JSON.stringify(seasonalHintKey))
+    .replace('${SEASONAL_HINT_TTL_MS}', String(seasonalHintTtlMs))
 }
 
 test('VK launch dismisses the native loader through VKWebAppInit before React hydration', () => {
@@ -80,8 +88,6 @@ test('Telegram launch keeps its existing ready handshake and does not initialize
   }), true)
 })
 
-
-
 test('VK pre-hydration telemetry reports only stage and pathname, never signed query', async () => {
   const sends = []
   const signedQuery = '?vk_app_id=54880352&vk_user_id=381643597&vk_ts=1794400000&sign=' + 's'.repeat(43)
@@ -97,4 +103,33 @@ test('VK pre-hydration telemetry reports only stage and pathname, never signed q
   assert.equal(sends.length, 1)
   assert.equal(sends[0].url, '/mini-app/api/client-log')
   assert.deepEqual(JSON.parse(await sends[0].blob.text()), { event: 'vk-html-ready', href: '/' })
+})
+
+test('Telegram restores the seasonal splash before hydration only for a valid cached hint', () => {
+  const now = 1_800_000_000_000
+  const cases = [
+    { name: 'fresh', expiresAt: now + seasonalHintTtlMs, enabled: true },
+    { name: 'expired', expiresAt: now, enabled: false },
+    { name: 'too far in the future', expiresAt: now + seasonalHintTtlMs + 1, enabled: false },
+  ]
+  for (const { name, expiresAt, enabled } of cases) {
+    const storage = new Map([[seasonalHintKey, JSON.stringify({ enabled: true, expiresAt })]])
+    const window = {
+      location: { hash: '', origin: 'https://neuromixbot.com', pathname: '/mini-app/', search: '' },
+      addEventListener() {},
+      setTimeout() {},
+    }
+    const localStorage = {
+      getItem: key => storage.get(key) ?? null,
+      removeItem: key => storage.delete(key),
+    }
+    vm.runInNewContext(compiledEarlyBootstrap(false), {
+      Date: { now: () => now },
+      URLSearchParams,
+      localStorage,
+      window,
+    })
+    assert.equal(window.__NEUROMIX_SEASONAL_THEME_VALUE__ === true, enabled, name)
+    assert.equal(storage.has(seasonalHintKey), enabled, name)
+  }
 })

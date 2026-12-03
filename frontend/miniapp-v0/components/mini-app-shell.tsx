@@ -66,7 +66,7 @@ function MiniAppBody({ children }: MiniAppShellProps) {
       </div>
 
       {isBootstrapping ? (
-        <MiniAppLoader seasonal={isVk ? false : state.christmasThemeEnabled} />
+        <MiniAppLoader seasonal={isVk ? false : isLocked ? undefined : state.christmasThemeEnabled} />
       ) : isLocked ? (
         <TelegramOpenGate />
       ) : (

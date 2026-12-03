@@ -534,3 +534,49 @@
 @media (prefers-reduced-motion: reduce) {
   .christmas-splash-progress-light, .christmas-media img { animation: none !important; }
 }
+
+/* Landscape is a separate full-viewport composition, not a stretched 9:16.
+   The original portrait remains byte-for-byte unchanged on narrow screens. */
+.christmas-splash-picture { display: block; }
+.christmas-splash-landscape { display: none; }
+@media (min-width: 640px) and (min-aspect-ratio: 1/1) {
+  .christmas-splash-main { isolation: isolate; overflow: hidden; }
+  .christmas-splash-landscape {
+    display: block; position: absolute; inset: 0; z-index: 0;
+    pointer-events: none; user-select: none; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 46%, #141920 0%, #080c12 60%, #05080d 100%);
+  }
+  .christmas-splash-landscape::before,
+  .christmas-splash-landscape::after {
+    content: ''; position: absolute; left: 0; right: 0;
+    pointer-events: none; background-repeat: no-repeat;
+    background-size: 100% auto;
+  }
+  .christmas-splash-landscape::before {
+    top: 0; height: min(26svh, 12vw, 220px);
+    background-image: var(--splash-landscape-top);
+    background-position: center top;
+  }
+  .christmas-splash-landscape::after {
+    bottom: 0; height: min(44svh, 22.2vw, 440px);
+    background-image: var(--splash-landscape-bottom);
+    background-position: center bottom;
+  }
+  .christmas-splash-frame {
+    width: min(78vw, 880px, 95.52svh);
+    aspect-ratio: 941 / 660;
+    z-index: 1;
+  }
+  .christmas-splash-picture,
+  .christmas-splash-reference { width: 100%; height: 100%; }
+  .christmas-splash-reference { object-fit: contain; }
+  .christmas-splash-progress {
+    top: 85.91%; height: 6.97%;
+  }
+}
+
+/* Mobile navigation keeps its own snowcap and fairy lights. Large foreground
+   ornaments must never cover feed cards, titles or touch targets. */
+@media (max-width: 639px) {
+  [data-christmas-theme="on"] .christmas-media--bottom { display: none; }
+}
