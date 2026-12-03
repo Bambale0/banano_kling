@@ -34,10 +34,13 @@ describe('Mini App video upload transport', () => {
     } })
   }
 
-  it('surfaces an HTTP upload rejection and sends the video only once', async () => {
+  it.each([
+    { kind: 'video_reference', mime: 'video/mp4', name: 'demo.mp4' },
+    { kind: 'repeat_choice_image', mime: 'image/jpeg', name: 'choice.jpg' },
+  ] as const)('does not retry a multipart HTTP rejection for $kind', async ({ kind, mime, name }) => {
     stubXhr('load')
-    const video = new File(['video'], 'demo.mp4', { type: 'video/mp4' })
-    await expect(uploadFile('video_reference', video)).rejects.toThrow('Файл слишком большой')
+    const file = new File(['bytes'], name, { type: mime })
+    await expect(uploadFile(kind, file)).rejects.toThrow('Файл слишком большой')
     expect(fetchMock.mock.calls.every(([url]) => !String(url).endsWith('/upload'))).toBe(true)
   })
 
