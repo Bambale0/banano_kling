@@ -195,7 +195,7 @@ function LiveTile({ trend, onPreview, isAdmin, className = '' }: {
       type="button"
       aria-label={'Открыть тренд ' + trend.title}
       onClick={() => onPreview(trend)}
-      className={'group relative block aspect-[3/4] min-w-0 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-secondary/40 text-left shadow-md transition-transform active:scale-[0.98] ' + className}
+      className={'christmas-frost group relative block aspect-[3/4] min-w-0 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-secondary/40 text-left shadow-md transition-transform active:scale-[0.98] ' + className}
     >
       {nearViewport ? <LivePreview trend={trend} /> : (
         <div aria-hidden="true" className="flex h-full w-full items-center justify-center bg-secondary/60">
@@ -303,7 +303,7 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
             <Button
               variant="secondary"
               size="sm"
-              className="h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
+              className="christmas-frost relative h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
               onClick={() => openCategory(row.id)}
               aria-label={'Все тренды категории ' + row.title}
             >

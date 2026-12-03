@@ -21,6 +21,7 @@ from aiohttp import web
 
 from bot import creator_tariff_display
 from bot import db as db_backend
+from bot.christmas_theme import is_christmas_theme_enabled
 from bot.config import config
 from bot.creator_tariff import VideoQuote, quote_video_for_actor
 from bot.kling4_api import catalog_entry as kling4_catalog_entry
@@ -3777,6 +3778,10 @@ async def miniapp_bootstrap(request: web.Request) -> web.Response:
             ),
             "mini_app_url": config.mini_app_url,
             "is_admin": config.is_admin(telegram_id),
+            "christmas_theme_enabled": (
+                ctx.get("platform") != "vk"
+                and await measured("christmas_theme", is_christmas_theme_enabled())
+            ),
             "astro_facts_enabled": (
                 ctx.get("platform") == "telegram"
                 and not ctx.get("webstudio_session_verified")

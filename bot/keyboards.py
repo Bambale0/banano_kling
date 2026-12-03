@@ -210,6 +210,7 @@ def get_admin_keyboard(subscription_required: bool | None = None):
     builder.button(text="🤖 ИИ-админ", callback_data="admin_ai")
     builder.button(text="📘 Инструкция ИИ", callback_data="admin_ai_help")
     builder.button(text=subscription_label, callback_data="admin_required_subscription_toggle")
+    builder.button(text="🎄 Новогоднее оформление", callback_data="admin_christmas")
     builder.button(text=f"🎞 Видео → prompt • {_video_prompt_price_label()}🍌", callback_data="video_to_prompt")
     builder.button(text="⚙️ Рассылка", callback_data="admin_broadcast")
     builder.button(text="🏠 Главное меню", callback_data="back_main")

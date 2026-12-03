@@ -4,6 +4,7 @@ import { useApp } from '@/lib/app-context'
 import { Banana, RefreshCw, Wifi } from 'lucide-react'
 import { BRAND_NAME } from '@/lib/brand'
 import { cn } from '@/lib/utils'
+import { ChristmasMedia } from './christmas-theme'
 import { isTelegramPaymentSurface } from '@/lib/web-payments'
 
 export function HeroHeader() {
@@ -20,8 +21,9 @@ export function HeroHeader() {
 
   return (
     <header className="sticky miniapp-sticky-header z-40 bg-background px-3 pb-2 pt-3 sm:px-4 lg:px-6">
-      <div className="mx-auto w-full max-w-[1180px]">
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/55 px-3 py-2.5 shadow-lg shadow-background/30">
+      <ChristmasMedia position="top" />
+      <div className="relative z-[1] mx-auto w-full max-w-[1180px]">
+        <div className="christmas-frost relative flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/55 px-3 py-2.5 shadow-lg shadow-background/30">
           <div className="min-w-0">
             <div className="truncate text-xs font-black tracking-[0.16em] text-gold">
               {BRAND_NAME}

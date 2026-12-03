@@ -70,7 +70,9 @@ jobs:
       - name: Run critical browser and iOS share flows
         env:
           ASTRO_QA_SCREENSHOTS: .qa/astro
+          CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
         run: |
+          npm test -- --runInBand components/christmas-theme.test.tsx
           mkdir -p .qa/astro
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs
@@ -89,6 +91,14 @@ jobs:
         with:
           name: astro-ui-preview
           path: frontend/miniapp-v0/.qa/astro/*.png
+          if-no-files-found: ignore
+
+      - name: Upload Christmas theme browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-theme-preview
+          path: frontend/miniapp-v0/.qa/christmas/*.png
           if-no-files-found: ignore
 
       - name: Capture locked dependency audit report

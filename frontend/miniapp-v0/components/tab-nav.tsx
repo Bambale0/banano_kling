@@ -4,6 +4,7 @@ import { useApp } from '@/lib/app-context'
 import { currentAccountPlatform } from '@/lib/account-platform'
 import { ASTRO_TAB_ID, isAstroVisible } from '@/lib/astro-access'
 import { cn } from '@/lib/utils'
+import { ChristmasMedia } from './christmas-theme'
 import { LayoutDashboard, Image, Video, Sparkles, Grid3X3, Images, Flame, UserRound } from 'lucide-react'
 
 // Same visual navigation for Telegram's common shell and VK's native actor
@@ -40,8 +41,9 @@ export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, 
   return (
     <nav aria-label="Разделы приложения" className="fixed bottom-0 left-0 right-0 z-50 px-0 sm:px-3 lg:px-4">
       <div className="mx-auto w-full max-w-[900px]">
-        <div className="glass-strong border-t border-border/50 safe-bottom sm:rounded-2xl sm:border">
-          <div className="flex items-stretch justify-around px-2 py-1 lg:px-3 lg:py-1.5">
+        <div className="glass-strong relative isolate border-t border-border/50 safe-bottom sm:rounded-2xl sm:border">
+          <ChristmasMedia position="bottom" />
+          <div className="relative z-[1] flex items-stretch justify-around px-2 py-1 lg:px-3 lg:py-1.5">
             {visibleTabs.map(tab => {
               const isActive = activeTab === tab.id
               const Icon = tab.icon
