@@ -406,69 +406,130 @@
   filter: drop-shadow(0 1px 2px #0009);
 }
 
-/* Approved Christmas splash. The loading bar is indeterminate; only actual
-   auth/bootstrap completion dismisses the screen. No fixed intro duration. */
+/* Reference fidelity: full-width transparent photography, compact floating
+   menu and a softly sculpted, irregular snowcap. Keep pointer-events off. */
+[data-christmas-theme="on"] {
+  --christmas-footer-space: 22px;
+}
+[data-christmas-theme="on"] .miniapp-sticky-header {
+  padding-top: calc(max(34px, var(--miniapp-safe-top)) + 12px);
+  background: linear-gradient(to bottom, #060a10 40%, #060a10e8 82%, #060a1000);
+}
+[data-christmas-theme="on"] .christmas-media--top {
+  left: 0; right: 0; top: 0; width: 100%; height: clamp(70px, 9vw, 150px);
+  mask-image: none; -webkit-mask-image: none; opacity: 1;
+}
+[data-christmas-theme="on"] .christmas-media--top img {
+  object-fit: fill; object-position: center top;
+}
+[data-christmas-theme="on"] .christmas-media--bottom {
+  left: 0; right: 0; bottom: 0; width: 100%;
+  height: clamp(108px, 22.2vw, 371px); transform: none;
+  mask-image: none; -webkit-mask-image: none;
+}
+[data-christmas-theme="on"] .christmas-media--bottom img { object-fit: fill; }
+[data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) {
+  max-width: 1000px;
+}
+[data-christmas-theme="on"] .christmas-nav-panel {
+  background: linear-gradient(175deg, #12171bed, #090b10f7);
+  border: 1px solid #dbaf66aa; border-radius: 40px;
+  padding-bottom: max(8px, var(--miniapp-safe-bottom));
+  background-clip: border-box;
+  box-shadow: 0 0 12px #ffc14c66, 0 0 30px #f4ba4330, inset 0 0 16px #ffbc2e13;
+}
+[data-christmas-theme="on"] .christmas-nav-panel button { border-radius: 26px; }
+[data-christmas-theme="on"] .christmas-nav-tab[aria-current="page"] {
+  background: radial-gradient(ellipse at 50% 30%, #c48b354a, #94681b1a);
+  box-shadow: inset 0 0 0 1px #e4b45c99, 0 0 13px #e6a73966;
+}
+[data-christmas-theme="on"] .christmas-header-panel {
+  border-radius: 34px; border-color: #b6905499;
+  background: linear-gradient(170deg, #101419f2, #070a0df2);
+  box-shadow: 0 0 15px #e8ab3638, inset 0 -1px 5px #fbc96938;
+}
+[data-christmas-theme="on"] .christmas-frost::after,
+[data-christmas-theme="on"] .christmas-control::after {
+  inset: -5px 0 auto; height: 23px;
+  border-radius: inherit; background: var(--christmas-snow-art) center top / 220px 23px repeat-x;
+  mask-image: none; -webkit-mask-image: none;
+  filter: drop-shadow(0 2px 2px #08101b99);
+}
+[data-christmas-theme="on"] .christmas-control::after {
+  inset: -5px 0 auto; height: 16px; background-size: 105px 16px;
+}
+[data-christmas-theme="on"] .christmas-header-panel::after,
+[data-christmas-theme="on"] .christmas-nav-panel::after {
+  inset: -10px 0 auto; height: 28px; background-size: 250px 28px;
+}
+[data-christmas-theme="on"] .christmas-frost:not(.christmas-header-panel):not(.christmas-nav-panel) {
+  border-color: #b68b3d55;
+}
+.christmas-header-bow {
+  width: 100px; height: 66px; object-fit: contain; top: -38px; z-index: 4;
+}
+.christmas-garland--nav { top: -8px; height: 24px; z-index: 3; }
+.christmas-garland--nav-bottom { top: auto; bottom: -19px; height: 28px; z-index: 3; }
+.christmas-garland--header { top: auto; bottom: -12px; height: 18px; z-index: 3; }
+.christmas-bulb { filter: drop-shadow(0 0 4px #ffbc43); }
+[data-christmas-motion="on"] .christmas-media img {
+  animation: reference-decoration-shimmer 5s ease-in-out infinite alternate;
+}
+@keyframes reference-decoration-shimmer { from { filter: brightness(.96); } to { filter: brightness(1.09); } }
+@media (min-width: 640px) {
+  [data-christmas-theme="on"] { --christmas-footer-space: 54px; }
+  [data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) {
+    margin-bottom: calc(26px + max(0px, var(--miniapp-safe-bottom)));
+  }
+  [data-christmas-theme="on"] .christmas-nav-panel { padding-bottom: 8px; }
+}
+@media (max-width: 639px) {
+  [data-christmas-theme="on"] .christmas-media--top { height: 88px; }
+  [data-christmas-theme="on"] .christmas-media--top img { object-fit: cover; }
+  [data-christmas-theme="on"] .christmas-media--bottom img { object-fit: cover; }
+  [data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) { width: calc(100% - 12px); margin-bottom: 8px; }
+  [data-christmas-theme="on"] .christmas-nav-panel { border-radius: 24px; }
+  .christmas-garland--nav-bottom { height: 16px; bottom: -10px; }
+  .christmas-header-bow { display: none; }
+}
+
+/* The approved portrait stays a single, uncropped, undistorted composition.
+   The only changed pixels are its pre-painted progress fill. Keep the live
+   indicator at the original relative coordinates; no invented percentage. */
 .christmas-splash {
   position: relative; min-height: 100svh; overflow: hidden;
   background: #070b12;
 }
 .christmas-splash-main {
   position: relative; min-height: 100svh; display: grid; place-items: center;
-  isolation: isolate;
-  padding: max(20px, var(--miniapp-safe-top)) max(16px, var(--miniapp-safe-right)) max(20px, var(--miniapp-safe-bottom)) max(16px, var(--miniapp-safe-left));
-  background: radial-gradient(ellipse at 50% 50%, #19202a55, transparent 70%);
+  background: radial-gradient(ellipse at 50% 50%, #11151d, #070b12 72%);
 }
-.christmas-splash-art {
-  position: absolute; left: 50%; width: min(100%, 840px); height: min(30svh, 380px);
-  object-fit: cover; transform: translateX(-50%); pointer-events: none; user-select: none;
-  z-index: -1;
+.christmas-splash-frame {
+  position: relative;
+  width: min(100vw, calc(100svh * 941 / 1672));
+  aspect-ratio: 941 / 1672;
+  margin: 0 auto;
+  overflow: hidden;
 }
-.christmas-splash-top {
-  top: 0; object-position: center top;
-  -webkit-mask-image: linear-gradient(#000 0%, #000 65%, transparent 100%);
-  mask-image: linear-gradient(#000 0%, #000 65%, transparent 100%);
-}
-.christmas-splash-bottom {
-  bottom: 0; object-position: center bottom;
-  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 65%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, #000 65%, transparent 100%);
-}
-.christmas-splash-content { width: min(100%, 600px); text-align: center; padding: 8px 0 3vh; }
-.christmas-splash-logo {
-  display: block; width: 100%; max-height: 31svh; object-fit: contain; margin: 0 auto;
-  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 50%, #000 65%, transparent 100%);
-  mask-image: radial-gradient(ellipse 75% 65% at 50% 50%, #000 65%, transparent 100%);
-}
-.christmas-splash-message {
-  color: #f5cc8b; font-size: clamp(14px, 4vw, 23px); font-weight: 500;
-  margin: clamp(8px, 2.2svh, 28px) 0 17px;
-  text-shadow: 0 0 14px #f4ad5266;
+.christmas-splash-reference {
+  display: block; width: 100%; height: auto; object-fit: contain;
 }
 .christmas-splash-progress {
-  position: relative; width: min(82%, 480px); height: 15px; margin: auto;
+  position: absolute; left: 16.8%; top: 60.8%; width: 66.5%; height: 2.75%;
   overflow: hidden; border: 1px solid #e8ba6e; border-radius: 999px;
-  background: #100e12; box-shadow: 0 0 14px #f7af3e33;
+  background: #0a0d13; box-shadow: 0 0 14px #f7af3e33;
 }
 .christmas-splash-progress-light {
-  position: absolute; inset: 1px auto 1px 0; width: 42%; border-radius: inherit;
-  background: linear-gradient(90deg, #9f530a, #ffc34e 54%, #fff8cc);
-  box-shadow: 0 0 12px #ffba37;
+  position: absolute; inset: 1px auto 1px 1px; width: 42%; border-radius: inherit;
+  background: radial-gradient(ellipse at 90% 50%, #fff8cc, transparent 20%),
+    linear-gradient(90deg, #9f530a, #ffc34e 54%, #fff8cc);
+  box-shadow: 0 0 12px #ffba37, inset 0 0 3px #fff3c0;
 }
 [data-christmas-motion="on"] .christmas-splash-progress-light {
   animation: splash-progress-travel 1.65s ease-in-out infinite alternate;
 }
-[data-christmas-motion="on"] .christmas-splash-logo {
-  animation: splash-golden-shimmer 2.4s ease-in-out infinite alternate;
-}
-@keyframes splash-progress-travel { from { transform: translateX(0); } to { transform: translateX(138%); } }
-@keyframes splash-golden-shimmer { from { filter: brightness(.97); } to { filter: brightness(1.15); } }
-@media (min-width: 700px) {
-  .christmas-splash-art { width: min(94%, 1080px); height: min(32svh, 380px); }
-}
-@media (max-height: 480px) {
-  .christmas-splash-logo { max-height: 26svh; }
-  .christmas-splash-content { padding: 0; }
-}
+@keyframes splash-progress-travel { from { transform: translateX(0); } to { transform: translateX(136%); } }
+.christmas-splash .christmas-snow { z-index: 1; opacity: .43; }
 @media (prefers-reduced-motion: reduce) {
-  .christmas-splash-progress-light, .christmas-splash-logo { animation: none !important; }
+  .christmas-splash-progress-light, .christmas-media img { animation: none !important; }
 }

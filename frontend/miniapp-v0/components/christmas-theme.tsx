@@ -1,7 +1,7 @@
 'use client'
 
 import {
-  createContext, useContext, useState, useSyncExternalStore,
+  createContext, useContext, useSyncExternalStore,
   type CSSProperties, type ReactNode,
 } from 'react'
 
@@ -145,7 +145,8 @@ export function ChristmasTheme({ enabled, children, className }: {
   )
   return (
     <ChristmasContext.Provider value={{ enabled, animate: enabled && animate }}>
-      <div className={className} data-christmas-theme={enabled ? 'on' : undefined}
+      <div className={className} style={enabled ? { '--christmas-snow-art': 'url("' + christmasAssetPath('reference-snow.webp') + '")' } as CSSProperties : undefined}
+        data-christmas-theme={enabled ? 'on' : undefined}
         data-christmas-motion={enabled ? (animate ? 'on' : 'off') : undefined}>
         {children}
         {enabled && <ChristmasSnow />}
@@ -154,31 +155,18 @@ export function ChristmasTheme({ enabled, children, className }: {
   )
 }
 
-function AnimatedMedia({ source, poster }: { source: string; poster: string }) {
-  const [playing, setPlaying] = useState(false)
-  return (
-    <video src={source} poster={poster} muted loop playsInline autoPlay
-      preload="none" tabIndex={-1} aria-hidden="true" disablePictureInPicture
-      data-playing={playing} onPlaying={() => setPlaying(true)}
-      onError={() => setPlaying(false)} />
-  )
-}
-
 export function ChristmasMedia({ position }: { position: 'top' | 'bottom' }) {
-  const { enabled, animate } = useContext(ChristmasContext)
+  const { enabled } = useContext(ChristmasContext)
   if (!enabled) return null
-  const poster = christmasAssetPath('christmas-' + position + '.webp')
   return (
     <div className={'christmas-media christmas-media--' + position} aria-hidden="true">
-      {/* An actual image underneath survives autoplay denial and decode failures. */}
-      <img src={poster} alt="" draggable={false} decoding="async" />
-      {animate && <AnimatedMedia source={christmasAssetPath('christmas-' + position + '.mp4')} poster={poster} />}
+      <img src={christmasAssetPath('reference-' + position + '.webp')} alt="" draggable={false} decoding="async" />
     </div>
   )
 }
 
 /** Lightweight vector ornaments, mounted only within the enabled theme. */
-export function ChristmasGarland({ position }: { position: 'header' | 'nav' }) {
+export function ChristmasGarland({ position }: { position: 'header' | 'nav' | 'nav-bottom' }) {
   const { enabled } = useContext(ChristmasContext)
   if (!enabled) return null
   return (
@@ -191,8 +179,9 @@ export function ChristmasGarland({ position }: { position: 'header' | 'nav' }) {
         const t = (x % 80) / 80
         const y = 3 + 56 * t * (1 - t)
         return <g key={i} className="christmas-bulb" style={{ animationDelay: -(i % 5) * 0.6 + 's' }}>
-          <circle cx={x} cy={y + 3} r="5" fill="#ffb629" opacity=".22" />
-          <circle cx={x} cy={y + 3} r="2" fill={i % 4 === 0 ? '#fff7d1' : '#ffc15b'} />
+          <circle cx={x} cy={y + 3} r="5.6" fill="#ffad24" opacity=".35" />
+          <circle cx={x} cy={y + 3} r="2.5" fill="#ffcf72" />
+          <circle cx={x} cy={y + 3} r="1.25" fill="#fff9dc" />
         </g>
       })}
     </svg>
@@ -202,6 +191,10 @@ export function ChristmasGarland({ position }: { position: 'header' | 'nav' }) {
 export function ChristmasBow({ className = '' }: { className?: string }) {
   const { enabled } = useContext(ChristmasContext)
   if (!enabled) return null
+  if (className === 'christmas-header-bow') {
+    return <img className={'christmas-bow ' + className} src={christmasAssetPath('reference-bells.webp')}
+      alt="" aria-hidden="true" draggable={false} />
+  }
   return <svg className={'christmas-bow ' + className} viewBox="0 0 66 44" aria-hidden="true" focusable="false">
     <path d="M28 20 18 42 32 34 39 42 38 20" fill="#a92622" stroke="#e9b65b" strokeWidth=".8" />
     <path d="M33 17 C16 -2 1 -3 3 12 S17 29 31 20 M33 17 C50 -2 65 -3 63 12 S49 29 35 20"
