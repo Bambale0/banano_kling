@@ -3,7 +3,12 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { MiniAppLoader } from './mini-app-loader'
 
 describe('seasonal loading screen', () => {
-  afterEach(() => { delete window.__NEUROMIX_SEASONAL_THEME__ })
+  afterEach(() => {
+    delete window.__NEUROMIX_SEASONAL_THEME__
+    delete window.__NEUROMIX_SEASONAL_THEME_VALUE__
+    delete window.__NEUROMIX_SEASONAL_THEME_BOOTSTRAP__
+    localStorage.removeItem('neuromix-seasonal-hint-v1')
+  })
 
   it('renders the normal loader when the seasonal setting is off', () => {
     const { container } = render(<MiniAppLoader seasonal={false} />)
@@ -29,7 +34,22 @@ describe('seasonal loading screen', () => {
   it('never waits for the optional setting or blocks the normal loader on failure', async () => {
     window.__NEUROMIX_SEASONAL_THEME__ = Promise.reject(new Error('offline'))
     render(<MiniAppLoader />)
-    expect(screen.getByText('Загружаем Mini App')).toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByRole('progressbar')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Загружаем Mini App')).toBeInTheDocument())
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('keeps the confirmed festive screen through loader remount and a failed lookup', async () => {
+    window.__NEUROMIX_SEASONAL_THEME_VALUE__ = true
+    let reject!: (reason: Error) => void
+    window.__NEUROMIX_SEASONAL_THEME__ = new Promise<boolean>((_, fail) => { reject = fail })
+    const first = render(<MiniAppLoader />)
+    expect(first.container.querySelector('[data-christmas-splash]')).toBeInTheDocument()
+    first.unmount()
+    const second = render(<MiniAppLoader />)
+    expect(second.container.querySelector('[data-christmas-splash]')).toBeInTheDocument()
+    reject(new Error('offline'))
+    await waitFor(() => expect(second.container.querySelector('[data-christmas-splash]')).toBeInTheDocument())
+    second.rerender(<MiniAppLoader seasonal={false} />)
+    expect(second.container.querySelector('[data-christmas-splash]')).toBeNull()
   })
 })

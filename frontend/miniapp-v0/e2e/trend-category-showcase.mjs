@@ -293,14 +293,20 @@ try {
       const n = nav.getBoundingClientRect()
       return { snow: snow.length, largeSnow: snow.filter(el => parseFloat(getComputedStyle(el).fontSize) >= 20).length,
         branchHeight:b.height, branchBottom:b.bottom, navBottom:n.bottom,
+        bottomDisplay:getComputedStyle(bottom).display,
         panelHeight:nav.querySelector('.christmas-nav-panel').getBoundingClientRect().height,
         topWidth:document.querySelector('.christmas-media--top').getBoundingClientRect().width, viewportWidth:innerWidth,
         viewportHeight:innerHeight, garlands:document.querySelectorAll('.christmas-garland').length }
     })
     assert.ok(decoration.snow >= minimumSnow, 'Snowfall is visibly dense: '+JSON.stringify(decoration))
     assert.ok(decoration.largeSnow >= 6, 'Large visible snow crystals')
-    assert.ok(decoration.branchHeight >= minimumBranchHeight, 'Bottom decoration is not a thin strip')
-    assert.ok(decoration.branchBottom <= decoration.viewportHeight + 1, 'Bottom decoration stays on screen')
+    if (decoration.viewportWidth < 640) {
+      assert.equal(decoration.bottomDisplay,'none','Mobile feed must not be obscured by gifts or oranges')
+      assert.equal(decoration.branchHeight,0)
+    } else {
+      assert.ok(decoration.branchHeight >= minimumBranchHeight, 'Desktop bottom decoration remains')
+      assert.ok(decoration.branchBottom <= decoration.viewportHeight + 1, 'Bottom decoration stays on screen')
+    }
     assert.ok(decoration.garlands >= 2, 'Header and navigation carry their own garlands')
     assert.ok(decoration.topWidth >= decoration.viewportWidth * .95, 'Top branches span the viewport')
     assert.ok(decoration.panelHeight <= 105, 'Nav is compact, without an empty decorative extension')
