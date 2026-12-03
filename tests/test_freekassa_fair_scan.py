@@ -109,3 +109,26 @@ async def test_cursor_schema_uses_native_ddl_on_postgres(monkeypatch):
     statement = connection.execute_native_ddl.await_args.args[0]
     assert "CREATE TABLE IF NOT EXISTS freekassa_reconcile_cursor" in statement
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [([0, "0"], "still_pending"), ([0, 1], "not_found"), ([0, None], "not_found")],
+)
+async def test_multiple_provider_attempts_keep_order_pending(monkeypatch, statuses, expected):
+    from unittest.mock import AsyncMock
+
+    user = await database.get_or_create_user(12345)
+    await insert_orders(user.id, 0, 1)
+    current = FreeKassaService()
+    current.api_enabled = True
+    orders = [
+        {"merchant_order_id": "freekassa-0", "fk_order_id": i, "status": status}
+        for i, status in enumerate(statuses, start=1)
+    ]
+    monkeypatch.setattr(current, "_api_post", AsyncMock(return_value={"orders": orders}))
+    complete = AsyncMock()
+    rows = await current.poll_pending_transactions(rotate_history=False, complete_order=complete)
+    assert rows[0]["action"] == expected
+    complete.assert_not_awaited()
