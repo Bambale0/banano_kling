@@ -774,12 +774,14 @@ function shouldPreferJsonUpload(
     return false
   }
   const userAgent = navigator.userAgent
-  const isAppleMobile = /iPhone|iPad|iPod/i.test(userAgent)
-  // Large trend previews on iOS can fail in native multipart; keep other limits unchanged.
-  const maxBytes = isAppleMobile && fileKind === 'trend_video_preview'
-    ? IOS_TREND_PREVIEW_JSON_MAX_BYTES
-    : TELEGRAM_JSON_UPLOAD_MAX_BYTES
-  return file.size <= maxBytes && (isAppleMobile || /Telegram-Android/i.test(userAgent))
+  // Only iOS trend previews use the higher limit; other transports stay unchanged.
+  if (fileKind === 'trend_video_preview' && /iPhone|iPad|iPod/i.test(userAgent)) {
+    return file.size <= IOS_TREND_PREVIEW_JSON_MAX_BYTES
+  }
+  if (file.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
+    return false
+  }
+  return /iPhone|iPad|iPod|Telegram-Android/i.test(userAgent)
 }
 
 async function uploadFileAsJson(
