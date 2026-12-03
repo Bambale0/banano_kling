@@ -1,3 +1,9 @@
+## 2026-12-03 — responsive landscape Christmas loading screen
+
+- User confirmed production Christmas appearance but reported that laptop loading remains a narrow 9:16 portrait. Previous CSS intentionally constrained the same portrait to viewport height.
+- Preserve the approved portrait asset unchanged. At widths ≥640px and aspect ratio ≥1, select a 941×660 feathered crop of the approved gold logo, caption and bar; fill the entire viewport with the existing alpha-edged fir and ornament artwork, while keeping the center ratio and actual indeterminate loading bar aligned. No duplicate progressbars, artificial delay, new API, or authentication changes. The extra WebP is 44,104 bytes; portrait browsers retain their existing image source. Existing theme toggle and reduced-motion behavior remain authoritative.
+- Regression-first commit `91e6247a37a7c837cf5d67884d46a61519dd0902`: check full viewport coverage, correct selected source, exact bar alignment, no clipping/overflow at 1280×900, 1366×768, 1920×1080 and 1024×768; restore portrait and verify its original geometry. CI screenshots for each landscape viewport. Production visual validation remains required.
+
 ## 2026-12-03 — match approved Christmas artwork, not a reconstruction
 
 - Production baseline `1718b2feb82617d84f6d24898c9ebb6eb13b69b0`; user reported desktop rectangles, plastic snow strips and mismatched loader. Verified the previous #758 is deployed and the public flag is true.
