@@ -184,11 +184,12 @@ export function ChristmasGarland({ position }: { position: 'header' | 'nav' }) {
   return (
     <svg className={'christmas-garland christmas-garland--' + position}
       viewBox="0 0 480 36" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-      <path d="M0 3 Q40 31 80 3 T160 3 T240 3 T320 3 T400 3 T480 3"
+      <path d="M0 3 Q40 31 80 3 Q120 31 160 3 Q200 31 240 3 Q280 31 320 3 Q360 31 400 3 Q440 31 480 3"
         fill="none" stroke="#9e7439" strokeWidth="1.4" />
       {Array.from({ length: 24 }, (_, i) => {
         const x = 10 + i * 20
-        const y = 3 + 14 * Math.sin(Math.PI * (x % 80) / 80)
+        const t = (x % 80) / 80
+        const y = 3 + 56 * t * (1 - t)
         return <g key={i} className="christmas-bulb" style={{ animationDelay: -(i % 5) * 0.6 + 's' }}>
           <circle cx={x} cy={y + 3} r="5" fill="#ffb629" opacity=".22" />
           <circle cx={x} cy={y + 3} r="2" fill={i % 4 === 0 ? '#fff7d1' : '#ffc15b'} />

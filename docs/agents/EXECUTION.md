@@ -1,3 +1,10 @@
+## 2026-12-03 — Christmas theme visual follow-up
+
+- Baseline production `ad7c65b4e3a6850afcaac2d98b77142dfe2a57b6`; user screenshot confirms enabled theme with abrupt upper media edge, thin footer and sparse snowfall. User approved richer festive visual concept. Root causes: bottom crop 24–68 px and 12 small particles, limited opt-in frost classes.
+- Changes: larger full-width lower media outside the nav panel, safe-area footer reserve and main scroll padding, feathered upper branch, 32 mobile/64 desktop particles with larger snowflakes, SVG garlands, hat and bows, softer frost, gold outlines on header/selected navigation and targeted trend/admin/studio buttons. No new raster/video downloads, backend or business changes; existing global admin toggle and motion fallback preserved.
+- Test-first commit `974c22a2bab7aff8bc80b290d883e45496b258dd`: browser geometry/density, two garlands and actual navigation hit-testing on mobile and desktop. Existing CI checks static posters, video response, disabled/reduced motion and real trend dialogs; upload screenshot artifacts for review. No bypass of protected merge/deploy. Visual acceptance on physical Telegram devices remains pending until verified.
+- Rollback: existing admin theme off, or protected revert. No migration or paid actions.
+
 ## 2026-12-03 — seasonal Christmas visuals in NEUROMIX
 
 - Baseline `b11e5f86533ed4922474187d70e56228b28e7f0f`; public Mini App revision matches baseline, backend health returned `status: ok` and S3. Scope: Telegram and authenticated browser Mini App shell only, not VK, login or separate landing page. Use existing theme tokens and safe-area geometry, no layout reflow, no payment, generation, media-storage or account changes.

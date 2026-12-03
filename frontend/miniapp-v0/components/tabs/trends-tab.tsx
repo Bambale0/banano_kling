@@ -1,5 +1,6 @@
 'use client'
 
+import { ChristmasBow } from '../christmas-theme'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -991,6 +992,7 @@ export function TrendsTab() {
               setIsCreateOpen((value) => !value)
             }}
           >
+            <ChristmasBow className="christmas-button-bow" />
             {isCreateOpen ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {isCreateOpen ? 'Закрыть' : 'Добавить'}
           </Button>
