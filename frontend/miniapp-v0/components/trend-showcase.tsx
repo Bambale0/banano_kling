@@ -303,7 +303,7 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
             <Button
               variant="secondary"
               size="sm"
-              className="h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
+              className="christmas-frost relative h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
               onClick={() => openCategory(row.id)}
               aria-label={'Все тренды категории ' + row.title}
             >

@@ -286,7 +286,10 @@ jobs:
 
       - name: Run critical browser E2E flows
         id: browser_e2e
+        env:
+          CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
         run: |
+          npm test -- --runInBand components/christmas-theme.test.tsx
           node e2e/landing-login.mjs
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs
@@ -304,6 +307,14 @@ jobs:
           node e2e/bot-start-genjutsu.mjs
           node e2e/creator-tariff.mjs
           node e2e/kling4.mjs
+
+      - name: Upload Christmas theme browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-theme-preview
+          path: frontend/miniapp-v0/.qa/christmas/*.png
+          if-no-files-found: ignore
 
       - name: Record Mini App E2E result
         id: result

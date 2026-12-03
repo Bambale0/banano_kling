@@ -3,7 +3,7 @@
 // Tests mobile carousels, paginated folder, lazy muted video and private repeat UI.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { chromium, devices } from 'playwright'
 
 const port = 4328
@@ -84,6 +84,7 @@ try {
       if(url.pathname.endsWith('/bootstrap')){
         bootstrapRequests += 1
         body={ok:true, telegram_id:1601, first_name:'QA', credits:220, is_admin:adminMode,
+          christmas_theme_enabled:true,
           telegram_chat_available:true, telegram_bot_start_required:false, bot_username:'qa_bot',
           mini_app_url:base+'/mini-app/', image_models:[{id:'banana_pro',label:'Nano Banana Pro',ratios:['1:1'], qualities:['2K'], max_references:8,costs:{}}],
           video_models:[{id:'seedance_2_5',label:'Seedance 2.5', supports:['imgtxt'], ratios:['9:16'],durations:[10],costs:{}}],
@@ -165,12 +166,49 @@ try {
   const noExtension=page.getByRole('button',{name:'Открыть тренд Видео без расширения'}).first()
   assert.equal(await noExtension.locator('video').count(),0)
   const initialViewport = page.viewportSize()
+  // Verify real exported seasonal files, no interception of controls, and
+  // a static visual fallback on mobile and desktop with reduced motion.
+  await page.locator('[data-christmas-theme="on"]').waitFor()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.waitForFunction(() => document.querySelector('[data-christmas-motion="off"]')
+    && document.querySelectorAll('.christmas-media video').length === 0)
+  const seasonalImages = page.locator('.christmas-media img')
+  assert.equal(await seasonalImages.count(), 2)
+  for (const image of await seasonalImages.all()) {
+    await image.evaluate(img => img.decode())
+    assert.equal(await image.evaluate(img => img.naturalWidth), 960)
+  }
+  for (const name of ['christmas-top.mp4','christmas-bottom.mp4']) {
+    const response = await context.request.get(base+'/mini-app/seasonal/christmas/'+name)
+    assert.equal(response.status(), 200, 'Export contains '+name)
+    assert.match(response.headers()['content-type'], /video\/mp4/)
+    assert.ok((await response.body()).length < 320000, 'Seasonal video is bounded')
+  }
+  for (const layer of await page.locator('.christmas-media, .christmas-snow').all()) {
+    assert.equal(await layer.evaluate(el => getComputedStyle(el).pointerEvents), 'none')
+  }
+  assert.equal(await live.evaluate(el => getComputedStyle(el, '::after').content), '""')
+  const qa = process.env.CHRISTMAS_QA_SCREENSHOTS
+  if (qa) mkdirSync(qa, { recursive:true })
   await page.setViewportSize({ width: 375, height: 640 })
   // Simulate an Android Telegram fullscreen header and device navigation area.
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--tg-content-safe-area-inset-top', '80px')
     document.documentElement.style.setProperty('--tg-safe-area-inset-bottom', '28px')
   })
+  if (qa) await page.screenshot({path:qa+'/christmas-mobile.png', animations:'disabled'})
+  await page.setViewportSize({width:1280,height:900})
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('--tg-content-safe-area-inset-top')
+    document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
+  })
+  if (qa) await page.screenshot({path:qa+'/christmas-desktop.png', animations:'disabled'})
+  await page.setViewportSize({width:375,height:640})
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--tg-content-safe-area-inset-top','80px')
+    document.documentElement.style.setProperty('--tg-safe-area-inset-bottom','28px')
+  })
+  await page.emulateMedia({reducedMotion:'no-preference'})
   await live.click()
   const portraitDialog = page.getByRole('dialog')
   assert.match(await portraitDialog.locator('video').getAttribute('src'),/motion\.mp4/)
