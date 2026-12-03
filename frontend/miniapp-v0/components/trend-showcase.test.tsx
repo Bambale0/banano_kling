@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { TrendShowcase } from './trend-showcase'
 import type { ShowcaseCategory, ShowcaseTrend } from '@/lib/trend-catalog-api'
 
@@ -71,7 +71,7 @@ describe('Trend showcase portrait 9:16 Telegram layout', () => {
     expect(dialog).toHaveClass('miniapp-trend-preview-dialog')
     const header = dialog.querySelector('[data-testid="trend-preview-header"]')
     const scroller = dialog.querySelector('[data-testid="trend-preview-scroll-region"]')
-    expect(header).toContainElement(screen.getByText('Этот вайб 😍😍😍'))
+    expect(header).toContainElement(within(dialog).getByText('Этот вайб 😍😍😍'))
     expect(scroller).toContainElement(dialog.querySelector('video'))
     expect(scroller).toContainElement(screen.getByRole('button', { name: /Повторить/ }))
     expect(scroller).toContainElement(screen.getByRole('button', { name: 'Поделиться трендом' }))
@@ -118,6 +118,45 @@ describe('Trend showcase S3 preview performance', () => {
     expect(container.querySelector('video')).toBeNull()
   })
 
+  it('plays the compact MP4 when the trend has no JPG cover, without using the original in the grid', () => {
+    const play = jest.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const compact = '/uploads/trend-previews/live/' + 'b'.repeat(32) + '.mp4'
+    const { unmount } = show({ ...trend(10, original), preview_video_url: compact })
+    try {
+      const card = screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 10' })
+      const video = card.querySelector('video')!
+      expect(card.querySelector('img')).toBeNull()
+      expect(video.src).toBe(new URL(compact + '#t=0.001', window.location.origin).href)
+      expect(video).not.toHaveAttribute('poster')
+      expect(video.muted).toBe(true)
+      expect(video).toHaveClass('opacity-0')
+      expect(play).toHaveBeenCalled()
+      fireEvent.playing(video)
+      expect(video).toHaveClass('opacity-100')
+      fireEvent.error(video)
+      expect(card.querySelector('video')).toBeNull()
+      expect(card).toBeInTheDocument()
+    } finally {
+      unmount()
+      play.mockRestore()
+      pause.mockRestore()
+    }
+  })
+
+  it('keeps the compact MP4 when its optional JPG fails to load', () => {
+    const compact = '/uploads/trend-previews/live/' + 'c'.repeat(32) + '.mp4'
+    show({ ...trend(11, original, videoPoster), preview_video_url: compact })
+    const card = screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 11' })
+    const video = card.querySelector('video')!
+    fireEvent.error(card.querySelector('img')!)
+    expect(card.querySelector('img')).toBeNull()
+    expect(card.querySelector('video')).toBe(video)
+    expect(video).not.toHaveAttribute('poster')
+    fireEvent.playing(video)
+    expect(video).toHaveClass('opacity-100')
+  })
+
   it('uses tiny image thumbnails in grid but original in full-screen dialog', () => {
     show(trend(3, imageOriginal, imageThumbnail))
     const card = screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 3' })
@@ -161,7 +200,7 @@ describe('Trend showcase S3 preview performance', () => {
       ...trend(12, original, videoPoster),
       preview_video_url: '/uploads/trend-previews/live/' + 'a'.repeat(32) + '.mp4',
     }
-    const { container } = show(item)
+    show(item)
     const card = screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 12' })
     const live = card.querySelector('video')
     expect(live).toBeInTheDocument()
@@ -175,7 +214,6 @@ describe('Trend showcase S3 preview performance', () => {
     fireEvent.click(card)
     expect(screen.getByRole('dialog').querySelector('video')?.getAttribute('src'))
       .toContain('/uploads/feed/original.mp4#t=0.001')
-    expect(container.querySelectorAll('video').length).toBeGreaterThan(0)
   })
 
   it('always uses same-origin poster even if a legacy API includes a signed URL', () => {

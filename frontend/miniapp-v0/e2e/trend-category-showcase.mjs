@@ -19,15 +19,17 @@ const photo = {
   generation_settings:{kind:'image', ratio:'1:1', preview_type:'image',
     reference_count:1, user_fields:[{key:'Возраст',label:'Возраст',type:'number',required:true,max_length:160}]}
 }
+const compactVideo = '/uploads/trend-previews/live/' + 'a'.repeat(32) + '.mp4'
 const video = {
   ...photo, id: 1402, title:'Живое видео', category:'video',
   tags:['trend','trend-video'], preview_url:'/uploads/motion.mp4', repeat_cost:14,
+  preview_video_url:compactVideo, preview_poster_url:null,
   generation_settings:{kind:'video',ratio:'9:16',preview_type:'video',reference_count:1},
   badge:'new'
 }
 const legacyVideo = {
   ...video, id:1404, title:'Видео без расширения',
-  preview_url:'/uploads/legacy-video?auth=synthetic',
+  preview_url:'/uploads/legacy-video?auth=synthetic', preview_video_url:undefined,
   generation_settings:{kind:'video', ratio:'9:16', reference_count:1},
   badge:undefined
 }
@@ -36,6 +38,7 @@ let privatePrompt = "Use @Image1 in a garden"
 let contentRevision = "v1"
 let legacyPromptRequests = 0
 let catalogRequests = 0
+let fullVideoRequests = 0
 let releaseCatalogRetry
 const catalogRetry = new Promise(resolve => { releaseCatalogRetry = resolve })
 let bootstrapRequests = 0
@@ -77,8 +80,12 @@ try {
     const url=new URL(route.request().url())
     if(url.pathname.endsWith('/telegram-web-app.js'))
       return route.fulfill({contentType:'application/javascript',body:'// test fixture'})
-    if(url.pathname.endsWith('/uploads/motion.mp4') || url.pathname.endsWith('/uploads/legacy-video'))
+    if(url.pathname === compactVideo)
       return route.fulfill({contentType:'video/mp4',body:readFileSync('e2e/fixtures/seedance25-source.mp4')})
+    if(url.pathname.endsWith('/uploads/motion.mp4') || url.pathname.endsWith('/uploads/legacy-video')){
+      fullVideoRequests += 1
+      return route.fulfill({contentType:'video/mp4',body:readFileSync('e2e/fixtures/seedance25-source.mp4')})
+    }
     if(url.pathname.endsWith('/uploads/photo.jpg'))
       return route.fulfill({contentType:'image/jpeg',body:Buffer.from([255,216,255,224,0,16,74,70,73,70])})
     if(url.pathname.includes('/mini-app/api/')){
@@ -207,8 +214,13 @@ try {
   // Deliberately keep admin metrics in the fixture to exercise stale-response defence.
   assert.doesNotMatch(await live.innerText(),/328 повторов/, 'Viewer tiles must hide private repeat counts')
   assert.equal(await page.getByLabel(/Успешных повторов/).count(),0)
-  // Grid never fetches full original videos, including extensionless media.
-  assert.equal(await live.locator('video').count(),0)
+  // A real compact clip plays even without a JPG, but the grid never fetches the source.
+  await live.scrollIntoViewIfNeeded()
+  const clip = live.locator('video.opacity-100')
+  await clip.waitFor()
+  assert.equal(await clip.getAttribute('poster'),null)
+  assert.equal(await clip.evaluate(el => el.src),new URL(compactVideo+'#t=0.001',base).href)
+  assert.equal(fullVideoRequests,0,'The grid must not fetch full original videos')
   const noExtension=page.getByRole('button',{name:'Открыть тренд Видео без расширения'}).first()
   assert.equal(await noExtension.locator('video').count(),0)
   const initialViewport = page.viewportSize()

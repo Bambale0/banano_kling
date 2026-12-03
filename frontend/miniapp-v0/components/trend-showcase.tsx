@@ -53,7 +53,8 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
   const livePreview = trend.preview_video_url
     ? normalizeMiniAppMediaUrl(trend.preview_video_url)
     : (/\/uploads\/trend-previews\//.test(preview) ? preview : '')
-  const canAutoPlay = video && Boolean(poster) && Boolean(livePreview)
+  // A poster is a fallback frame, not a prerequisite for the compact clip.
+  const canAutoPlay = video && Boolean(livePreview)
     && /\/uploads\/trend-previews\//.test(livePreview)
 
   useEffect(() => {
