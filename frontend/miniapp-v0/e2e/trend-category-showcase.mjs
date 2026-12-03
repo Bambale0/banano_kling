@@ -39,6 +39,8 @@ let catalogRequests = 0
 let releaseCatalogRetry
 const catalogRetry = new Promise(resolve => { releaseCatalogRetry = resolve })
 let bootstrapRequests = 0
+let releaseInitialBootstrap
+const initialBootstrap = new Promise(resolve => { releaseInitialBootstrap = resolve })
 let videoUploads = 0
 let recentTasks = []
 let adminMode = false
@@ -81,8 +83,11 @@ try {
       return route.fulfill({contentType:'image/jpeg',body:Buffer.from([255,216,255,224,0,16,74,70,73,70])})
     if(url.pathname.includes('/mini-app/api/')){
       let body={ok:true}
-      if(url.pathname.endsWith('/bootstrap')){
+      if(url.pathname.endsWith('/seasonal-theme')){
+        body={christmas_theme_enabled:true}
+      }else if(url.pathname.endsWith('/bootstrap')){
         bootstrapRequests += 1
+        if(bootstrapRequests === 1) await initialBootstrap
         body={ok:true, telegram_id:1601, first_name:'QA', credits:220, is_admin:adminMode,
           christmas_theme_enabled:true,
           telegram_chat_available:true, telegram_bot_start_required:false, bot_username:'qa_bot',
@@ -140,7 +145,17 @@ try {
     if(url.origin===base) return route.continue()
     return route.abort()
   })
-  await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'networkidle'})
+  await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'domcontentloaded'})
+  const splash=page.locator('[data-christmas-splash]')
+  await splash.waitFor()
+  const splashImages=splash.locator('img')
+  assert.equal(await splashImages.count(),3)
+  for(const image of await splashImages.all()) await image.evaluate(img=>img.decode())
+  assert.equal(await splash.getByRole('progressbar').getAttribute('aria-valuenow'),null,'Indeterminate loading must not fabricate percentage')
+  const splashQa=process.env.CHRISTMAS_QA_SCREENSHOTS
+  if(splashQa){mkdirSync(splashQa,{recursive:true});await page.screenshot({path:splashQa+'/christmas-loader.png'})}
+  releaseInitialBootstrap()
+  await splash.waitFor({state:'detached'})
   // A failed catalog transport must release the spinner and permit retry.
   await page.getByRole('button',{name:'Повторить загрузку трендов'}).waitFor()
   assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0,
