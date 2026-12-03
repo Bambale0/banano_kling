@@ -18,6 +18,20 @@ const TREND_PREVIEW_CHUNK_BYTES = 1024 * 1024
 const TREND_PREVIEW_REQUEST_TIMEOUT_MS = 30_000
 
 class TrendPreviewRequestTimeout extends Error {}
+class TrendPreviewFinalizationPending extends Error {}
+
+interface TrendPreviewRetryPolicy {
+  chunk_retries: number
+  retry_delay_ms: number
+  finalization_budget_ms: number
+}
+
+function validTrendPreviewPolicy(value?: TrendPreviewRetryPolicy): value is TrendPreviewRetryPolicy {
+  const within = (n: unknown, min: number, max: number) =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max
+  return Boolean(value && within(value.chunk_retries, 1, 5) && within(value.retry_delay_ms, 250, 5000)
+    && within(value.finalization_budget_ms, 120_000, 900_000))
+}
 // Match the existing Mini App media budget, per request rather than per file.
 // A large file may need many chunks; completed chunks must not exhaust its next request.
 export const WAN3_PRIME_MEDIA_TIMEOUT_MS = 900_000
@@ -116,6 +130,7 @@ export interface Wan3PrimeUploadInitResponse {
   upload_id: string
   chunk_size: number
   expires_at?: string | null
+  retry_policy?: TrendPreviewRetryPolicy
 }
 
 export interface Wan3PrimeUploadCompleteResponse {
@@ -270,11 +285,13 @@ interface PendingWanUpload {
   filename: string
   size: number
   content_type: string
-  phase: 'initializing' | 'known'
+  phase: 'initializing' | 'known' | 'finalizing'
+  retry_policy?: TrendPreviewRetryPolicy
 }
 interface UploadScope { key: string; storageKey?: string }
 const pendingUploads = new Map<string, PendingWanUpload>()
 const activeUploads = new Set<string>()
+const finalizingTrendFiles = new WeakMap<File, string>()
 
 export class Wan3PrimeUploadCleanupError extends Error {
   constructor() {
@@ -313,7 +330,7 @@ function previousUpload(scope: UploadScope): PendingWanUpload | undefined {
     const saved = JSON.parse(sessionStorage.getItem(scope.storageKey) || 'null')
     if (saved && /^[a-f0-9]{32}$/.test(saved.upload_id) && ['image', 'video', 'audio', 'file', 'trend_video_preview'].includes(saved.kind)
       && typeof saved.filename === 'string' && typeof saved.content_type === 'string'
-      && Number.isSafeInteger(saved.size) && saved.size > 0 && ['initializing', 'known'].includes(saved.phase)) {
+      && Number.isSafeInteger(saved.size) && saved.size > 0 && ['initializing', 'known', 'finalizing'].includes(saved.phase)) {
       pendingUploads.set(scope.key, saved)
       return saved
     }
@@ -321,15 +338,15 @@ function previousUpload(scope: UploadScope): PendingWanUpload | undefined {
 }
 
 function initializeUpload(pending: PendingWanUpload, initData: string) {
-  const { phase: _phase, ...payload } = pending
+  const { upload_id, kind, filename, size, content_type } = pending
+  const payload = { upload_id, kind, filename, size, content_type }
   // Do not bind init to the UI abort signal: capture its reservation before cancelling.
   // The per-request deadline still bounds a lost response. The chosen ID is durable.
-  const trend = pending.kind === 'trend_video_preview'
-  const start = () => mediaRequest(
+  const trend = kind === 'trend_video_preview'
+  return mediaRequest(
     signal => wan3PostJson<Wan3PrimeUploadInitResponse>('upload/init', payload, signal, initData, trend),
     undefined, trend ? TREND_PREVIEW_REQUEST_TIMEOUT_MS : undefined,
   )
-  return trend ? retryTrendPreviewRequest(start) : start()
 }
 
 function uploadConflict(error: unknown): boolean {
@@ -485,19 +502,44 @@ function chunkToBase64(chunk: Blob, signal: AbortSignal): Promise<string> {
 // Parent lifecycle wires these routes to owned media validation/storage.
 type UploadProgress = (uploadedBytes: number, totalBytes: number) => void
 
-async function retryTrendPreviewRequest<T>(send: () => Promise<T>, signal?: AbortSignal, allowAssembly = false): Promise<T> {
+function transientTrendPreviewError(error: unknown): boolean {
+  return error instanceof TypeError || error instanceof TrendPreviewRequestTimeout
+    || (error instanceof Wan3PrimeApiError && (error.status === 408 || error.status === 499 || error.status >= 500))
+}
+
+async function retryTrendPreviewChunk<T>(send: () => Promise<T>, policy: TrendPreviewRetryPolicy, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     try {
       return await send()
     } catch (error) {
-      const transient = error instanceof TypeError || error instanceof TrendPreviewRequestTimeout
-        || (error instanceof Wan3PrimeApiError && (error.status === 408 || error.status === 499
-          || error.status >= 500 || (allowAssembly && error.status === 409)))
-      if (!transient || attempt >= 3 || signal?.aborted) throw error
-      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 750))
+      if (!transientTrendPreviewError(error) || attempt >= policy.chunk_retries || signal?.aborted) throw error
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * policy.retry_delay_ms))
     }
   }
+}
+
+async function finishTrendPreview(pending: PendingWanUpload, file: File, initData: string, signal?: AbortSignal): Promise<UploadedFile> {
+  const policy = pending.retry_policy
+  if (!validTrendPreviewPolicy(policy)) throw new Error('Invalid trend preview retry policy')
+  const deadline = Date.now() + policy.finalization_budget_ms
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    try {
+      // The same completed session is safe to query again if its response was lost.
+      const completed = await mediaRequest(activeSignal => wan3PostJson<Wan3PrimeUploadCompleteResponse>(
+        'upload/complete', { upload_id: pending.upload_id }, activeSignal, initData, true,
+      ), signal, Math.min(100_000, Math.max(1, deadline - Date.now())))
+      if (!completed.url || completed.kind !== 'video') throw new Error('Invalid trend preview response')
+      return { ...uploadedFileFromWan3(file, completed), source: 'miniapp_trend' }
+    } catch (error) {
+      const assembling = error instanceof Wan3PrimeApiError && error.status === 409 && error.code === 'upload_finalizing'
+      if ((!assembling && !transientTrendPreviewError(error)) || signal?.aborted) throw error
+      const delay = Math.min(policy.retry_delay_ms * 4, deadline - Date.now())
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+    }
+  }
+  throw new TrendPreviewFinalizationPending()
 }
 
 export function uploadWan3PrimeReference(kind: Wan3PrimeUploadKind, file: File, signal?: AbortSignal, onProgress?: UploadProgress): Promise<UploadedFile> {
@@ -514,6 +556,9 @@ export async function uploadTrendPreviewVideo(file: File, signal?: AbortSignal, 
     }
     if (error instanceof Wan3PrimeApiError && error.status === 401) {
       throw new MediaUploadError('Откройте Mini App заново из Telegram.')
+    }
+    if (error instanceof TrendPreviewFinalizationPending) {
+      throw new MediaUploadError('Сервер ещё сохраняет промо-видео. Кнопка повтора проверит эту загрузку без отправки файла заново.')
     }
     throw new MediaUploadError('Не удалось сохранить промо-видео. Можно повторить загрузку без повторного выбора файла.')
   }
@@ -539,7 +584,21 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
     if (kind === 'image') file = await prepareWan3Image(file, signal)
     stage = 'cleanup'
     const previous = previousUpload(scope)
-    if (previous) await releaseUpload(scope, previous, initData)
+    if (trend && previous?.phase === 'finalizing') {
+      if (finalizingTrendFiles.get(file) === previous.upload_id && validTrendPreviewPolicy(previous.retry_policy)) {
+        pending = previous
+        stage = 'complete'
+        onProgress?.(file.size, file.size)
+        const uploaded = await finishTrendPreview(previous, file, initData, signal)
+        rememberUpload(scope, null)
+        finalizingTrendFiles.delete(file)
+        return uploaded
+      }
+      // A replacement may be chosen while the old file is still finishing.
+      // Let the server reconcile or expire the old upload; don't cancel it.
+    } else if (previous) {
+      await releaseUpload(scope, previous, initData)
+    }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     stage = 'init'
     const contentType = file.type || 'application/octet-stream'
@@ -551,7 +610,10 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
     if (init.upload_id !== pending.upload_id) throw new Error('Сервер вернул другую сессию загрузки.')
     pending.phase = 'known'; rememberUpload(scope, pending)
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    if (trend && init.chunk_size !== TREND_PREVIEW_CHUNK_BYTES) throw new Error('Сервер не поддерживает загрузку промо-видео по частям.')
+    const trendPolicy = trend && validTrendPreviewPolicy(init.retry_policy) ? init.retry_policy : undefined
+    if (trend && (init.chunk_size !== TREND_PREVIEW_CHUNK_BYTES || !trendPolicy)) {
+      throw new Error('Сервер не поддерживает загрузку промо-видео по частям.')
+    }
     const chunkSize = Number.isFinite(init.chunk_size) && init.chunk_size > 0 ? init.chunk_size : WAN3_PRIME_CHUNK_BYTES
     const total = Math.ceil(file.size / chunkSize)
     let jsonChunks = preferJsonChunks()
@@ -563,8 +625,8 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
         const chunk_base64 = await chunkToBase64(chunk, activeSignal)
         return wan3PostJson<{ ok: true }>('upload/chunk', { upload_id: init.upload_id, index, total, chunk_base64 }, activeSignal, initData, trend)
       }, signal, trend ? TREND_PREVIEW_REQUEST_TIMEOUT_MS : undefined)
-      if (trend) {
-        await retryTrendPreviewRequest(sendJsonChunk, signal)
+      if (trendPolicy) {
+        await retryTrendPreviewChunk(sendJsonChunk, trendPolicy, signal)
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
         onProgress?.(Math.min(file.size, (index + 1) * chunkSize), file.size)
         continue
@@ -606,15 +668,22 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
     }
 
     stage = 'complete'
-    const finalize = () => mediaRequest(activeSignal => wan3PostJson<Wan3PrimeUploadCompleteResponse>('upload/complete', {
+    if (trendPolicy) {
+      pending.phase = 'finalizing'
+      pending.retry_policy = trendPolicy
+      rememberUpload(scope, pending)
+      finalizingTrendFiles.set(file, pending.upload_id)
+      const uploaded = await finishTrendPreview(pending, file, initData, signal)
+      rememberUpload(scope, null)
+      finalizingTrendFiles.delete(file)
+      return uploaded
+    }
+    const completed = await mediaRequest(activeSignal => wan3PostJson<Wan3PrimeUploadCompleteResponse>('upload/complete', {
       upload_id: init.upload_id,
-    }, activeSignal, initData, trend), signal, trend ? 100_000 : undefined)
-    const completed = await (trend ? retryTrendPreviewRequest(finalize, signal, true) : finalize())
-    if (trend && (!completed.url || completed.kind !== 'video')) throw new Error('Промо-видео не сохранилось.')
+    }, activeSignal, initData), signal)
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     rememberUpload(scope, null)
-    const uploaded = uploadedFileFromWan3(file, completed)
-    return trend ? { ...uploaded, source: 'miniapp_trend' } : uploaded
+    return uploadedFileFromWan3(file, completed)
   } catch (error) {
     if (stage !== 'read' && !(error instanceof Error && error.name === 'AbortError')) {
       sendMiniAppClientLog?.('wan3-upload-error', {
@@ -625,6 +694,10 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
       })
     }
     if (pending) {
+      if (pending.phase === 'finalizing') {
+        if (error instanceof TrendPreviewFinalizationPending || signal?.aborted) throw error
+        finalizingTrendFiles.delete(file)
+      }
       if (pending.phase === 'initializing' && (rejectedBeforeReservation(error)
         || (trend && error instanceof Wan3PrimeApiError && [401, 403].includes(error.status)))) {
         rememberUpload(scope, null)
