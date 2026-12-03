@@ -574,3 +574,9 @@
     top: 85.91%; height: 6.97%;
   }
 }
+
+/* Mobile navigation keeps its own snowcap and fairy lights. Large foreground
+   ornaments must never cover feed cards, titles or touch targets. */
+@media (max-width: 639px) {
+  [data-christmas-theme="on"] .christmas-media--bottom { display: none; }
+}

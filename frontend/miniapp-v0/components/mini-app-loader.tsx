@@ -1,7 +1,8 @@
 'use client'
 
 import { LoaderCircle, Send } from 'lucide-react'
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useSyncExternalStore, type CSSProperties } from 'react'
+import { getSeasonalSnapshot, subscribeSeasonal, getServerSeasonalSnapshot } from '@/lib/seasonal-launch'
 import { ChristmasTheme, christmasAssetPath } from './christmas-theme'
 import { BRAND_NAME } from '@/lib/brand'
 
@@ -35,16 +36,15 @@ function ChristmasSplash({ detail }: { detail: string }) {
 export function MiniAppLoader({ seasonal, detail = 'Получаем данные Telegram' }: {
   seasonal?: boolean; detail?: string
 } = {}) {
-  const [earlySeasonal, setEarlySeasonal] = useState(false)
-  useEffect(() => {
-    if (seasonal !== undefined) return
-    let mounted = true
-    window.__NEUROMIX_SEASONAL_THEME__?.then(value => {
-      if (mounted) setEarlySeasonal(value === true)
-    }, () => {
-      if (mounted) setEarlySeasonal(false)
-    })
-    return () => { mounted = false }
+  const earlySeasonal = useSyncExternalStore(subscribeSeasonal, getSeasonalSnapshot, getServerSeasonalSnapshot)
+  const enabled = seasonal ?? earlySeasonal
+  if (enabled === true) return <ChristmasSplash detail={detail} />
+  // Before the public setting is known, do not flash the standard loader.
+  // Authentication continues independently; there is no minimum splash duration.
+  if (enabled === null) return <main className="min-h-svh bg-[#070b12]" role="status" aria-busy="true">
+    <span className="sr-only">{detail}</span>
+  </main>
+  return () => { mounted = false }
   }, [seasonal])
   if (seasonal ?? earlySeasonal) return <ChristmasSplash detail={detail} />
   return (

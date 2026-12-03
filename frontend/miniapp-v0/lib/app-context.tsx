@@ -11,6 +11,8 @@ import { hydrateSeedance25IdentityPreset } from './seedance25-repeat'
 import { getPendingVideoTaskIds } from './video-repeat-pending'
 import { ASTRO_TAB_ID, isAstroVisible } from './astro-access'
 import { WebPaymentHandoff } from '@/components/web-payment-handoff'
+import { rememberSeasonalBootstrap } from './seasonal-launch'
+import { currentAccountPlatform } from './account-platform'
 
 export interface BalanceRequest {
   nativeStars?: boolean
@@ -227,6 +229,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const applyBootstrap = useCallback((data: BootstrapResponse, accessRevision: number) => {
+    if (currentAccountPlatform() !== 'vk' && typeof data.christmas_theme_enabled === 'boolean') {
+      rememberSeasonalBootstrap(data.christmas_theme_enabled)
+    }
     if (data.is_admin !== true && data.astro_facts_enabled !== true) {
       setActiveTabState(current => current === ASTRO_TAB_ID ? 0 : current)
     }

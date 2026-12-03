@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import { BRAND_DESCRIPTION, BRAND_NAME } from '@/lib/brand'
 import { containsAccountLink } from '@/lib/account-launch-security'
+import { SEASONAL_HINT_KEY, SEASONAL_HINT_TTL_MS } from '@/lib/seasonal-launch'
 import './globals.css'
 
 const telegramBootstrapScript = `
@@ -87,26 +88,55 @@ const telegramBootstrapScript = `
     return;
   }
 
-  // Start this optional, public appearance lookup before hydration. It is
-  // independent of login/bootstrap and carries no credentials or user data.
-  if (!window.__NEUROMIX_SEASONAL_THEME__ && typeof fetch === 'function') {
+  // A short-lived, non-personal visual hint avoids resetting the splash
+  // on reopening Telegram. Explicit server off always clears it.
+  if (!window.__NEUROMIX_SEASONAL_THEME__) {
+    var seasonalKey = ${JSON.stringify(SEASONAL_HINT_KEY)};
+    var seasonalTTL = ${SEASONAL_HINT_TTL_MS};
     try {
-      var seasonalAbort = typeof AbortController === 'function' ? new AbortController() : null;
-      var seasonalTimeout = window.setTimeout(function () {
-        if (seasonalAbort) seasonalAbort.abort();
-      }, 1200);
-      window.__NEUROMIX_SEASONAL_THEME__ = fetch('/mini-app/api/seasonal-theme', {
-        method: 'GET', credentials: 'omit', cache: 'no-store',
-        signal: seasonalAbort ? seasonalAbort.signal : undefined
-      }).then(function (response) {
-        return response.ok ? response.json() : null;
-      }).then(function (data) {
-        return !!data && data.christmas_theme_enabled === true;
-      }).catch(function () { return false; }).then(function (enabled) {
-        window.clearTimeout(seasonalTimeout);
-        return enabled;
-      });
+      var hint = JSON.parse(localStorage.getItem(seasonalKey) || 'null');
+      var now = Date.now();
+      if (hint && hint.enabled === true && hint.expiresAt > now && hint.expiresAt <= now + seasonalTTL) {
+        window.__NEUROMIX_SEASONAL_THEME_VALUE__ = true;
+      } else {
+        localStorage.removeItem(seasonalKey);
+      }
     } catch (e) {}
+    if (typeof fetch === 'function') {
+      try {
+        var seasonalAbort = typeof AbortController === 'function' ? new AbortController() : null;
+        var seasonalTimeout;
+        var seasonalDeadline = new Promise(function (resolve) {
+          seasonalTimeout = window.setTimeout(function () {
+            resolve(null);
+            if (seasonalAbort) seasonalAbort.abort();
+          }, 1200);
+        });
+        var seasonalRequest = fetch('/mini-app/api/seasonal-theme', {
+          method: 'GET', credentials: 'omit', cache: 'no-store',
+          signal: seasonalAbort ? seasonalAbort.signal : undefined
+        }).then(function (response) {
+          return response.ok ? response.json() : null;
+        }).then(function (data) {
+          return data && typeof data.christmas_theme_enabled === 'boolean' ? data.christmas_theme_enabled : null;
+        }).catch(function () { return null; });
+        window.__NEUROMIX_SEASONAL_THEME__ = Promise.race([seasonalRequest, seasonalDeadline]).then(function (enabled) {
+          window.clearTimeout(seasonalTimeout);
+          // A late public read must not supersede authenticated bootstrap.
+          if (window.__NEUROMIX_SEASONAL_THEME_BOOTSTRAP__) return window.__NEUROMIX_SEASONAL_THEME_VALUE__ === true;
+          if (typeof enabled === 'boolean') {
+            window.__NEUROMIX_SEASONAL_THEME_VALUE__ = enabled;
+            try {
+              if (enabled) localStorage.setItem(seasonalKey, JSON.stringify({ enabled: true, expiresAt: Date.now() + seasonalTTL }));
+              else localStorage.removeItem(seasonalKey);
+            } catch (e) {}
+          }
+          // Transport failure never renews an old hint.
+          if (window.__NEUROMIX_SEASONAL_THEME_VALUE__ === undefined) window.__NEUROMIX_SEASONAL_THEME_VALUE__ = false;
+          return window.__NEUROMIX_SEASONAL_THEME_VALUE__ === true;
+        });
+      } catch (e) {}
+    }
   }
 
   function postTelegramEvent(eventType, eventData) {

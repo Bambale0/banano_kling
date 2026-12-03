@@ -1,3 +1,9 @@
+## 2026-12-03 — final mobile feed and reliable festive startup
+
+- User's mobile screenshot shows bottom gifts/oranges overlapping the feed; keep the top and the nav's gold lights/snowcap, hide the mobile foreground bottom artwork. Desktop composition and splash decorations remain.
+- The seasonal API is enabled in production. Startup previously initialized each loader to false and converted lookup failures to false, so a remount or slow lookup could flash/reset the normal loader. Shared window snapshot plus bounded 15-minute non-personal true hint avoids remount reset. Explicit server off clears the hint; authenticated bootstrap wins over late public lookup, failures do not extend TTL. A neutral dark initial state avoids default loader flash while unknown; bootstrap never waits for decoration. VK unaffected.
+- Regression-first commit `5ae2f16c617728ff039dfb8dff9068178bf17637`: verify remount and rejected public lookup preserve a confirmed festive screen, explicit off returns standard loader, mobile foreground hidden while desktop remains, navigation hit testing unchanged. Retain all portrait/landscape coverage in #762. No database or paid-flow changes. Real-device and final deploy verification pending.
+
 ## 2026-12-03 — responsive landscape Christmas loading screen
 
 - User confirmed production Christmas appearance but reported that laptop loading remains a narrow 9:16 portrait. Previous CSS intentionally constrained the same portrait to viewport height.
