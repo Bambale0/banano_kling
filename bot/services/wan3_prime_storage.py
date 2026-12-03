@@ -40,6 +40,16 @@ TREND_PREVIEW_LIMIT = 200 * 1024 * 1024
 _TREND_PREVIEW_TYPES = {".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/x-m4v", ".webm": "video/webm"}
 
 
+def _trend_preview_upload_policy() -> dict[str, int]:
+    from bot.services.wan3_prime_storage_policy import positive_setting
+
+    return {
+        "chunk_retries": min(positive_setting("TREND_PREVIEW_CHUNK_RETRIES", 3), 5),
+        "retry_delay_ms": max(250, min(positive_setting("TREND_PREVIEW_RETRY_DELAY_MS", 750), 5000)),
+        "finalization_budget_ms": max(120_000, min(positive_setting("TREND_PREVIEW_FINALIZE_MS", 360_000), 900_000)),
+    }
+
+
 def _chunk_size(kind: str) -> int:
     return TREND_PREVIEW_CHUNK_SIZE if kind == TREND_PREVIEW_KIND else CHUNK_SIZE
 
@@ -202,6 +212,7 @@ class Wan3PrimeStorage:
             raise Wan3PrimeValidationError("Upload extension is not allowed")
         if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r"[0-9a-f]{32}", upload_id)):
             raise Wan3PrimeValidationError("Invalid upload ID")
+        upload_policy = {"retry_policy": _trend_preview_upload_policy()} if kind == TREND_PREVIEW_KIND else {}
         async with db_backend.connect(_sqlite_path()) as db:
             db.row_factory = db_backend.Row
             await lock_storage(db)
@@ -223,7 +234,7 @@ class Wan3PrimeStorage:
                             or expires <= datetime.fromisoformat(_now())):
                         raise Wan3PrimeValidationError("Upload session conflict", status=409)
                     return {"ok": True, "upload_id": upload_id, "chunk_size": _chunk_size(kind),
-                            "expires_at": str(previous["expires_at"])}
+                            "expires_at": str(previous["expires_at"]), **upload_policy}
             await assert_capacity(db, actor.user_id, size)
             row = await (await db.execute(
                 f"SELECT COUNT(*) FROM wan3_prime_upload_sessions WHERE user_id = ? AND status IN {ACTIVE_UPLOAD_STATES}",
@@ -241,7 +252,7 @@ class Wan3PrimeStorage:
             )
             await db.commit()
         await asyncio.to_thread(canonical_child_path(CHUNK_ROOT, upload_id).mkdir, parents=True, exist_ok=True)
-        return {"ok": True, "upload_id": upload_id, "chunk_size": _chunk_size(kind), "expires_at": expires_at}
+        return {"ok": True, "upload_id": upload_id, "chunk_size": _chunk_size(kind), "expires_at": expires_at, **upload_policy}
 
     async def cancel_upload(self, actor, *, upload_id: str) -> dict[str, Any]:
         """Cancel only owned temporary work; finalized media remains untouched."""
