@@ -1,4 +1,5 @@
 import { uploadFile } from '../api'
+import { uploadTrendPreviewVideo } from '../wan3-prime-api'
 
 describe('Mini App upload transport', () => {
   const originalFetch = global.fetch
@@ -147,6 +148,47 @@ describe('Mini App upload transport', () => {
       expect(sent).toMatchObject({ file_kind: fileKind, data_base64: btoa('exact-original-bytes') })
     },
   )
+
+  it('retries only the failed part of a trend video and finalizes once', async () => {
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: jest.fn(() => true) })
+    const chunkSize = 1024 * 1024
+    const file = new File([new Uint8Array(chunkSize * 2 + 3)], 'promo.mp4', { type: 'video/mp4' })
+    const indices: number[] = []
+    const sessions = new Set<string>()
+    const progress: number[] = []
+    let completed = 0
+    const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      sessions.add(body.upload_id)
+      const json = (data: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(data) })
+      if (url.endsWith('/init')) {
+        expect(body).toMatchObject({ kind: 'trend_video_preview', size: file.size })
+        return json({ ok: true, upload_id: body.upload_id, chunk_size: chunkSize })
+      }
+      if (url.endsWith('/chunk')) {
+        expect(body.total).toBe(3)
+        expect(atob(body.chunk_base64).length).toBe(body.index === 2 ? 3 : chunkSize)
+        const repeated = indices.includes(body.index)
+        indices.push(body.index)
+        if (body.index === 1 && !repeated) {
+          return { ok: false, status: 524, text: async () => '<html>Timeout</html>' }
+        }
+        return json({ ok: true })
+      }
+      expect(url).toMatch(/\/upload\/complete$/)
+      completed += 1
+      return json({ ok: true, url: 'https://example.test/preview.mp4', kind: 'video', filename: file.name })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    const result = await uploadTrendPreviewVideo(file, undefined, (sent) => progress.push(sent))
+
+    expect(result).toMatchObject({ url: 'https://example.test/preview.mp4', type: 'video' })
+    expect(sessions.size).toBe(1)
+    expect(indices).toEqual([0, 1, 1, 2])
+    expect(progress).toEqual([0, chunkSize, chunkSize * 2, file.size])
+    expect(completed).toBe(1)
+  })
 
   it('bounds JSON uploads even if the connection ignores cancellation', async () => {
     jest.useFakeTimers()
