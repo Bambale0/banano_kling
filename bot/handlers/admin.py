@@ -16,6 +16,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile
 
 from bot import db as db_backend
+from bot.christmas_theme import (
+    read_christmas_theme_enabled,
+    set_christmas_theme_enabled,
+)
 from bot.config import config
 from bot.database import (
     add_credits,
@@ -3212,6 +3216,45 @@ async def admin_required_subscription_toggle(callback: types.CallbackQuery):
         "Проверка подписки включена" if enabled else "Проверка подписки выключена",
         show_alert=True,
     )
+
+
+@router.callback_query(F.data.in_({
+    "admin_christmas", "admin_christmas_enable", "admin_christmas_disable",
+}))
+async def admin_christmas_theme(callback: types.CallbackQuery, state: FSMContext):
+    """Manage seasonal visuals without a redeploy or payment-side effects."""
+    actor = callback.from_user.id
+    if not is_admin(actor):
+        await callback.answer("⛔ Нет доступа", show_alert=True)
+        return
+    await state.clear()
+    action = callback.data
+    try:
+        if action in ("admin_christmas_enable", "admin_christmas_disable"):
+            enabled = action == "admin_christmas_enable"
+            if not await set_christmas_theme_enabled(actor, enabled):
+                await callback.answer("Не удалось сохранить настройку", show_alert=True)
+                return
+        else:
+            enabled = await read_christmas_theme_enabled()
+    except Exception:
+        logger.exception("Christmas theme admin setting failed: actor=%s", actor)
+        await callback.answer("Настройка недоступна", show_alert=True)
+        return
+
+    markup = types.InlineKeyboardMarkup(inline_keyboard=[
+        [types.InlineKeyboardButton(text="✅ Включить", callback_data="admin_christmas_enable")],
+        [types.InlineKeyboardButton(text="⏸ Выключить", callback_data="admin_christmas_disable")],
+        [types.InlineKeyboardButton(text="🔙 Назад", callback_data="admin_back")],
+    ])
+    await _safe_admin_edit(
+        callback,
+        "🎄 <b>Новогоднее оформление</b>\n\n"
+        f"Статус: <b>{'включено' if enabled else 'выключено'}</b>\n"
+        "Mini App и браузерная версия обновятся при следующей синхронизации.",
+        reply_markup=markup,
+    )
+    await callback.answer("Сохранено" if action != "admin_christmas" else "")
 
 
 @router.callback_query(F.data == "admin_prices")
