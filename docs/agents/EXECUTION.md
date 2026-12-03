@@ -1,3 +1,10 @@
+## 2026-12-03 — approved Christmas loading splash
+
+- Baseline `7fda145d522c6a5102b475f897da68256064f0ca`; #757 verified on live frontend and healthy backend. User approved the festive loading animation. Existing first render was blank while platform detection ran, then ordinary MiniAppLoader during bootstrap; web account had a separate spinner.
+- Use three cropped, optimized WebP assets from approved portrait artwork (63,354 + 21,184 + 65,186 bytes). Preserve artwork; animate snow, golden logo and indeterminate progress in CSS rather than embedding a fixed percentage or requiring a video/GIF download. Same-origin assets and existing reduced-motion and device capability checks.
+- One optional credential-free GET `/mini-app/api/seasonal-theme` initiated before hydration, returning only the same administrator-controlled boolean, no-store, bounded read, disabled on failure. No login dependency, no delay/forced animation length, no VK or public login styling. Render normal loader from first HTML; upgrade as soon as the optional setting is known. Authenticated bootstrap remains authoritative on refresh.
+- Tests: commit `0013f027a140db1722240e194b42c0edcf6a9410` adds normal/seasonal/failure and held-bootstrap browser regression; explicit public response test and protected CI focused Jest. Screenshots of actual splash collected in existing artifact. No DB migration, payment or generation changes. Existing admin toggle controls splash and shell. Verify CI, exact deploy revision and public flag, actual browser rendering; physical iOS Telegram host-native splash is outside web UI control.
+
 ## 2026-12-03 — Christmas theme visual follow-up
 
 - Baseline production `ad7c65b4e3a6850afcaac2d98b77142dfe2a57b6`; user screenshot confirms enabled theme with abrupt upper media edge, thin footer and sparse snowfall. User approved richer festive visual concept. Root causes: bottom crop 24–68 px and 12 small particles, limited opt-in frost classes.

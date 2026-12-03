@@ -289,7 +289,7 @@ jobs:
         env:
           CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
         run: |
-          npm test -- --runInBand components/christmas-theme.test.tsx
+          npm test -- --runInBand components/christmas-theme.test.tsx components/mini-app-loader.test.tsx
           node e2e/landing-login.mjs
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs

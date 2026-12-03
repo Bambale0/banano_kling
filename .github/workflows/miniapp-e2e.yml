@@ -72,7 +72,7 @@ jobs:
           ASTRO_QA_SCREENSHOTS: .qa/astro
           CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
         run: |
-          npm test -- --runInBand components/christmas-theme.test.tsx
+          npm test -- --runInBand components/christmas-theme.test.tsx components/mini-app-loader.test.tsx
           mkdir -p .qa/astro
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs
