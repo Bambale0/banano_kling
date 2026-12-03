@@ -673,7 +673,8 @@ try {
       assert.equal(payload.kind, 'trend_video_preview')
       assert.equal(payload.size, 1024 * 1024 + 8)
       trendPreviewSession = payload.upload_id
-      await route.fulfill({ json: { ok: true, upload_id: trendPreviewSession, chunk_size: 1024 * 1024 } })
+      await route.fulfill({ json: { ok: true, upload_id: trendPreviewSession, chunk_size: 1024 * 1024,
+        retry_policy: { chunk_retries: 3, retry_delay_ms: 250, finalization_budget_ms: 360_000 } } })
       return
     }
 
