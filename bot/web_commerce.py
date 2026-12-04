@@ -1,4 +1,4 @@
-"""Browser-native Lava commerce, with provider-confirmed immutable credits.
+"""Browser-native commerce with provider-confirmed immutable credits.
 
 This module never creates or operates a legacy numeric Telegram user. Orders are
 bound to a verified browser session's shared account ID and a unique request
@@ -17,7 +17,9 @@ from uuid import uuid4
 from aiohttp import web
 
 from bot import db as db_backend
+from bot import web_iteropay
 from bot.payment_utils import total_package_credits
+from bot.services.iteropay import IteroPay, IteroPayError
 from bot.services.lava_service import LavaProviderUnavailable, lava_service
 from bot.services.preset_manager import preset_manager
 from bot.shared_accounts.schema import ensure_schema
@@ -25,7 +27,7 @@ from bot.shared_accounts.wallet import WalletService, format_units
 
 logger = logging.getLogger(__name__)
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_ORDER = re.compile(r"^web_[a-f0-9]{32}$")
+_ORDER = re.compile(r"^web_(?:it_(?:test|live)_)?[a-f0-9]{32}$")
 _SUCCESS = {"completed", "paid", "success", "succeeded"}
 _FAILED = {"failed", "cancelled", "canceled", "expired"}
 
@@ -34,8 +36,7 @@ def _enabled() -> bool:
     import os
 
     # Never sell credits into a wallet with NO available paid generation path.
-    # The standalone web_generation module is intentionally NOT shipped in
-    # this infrastructure slice. Both flags alone must not unlock checkout.
+    # Both flags alone must not unlock checkout without a usable generation service.
     if not all(
         os.getenv(name, "0").strip().lower() in ("1", "true", "yes")
         for name in ("WEB_NATIVE_PAYMENTS_ENABLED", "WEB_NATIVE_GENERATION_ENABLED")
@@ -62,6 +63,10 @@ _DDL = (
         UNIQUE(account_id,request_key))""",
     """CREATE INDEX IF NOT EXISTS web_payment_pending ON
        web_payment_orders(status,created_at_epoch)""",
+    """CREATE TABLE IF NOT EXISTS web_iteropay_events (
+        mode TEXT NOT NULL, event_id TEXT NOT NULL,
+        order_id TEXT NOT NULL REFERENCES web_payment_orders(order_id),
+        PRIMARY KEY (mode,event_id))""",
 )
 
 
@@ -113,9 +118,7 @@ def _minor(value) -> int:
         raise ValueError("Invalid price") from exc
 
 
-def _package(package_id: str) -> tuple[int, str, str, str]:
-    from bot.miniapp import _miniapp_package_lava_offer_config
-
+def _priced_package(package_id: str) -> tuple[dict, int, str, str]:
     package = preset_manager.get_package(package_id)
     if not isinstance(package, dict):
         raise TypeError("Package not found")
@@ -123,10 +126,17 @@ def _package(package_id: str) -> tuple[int, str, str, str]:
     credits = total_package_credits(package)
     if type(credits) is not int or credits <= 0:
         raise ValueError("Invalid credit package")
+    return package, amount, str(credits), str(package.get("name") or package_id)
+
+
+def _package(package_id: str) -> tuple[int, str, str, str]:
+    from bot.miniapp import _miniapp_package_lava_offer_config
+
+    package, amount, credits, name = _priced_package(package_id)
     offer, currency = _miniapp_package_lava_offer_config(package)
     if not offer or currency != "RUB":
         raise ValueError("Lava package offer not configured for RUB")
-    return amount, str(credits), offer, str(package.get("name") or package_id)
+    return amount, credits, offer, name
 
 
 def _external_invoice(invoice: dict, order) -> bool:
@@ -141,11 +151,13 @@ def _external_invoice(invoice: dict, order) -> bool:
 
 
 def _row_public(row) -> dict:
+    mode = web_iteropay.order_mode(row[0])
     return {
         "ok": True, "order_id": row[0], "package_id": row[2],
         "amount_rub": f"{int(row[3]) // 100}.{int(row[3]) % 100:02d}",
         "credits": row[4], "status": row[5],
-        "payment_url": row[8] if row[5] in ("pending", "credited") else None,
+        "payment_url": row[8] if row[5] == "pending" or (not mode and row[5] == "credited") else None,
+        **({"provider": "iteropay", "sandbox": mode == "test"} if mode else {}),
     }
 
 
@@ -156,7 +168,7 @@ async def _get_order(order_id: str, account_id: str | None = None):
     async with db_backend.connect() as db:
         stmt = """SELECT o.order_id,o.account_id,o.package_id,o.amount_minor,
                       o.credit_amount,o.status,o.invoice_id,o.contract_id,
-                      o.payment_url FROM web_payment_orders o WHERE o.order_id=?"""
+                      o.payment_url,o.updated_at_epoch FROM web_payment_orders o WHERE o.order_id=?"""
         params = [order_id]
         if account_id is not None:
             # Account aliases produced by explicit, verified linking retain
@@ -180,19 +192,26 @@ async def list_packages(request: web.Request) -> web.Response:
 
     # Report unavailable rather than claiming all a linked user's funds
     # exist in the independent web ledger.
-    available = bool(lava_service.enabled) and _enabled() and not await linked_platforms(account)
+    mode = web_iteropay.selected_mode()
+    ready = bool(IteroPay.configured(mode)) if mode else bool(lava_service.enabled)
+    available = ready and _enabled() and not await linked_platforms(account)
     rows = []
     for package in preset_manager.get_packages():
         try:
-            amount, credits, offer, name = _package(str(package["id"]))
+            package_id = str(package["id"])
+            if mode:
+                _, amount, credits, name = _priced_package(package_id)
+            else:
+                amount, credits, _, name = _package(package_id)
         except (KeyError, TypeError, ValueError):
             continue
-        if offer:
-            rows.append({
-                "id": str(package["id"]), "name": name,
-                "price_rub": f"{Decimal(amount) / 100:.2f}", "credits": credits,
-            })
-    return _json({"ok": True, "provider": "lava", "available": available, "packages": rows})
+        rows.append({
+            "id": package_id, "name": name,
+            "price_rub": f"{Decimal(amount) / 100:.2f}", "credits": credits,
+        })
+    return _json({"ok": True, "provider": "iteropay" if mode else "lava",
+                  "available": available, "packages": rows,
+                  **({"sandbox": mode == "test"} if mode else {})})
 
 
 async def create_payment(request: web.Request) -> web.Response:
@@ -210,25 +229,35 @@ async def create_payment(request: web.Request) -> web.Response:
     if await linked_platforms(account):
         return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
                       "error": "Для связанного аккаунта используйте проверенную Telegram-студию. Балансы пока не объединены."}, 409)
+    mode = web_iteropay.selected_mode()
+    iteropay = IteroPay.configured(mode) if mode else None
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
             raise TypeError("Invalid request")
+        requested_mode = payload.get("iteropay_mode", "")
+        if requested_mode != mode:
+            return _json({"ok": False, "error": "Способ оплаты изменился. Обновите страницу."}, 409)
         key = str(payload.get("request_key") or "")
         package_id = str(payload.get("package_id") or "")
         email = str(payload.get("email") or "").strip().lower()
         from bot.web_auth import _EMAIL_RE
 
-        if (not _KEY.fullmatch(key) or len(package_id) > 64
-                or not _EMAIL_RE.fullmatch(email) or len(email) > 254):
+        if not _KEY.fullmatch(key) or len(package_id) > 64:
             raise ValueError("Invalid checkout data")
-        amount, credits, offer, _name = _package(package_id)
+        if mode:
+            _, amount, credits, _name = _priced_package(package_id)
+        else:
+            if not _EMAIL_RE.fullmatch(email) or len(email) > 254:
+                raise ValueError("Invalid checkout email")
+            amount, credits, offer, _name = _package(package_id)
     except (ValueError, TypeError, KeyError):
-        return _json({"ok": False, "error": "Проверьте пакет и email для чека."}, 400)
-    if not _enabled() or not lava_service.enabled:
+        return _json({"ok": False, "error": "Проверьте пакет." if mode else
+                      "Проверьте пакет и email для чека."}, 400)
+    if not _enabled() or not (iteropay if mode else lava_service.enabled):
         return _json({"ok": False, "error": "Платёжный провайдер недоступен."}, 503)
     await ensure_web_payment_schema()
-    candidate = "web_" + uuid4().hex
+    candidate = (f"web_it_{mode}_" if iteropay else "web_") + uuid4().hex
     stamp = int(time.time())
     async with db_backend.connect() as db:
         if db_backend.is_postgres():
@@ -286,7 +315,7 @@ async def create_payment(request: web.Request) -> web.Response:
             )
             row = await (await db.execute(
                 """SELECT order_id,account_id,package_id,amount_minor,
-                          credit_amount,status,invoice_id,contract_id,payment_url
+                          credit_amount,status,invoice_id,contract_id,payment_url,created_at_epoch
                    FROM web_payment_orders WHERE account_id=? AND request_key=?""",
                 (account, key),
             )).fetchone()
@@ -296,6 +325,18 @@ async def create_payment(request: web.Request) -> web.Response:
             raise
     if (str(row[2]), int(row[3]), str(row[4])) != (package_id, amount, credits):
         return _json({"ok": False, "error": "Повторный ключ с другим содержимым."}, 409)
+    if (web_iteropay.order_mode(row[0]) or "") != mode:
+        return _json({"ok": False, "error": "Счёт относится к другому режиму оплаты."}, 409)
+    if (iteropay and web_iteropay.order_mode(row[0]) == mode
+            and row[5] == "creating" and stamp - int(row[9]) < 86400):
+        try:
+            await web_iteropay.start_order(row, iteropay)
+        except (IteroPayError, ValueError, TypeError) as exc:
+            logger.warning("IteroPay checkout unconfirmed order_id=%s status=%s",
+                           row[0], getattr(exc, "status", None))
+            return _json({"ok": False, "order_id": row[0],
+                          "error": "Не удалось подтвердить счёт. Проверьте статус позже."}, 503)
+        return _json(_row_public(await _get_order(row[0], account)))
     if row[0] != candidate:
         return _json(_row_public(row), 200 if row[5] in ("pending", "credited") else 202)
 
@@ -376,14 +417,35 @@ async def payment_status(request: web.Request) -> web.Response:
     order = await _get_order(str(request.query.get("order_id") or ""), account)
     if not order:
         return _json({"ok": False, "error": "Order not found"}, 404)
+    mode = web_iteropay.order_mode(order[0])
+    provider = IteroPay.configured(mode) if mode else None
+    if provider and order[5] in ("creating", "pending") and not order[8]:
+        # A processing order can acquire its checkout URL before the next
+        # background tick. Reserve one lookup per eight seconds per order.
+        now = int(time.time())
+        async with db_backend.connect() as db:
+            claimed = await db.execute(
+                """UPDATE web_payment_orders SET updated_at_epoch=? WHERE order_id=?
+                   AND updated_at_epoch<=? AND payment_url IS NULL
+                   AND status IN ('creating','pending')""",
+                (now, order[0], now - 8),
+            )
+            await db.commit()
+        if claimed.rowcount:
+            try:
+                await web_iteropay.apply_order(order, await provider.find_order(order[0]), mode)
+            except (IteroPayError, ValueError, TypeError):
+                logger.info("IteroPay checkout awaiting reconciliation order_id=%s", order[0])
+            else:
+                order = await _get_order(order[0], account) or order
     return _json(_row_public(order))
 
 
-async def _settle(order) -> None:
+async def _settle(order, *, scope: str = "live") -> None:
     """Same immutable operation key means webhook/reconcile replay is harmless."""
     if order[5] == "credited":
         return
-    await WalletService("live").apply(
+    await WalletService(scope).apply(
         str(order[1]), "credit", str(order[4]), "web:topup:" + str(order[0]),
     )
     async with db_backend.connect() as db:
@@ -429,7 +491,7 @@ async def verified_webhook(payload: dict, contract_id: str, event_type: str):
         row = await (await db.execute(
             """SELECT order_id,account_id,package_id,amount_minor,credit_amount,
                       status,invoice_id,contract_id,payment_url FROM web_payment_orders
-               WHERE contract_id=?""",
+               WHERE contract_id=? AND LENGTH(order_id)=36""",
             (str(contract_id),),
         )).fetchone()
     if not row:
@@ -476,7 +538,7 @@ async def reconcile_pending(limit: int = 25) -> list[dict]:
             """SELECT order_id,account_id,package_id,amount_minor,credit_amount,
                       status,invoice_id,contract_id,payment_url
                FROM web_payment_orders WHERE status IN ('pending','creating','failed')
-               AND invoice_id IS NOT NULL
+               AND invoice_id IS NOT NULL AND LENGTH(order_id)=36
                ORDER BY created_at_epoch ASC LIMIT ?""",
             (max(1, min(100, limit)),),
         )).fetchall()
@@ -625,3 +687,4 @@ def register_routes(app: web.Application, prefix: str) -> None:
     app.router.add_get(prefix + "/web-payments/packages", list_packages)
     app.router.add_post(prefix + "/web-payments/create", create_payment)
     app.router.add_get(prefix + "/web-payments/status", payment_status)
+    app.router.add_post(prefix + "/web-payments/iteropay/{mode:test|live}", web_iteropay.callback)
