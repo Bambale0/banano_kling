@@ -128,6 +128,36 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _validate_wan_image_dimensions(width: int, height: int) -> None:
+    if not 240 <= width <= 8000 or not 240 <= height <= 8000 or max(width, height) / min(width, height) > 8:
+        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported")
+
+
+def _convert_wan_png(path: Path, destination: Path) -> int | None:
+    """Save a private JPEG copy of an uploaded PNG on a white matte."""
+    try:
+        with path.open("rb") as source:
+            if source.read(8) != b"\x89PNG\r\n\x1a\n":
+                return None
+            input_size = os.fstat(source.fileno()).st_size
+            if input_size > _kind_limit("image"):
+                raise Wan3PrimeValidationError("Stored media size is not allowed")
+            source.seek(0)
+            with Image.open(source, formats=("PNG",)) as image:
+                _validate_wan_image_dimensions(*image.size)
+                if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
+                    rgba = image.convert("RGBA")
+                    matte = Image.new("RGB", image.size, "white")
+                    matte.paste(rgba, mask=rgba.getchannel("A"))
+                else:
+                    matte = image.convert("RGB")
+                with destination.open("xb") as output:
+                    matte.save(output, format="JPEG", quality=88, optimize=True)
+            return input_size
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise Wan3PrimeValidationError("Invalid or unsafe image") from exc
+
+
 def _sqlite_path() -> str:
     return str(getattr(database, "DATABASE_PATH", None) or os.getenv("DATABASE_PATH") or "bot.db")
 
@@ -451,39 +481,58 @@ class Wan3PrimeStorage:
         await self.init_schema()
         from bot.services.wan3_prime_probe_cache import probe_slot
 
-        async with probe_slot(actor.user_id):
-            inspection = asyncio.create_task(ActualWan3PrimeProbe(storage=self).probe_file(str(path), kind=kind))
-            try:
-                info = await asyncio.shield(inspection)
-            except asyncio.CancelledError:
-                # Retain admission until the bounded parser finishes.
-                await asyncio.shield(inspection)
-                raise
-        if info.size_bytes is None or info.size_bytes <= 0 or info.size_bytes > _kind_limit(kind):
-            raise Wan3PrimeValidationError("Stored media size is not allowed")
-        ext = (info.extension or Path(filename).suffix).lower()
-        if ext not in _allowed_ext(kind):
-            raise Wan3PrimeValidationError("Stored media extension is not allowed")
-        if kind in {"audio", "video"}:
-            _check_duration(info, kind=kind)
-        if kind == "video":
-            _check_dimensions(info, min_px=240, max_px=4096)
-        if info.pages is not None and info.pages > 50:
-            raise Wan3PrimeValidationError("reference file must be <= 50 pages")
-        # Every upload/import surface must keep the final transaction alive if
-        # its request is cancelled: copy_atomic continues in a thread and must
-        # not outlive a rollback that releases its row lock and byte reservation.
-        persistence = asyncio.create_task(self._persist_owned_file(actor, kind=kind, filename=filename, path=path,
-            info=info, content_type=content_type, source=source, upload_id=upload_id, assembly_stamp=assembly_stamp))
+        converted = path.with_name(f"normalized-{uuid.uuid4().hex}.jpg") if kind == "image" else None
+
+        async def inspect():
+            input_size = await asyncio.to_thread(_convert_wan_png, path, converted) if converted else None
+            media_path = converted if input_size is not None else path
+            info = await ActualWan3PrimeProbe(storage=self).probe_file(str(media_path), kind=kind)
+            return media_path, info, input_size
+
         try:
-            return await asyncio.shield(persistence)
-        except asyncio.CancelledError:
-            await asyncio.shield(persistence)
-            raise
+            async with probe_slot(actor.user_id):
+                inspection = asyncio.create_task(inspect())
+                try:
+                    media_path, info, input_size = await asyncio.shield(inspection)
+                except asyncio.CancelledError:
+                    # Retain admission until the bounded parser finishes.
+                    await asyncio.shield(inspection)
+                    raise
+            if info.size_bytes is None or info.size_bytes <= 0 or info.size_bytes > _kind_limit(kind):
+                raise Wan3PrimeValidationError("Stored media size is not allowed")
+            ext = (info.extension or Path(filename).suffix).lower()
+            if ext not in _allowed_ext(kind):
+                raise Wan3PrimeValidationError("Stored media extension is not allowed")
+            if kind in {"audio", "video"}:
+                _check_duration(info, kind=kind)
+            if kind == "video":
+                _check_dimensions(info, min_px=240, max_px=4096)
+            if info.pages is not None and info.pages > 50:
+                raise Wan3PrimeValidationError("reference file must be <= 50 pages")
+            # Every upload/import surface must keep the final transaction alive if
+            # its request is cancelled: copy_atomic continues in a thread and must
+            # not outlive a rollback that releases its row lock and byte reservation.
+            if input_size is not None:
+                filename = str(Path(filename).with_suffix(".jpg"))
+                content_type = "image/jpeg"
+            persistence = asyncio.create_task(self._persist_owned_file(
+                actor, kind=kind, filename=filename, path=media_path, info=info,
+                content_type=content_type, source=source, upload_id=upload_id,
+                assembly_stamp=assembly_stamp, input_size=input_size,
+            ))
+            try:
+                return await asyncio.shield(persistence)
+            except asyncio.CancelledError:
+                await asyncio.shield(persistence)
+                raise
+        finally:
+            if converted is not None:
+                with contextlib.suppress(OSError):
+                    converted.unlink(missing_ok=True)
 
     async def _persist_owned_file(self, actor, *, kind: str, filename: str, path: Path, info: MediaInfo,
                                   content_type: str | None, source: str, upload_id: str | None,
-                                  assembly_stamp: str | None) -> dict[str, Any]:
+                                  assembly_stamp: str | None, input_size: int | None = None) -> dict[str, Any]:
         """Persist inspected bytes while retaining the final owner/quota lock."""
         from bot.services.wan3_prime_files import copy_atomic
         from bot.services.wan3_prime_storage_policy import assert_capacity, lock_storage
@@ -503,7 +552,10 @@ class Wan3PrimeStorage:
                     raise Wan3PrimeValidationError("Upload session not found", status=404)
                 if session["status"] == "completed" and session["completed_result"]:
                     return json.loads(session["completed_result"])
-                if session["status"] not in {"assembling", "importing"} or info.size_bytes > int(session["declared_size"]):
+                # The reservation describes the received bytes. Charge the
+                # actual JPEG size under the quota lock, even if it is larger.
+                received_size = input_size if input_size is not None else info.size_bytes
+                if session["status"] not in {"assembling", "importing"} or received_size > int(session["declared_size"]):
                     raise Wan3PrimeValidationError("Upload reservation changed", status=409)
                 if assembly_stamp and str(session["updated_at"]) != assembly_stamp:
                     raise Wan3PrimeValidationError("Upload assembly lease changed", status=409)
@@ -710,7 +762,8 @@ class ActualWan3PrimeProbe:
                     if not actual_extension:
                         raise Wan3PrimeValidationError("Unsupported image format")
                     width, height = image.size
-                    if not 240 <= width <= 8000 or not 240 <= height <= 8000 or max(width, height) / min(width, height) > 8 or has_alpha:
+                    _validate_wan_image_dimensions(width, height)
+                    if has_alpha:
                         raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported")
                     image.verify()
                     return MediaInfo(kind=kind, path=str(file_path), size_bytes=size, width=width, height=height, extension=actual_extension, has_alpha=has_alpha)

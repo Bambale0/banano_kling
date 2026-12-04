@@ -180,7 +180,8 @@ async def test_postgres_storage_quota_is_atomic_across_completed_and_concurrent_
     assert all(isinstance(item, (dict, Wan3PrimeValidationError)) for item in sessions)
     first = admitted[0]['upload_id']
     await wan3_prime_storage.save_chunk(actor, upload_id=first, index=0, total=1, chunk=image)
-    await wan3_prime_storage.complete_upload(actor, upload_id=first)
+    saved = await wan3_prime_storage.complete_upload(actor, upload_id=first)
+    monkeypatch.setenv("WAN3_UPLOAD_USER_QUOTA_BYTES", str(saved["size"] + len(image)))
     with pytest.raises(Wan3PrimeValidationError) as error:
         await wan3_prime_storage.init_upload(actor, kind='image', filename='over.png', size=len(image))
     assert error.value.status == 429
@@ -293,7 +294,7 @@ async def test_postgres_upload_utc_expiry_survives_session_timezone_and_dst(monk
 
     from bot.services.wan3_prime_media import Wan3PrimeValidationError
 
-    monkeypatch.setenv('WAN3_UPLOAD_USER_QUOTA_BYTES', str(len(raw) * 2))
+    monkeypatch.setenv('WAN3_UPLOAD_USER_QUOTA_BYTES', str(saved["size"] + len(raw)))
     second = await storage.init_upload(actor, kind='image', filename='expires.png', size=len(raw))
     await storage.save_chunk(actor, upload_id=second['upload_id'], index=0, total=1, chunk=raw)
     with pytest.raises(Wan3PrimeValidationError) as quota_error:

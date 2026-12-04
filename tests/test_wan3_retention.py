@@ -94,6 +94,7 @@ async def assert_new_pin_survives_retention_prefilter(tmp_path, monkeypatch):
         path = Path((await (await db.execute('SELECT local_path FROM wan3_prime_media')).fetchone())[0])
         await db.commit()
 
+    saved_bytes = path.read_bytes()
     negative_scan = asyncio.Event()
     release_scan = asyncio.Event()
     original_connect = database.db_backend.connect
@@ -146,7 +147,7 @@ async def assert_new_pin_survives_retention_prefilter(tmp_path, monkeypatch):
         results = await asyncio.gather(cleanup, *([pin] if pin else []), return_exceptions=True)
     assert all(not isinstance(result, BaseException) for result in results), results
     assert pinned_before_recheck, 'Recipe writer was blocked by a read-only retention prefilter'
-    assert path.read_bytes() == raw
+    assert path.read_bytes() == saved_bytes
     async with original_connect(database.DATABASE_PATH) as db:
         row = await (await db.execute('SELECT public_url FROM wan3_prime_media')).fetchone()
     assert row and row[0] == saved['url']

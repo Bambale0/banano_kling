@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -33,7 +34,11 @@ def png_bytes() -> bytes:
 @pytest.mark.asyncio
 async def test_chunked_upload_roundtrip_records_owned_media_and_probe():
     a = await actor()
-    raw = png_bytes()
+    buffer = BytesIO()
+    image = Image.new("RGBA", (320, 240), (0, 0, 0, 0))
+    image.paste((12, 34, 56, 255), (0, 0, 160, 240))
+    image.save(buffer, format="PNG")
+    raw = buffer.getvalue()
     init = await wan3_prime_storage.init_upload(
         a,
         kind="image",
@@ -52,7 +57,16 @@ async def test_chunked_upload_roundtrip_records_owned_media_and_probe():
     info = await wan3_prime_probe.probe_url(completed["url"], kind="image")
     assert info.width == 320
     assert info.height == 240
-    assert info.size_bytes == len(raw)
+    assert completed["filename"] == "sample.jpg"
+    assert completed["url"].endswith(".jpg")
+    assert info.extension == ".jpg"
+    assert info.has_alpha is False
+    assert info.size_bytes == completed["size"]
+    with Image.open(Path(info.path)) as jpeg:
+        assert jpeg.format == "JPEG"
+        assert jpeg.mode == "RGB"
+        assert jpeg.getpixel((300, 120)) == (255, 255, 255)
+        assert all(abs(actual - expected) < 4 for actual, expected in zip(jpeg.getpixel((20, 120)), (12, 34, 56)))
 
 
 @pytest.mark.asyncio
