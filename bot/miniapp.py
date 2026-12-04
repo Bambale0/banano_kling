@@ -3936,15 +3936,16 @@ async def miniapp_action(request: web.Request) -> web.Response:
 
 
 async def miniapp_upload(request: web.Request) -> web.Response:
-    upload_id = request.query.get("upload_id", "")
+    upload_id = getattr(request, "query", {}).get("upload_id", "")
     if not re.fullmatch(r"[a-f0-9]{32}", upload_id):
         upload_id = uuid4().hex
-    transport = "json" if request.content_type == "application/json" else "multipart"
+    content_type = str(getattr(request, "content_type", "") or "").lower()
+    transport = "json" if content_type == "application/json" else "multipart"
     started_at = time.monotonic()
     stage_started = {"body": started_at}
     response = None
     try:
-        response = await _miniapp_upload(request, stage_started)
+        response = await _miniapp_upload(request, content_type, stage_started)
         return response
     finally:
         finished_at = time.monotonic()
@@ -3964,7 +3965,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
 
 
 async def _miniapp_upload(
-    request: web.Request, stage_started: dict[str, float]
+    request: web.Request, request_content_type: str, stage_started: dict[str, float]
 ) -> web.Response:
     try:
         upload = None
@@ -3972,7 +3973,6 @@ async def _miniapp_upload(
         filename = ""
         declared_content_type = ""
         category_id = None
-        request_content_type = str(getattr(request, "content_type", "") or "").lower()
         if request_content_type == "application/json":
             body = await request.json()
             init_data = str(body.get("init_data", ""))
