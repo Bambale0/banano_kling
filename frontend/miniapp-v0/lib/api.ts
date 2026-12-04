@@ -304,13 +304,12 @@ export function getApiBasePath(): string {
   return '/mini-app/api'
 }
 
-function getUploadApiUrl(): string {
-  const path = `${getApiBasePath()}/upload`
-  if (typeof window === 'undefined') return path
-  if (window.location.hostname.toLowerCase() === 'cdn.chillcreative.ru') {
-    return 'https://tanyapi.chillcreative.ru/mini-app/api/upload'
+function getUploadApiUrl(uploadId: string): string {
+  const query = `?upload_id=${uploadId}`
+  if (typeof window !== 'undefined' && window.location.hostname.toLowerCase() === 'cdn.chillcreative.ru') {
+    return `https://tanyapi.chillcreative.ru/mini-app/api/upload${query}`
   }
-  return path
+  return `${getApiBasePath()}/upload${query}`
 }
 
 function isTemporaryMediaUrl(value: unknown): value is string {
@@ -672,7 +671,7 @@ class UploadTransportError extends MediaUploadError {}
 
 function uploadFileWithXhr(
   formData: FormData,
-  logPayload: Record<string, unknown>,
+  logPayload: { upload_id: string },
   startedAt: number,
 ): Promise<{
   ok: true
@@ -683,7 +682,7 @@ function uploadFileWithXhr(
 }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', getUploadApiUrl())
+    xhr.open('POST', getUploadApiUrl(logPayload.upload_id))
     xhr.timeout = MEDIA_UPLOAD_TIMEOUT_MS
     xhr.responseType = 'text'
     xhr.setRequestHeader('Accept', 'application/json')
@@ -795,7 +794,7 @@ async function uploadFileAsJson(
   fileKind: MediaUploadKind,
   file: File,
   initData: string,
-  logPayload: Record<string, unknown>,
+  logPayload: { upload_id: string },
   startedAt: number,
   categoryId?: string,
 ) {
@@ -811,7 +810,7 @@ async function uploadFileAsJson(
   })
   const upload = async () => {
     const encoded = await fileToBase64(file, controller.signal)
-    const response = await fetch(getUploadApiUrl(), {
+    const response = await fetch(getUploadApiUrl(logPayload.upload_id), {
       method: 'POST',
       headers: {
         Accept: 'application/json',
@@ -856,13 +855,36 @@ export async function uploadFile(
   const normalizedFile = normalizedMediaUploadFile(file)
   const startedAt = Date.now()
   const uploadLogPayload = {
+    upload_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, '0')).join(''),
     file_kind: fileKind,
-    file_name: normalizedFile.name,
     file_type: normalizedFile.type,
     file_size: normalizedFile.size,
   }
   sendMiniAppClientLog('upload-start', uploadLogPayload)
 
+  let status = 0
+  try {
+    const result = await uploadFileAttempt(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+    status = 200
+    return result
+  } finally {
+    sendMiniAppClientLog('upload-outcome', {
+      ...uploadLogPayload,
+      duration_ms: Date.now() - startedAt,
+      status,
+    })
+  }
+}
+
+async function uploadFileAttempt(
+  fileKind: MediaUploadKind,
+  normalizedFile: File,
+  initData: string,
+  uploadLogPayload: { upload_id: string },
+  startedAt: number,
+  categoryId?: string,
+): Promise<UploadedFile> {
   if (shouldPreferJsonUpload(fileKind, normalizedFile)) {
     sendMiniAppClientLog('upload-json-preferred-start', uploadLogPayload)
     const data = await uploadFileAsJson(
@@ -917,7 +939,7 @@ export async function uploadFile(
   const timeoutId = globalThis.setTimeout(() => controller.abort(), MEDIA_UPLOAD_TIMEOUT_MS)
   let response: Response
   try {
-    response = await fetch(getUploadApiUrl(), {
+    response = await fetch(getUploadApiUrl(uploadLogPayload.upload_id), {
       method: 'POST',
       headers: { Accept: 'application/json' },
       body: formData,

@@ -91,8 +91,10 @@ describe('Mini App upload transport', () => {
   ])('retries %s only when the server reports rejected multipart (%s)', async (transport, code) => {
     Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Desktop Chrome' })
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: jest.fn(() => true) })
+    const uploadIds: string[] = []
     const rejected = JSON.stringify({ ok: false, code, error: 'Ошибка загрузки' })
     const fetchMock = jest.fn(async (_url, init?: RequestInit) => {
+      uploadIds.push(new URL(String(_url), 'https://example.test').searchParams.get('upload_id') || '')
       if (init?.body instanceof FormData) {
         return {
           ok: false,
@@ -122,7 +124,9 @@ describe('Mini App upload transport', () => {
         responseText = rejected
         onload?: () => void
 
-        open() {}
+        open(_method: string, url: string) {
+          uploadIds.push(new URL(url, 'https://example.test').searchParams.get('upload_id') || '')
+        }
         setRequestHeader() {}
         send(body: FormData) {
           expect(body.get('file')).toBeInstanceOf(File)
@@ -142,6 +146,9 @@ describe('Mini App upload transport', () => {
     } else {
       await expect(upload).rejects.toThrow('Ошибка загрузки')
     }
+    expect(uploadIds).toHaveLength(code === 'invalid_multipart' ? 2 : 1)
+    expect(uploadIds[0]).toMatch(/^[a-f0-9]{32}$/)
+    expect(new Set(uploadIds).size).toBe(1)
     expect(fetchMock).toHaveBeenCalledTimes(Number(transport === 'fetch') + Number(code === 'invalid_multipart'))
   })
 

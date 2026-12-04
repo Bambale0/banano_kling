@@ -1,3 +1,9 @@
+## 2026-12-04 — JPEG upload diagnosis (#763)
+
+- Baseline `c0a6075` on `tanyapi` introduced JSON retry after rejected multipart (#764). Production showed 13 malformed multipart responses and 3 JSON timeout events. Existing logs cannot establish the final result of each logical upload.
+- Correlate both transports and the final client outcome using a random upload ID. Measure backend body parsing and persistence separately. Leave transport limits, retries, authentication and storage behavior as they are. No migration or configuration changes.
+- Verify correlation for XHR and fetch in the existing upload transport tests. Release through the protected branch, verify the deployed revision and smoke endpoints, then check device coverage and production telemetry.
+
 ## 2026-12-03 — final mobile feed and reliable festive startup
 
 - User's mobile screenshot shows bottom gifts/oranges overlapping the feed; keep the top and the nav's gold lights/snowcap, hide the mobile foreground bottom artwork. Desktop composition and splash decorations remain.
