@@ -672,7 +672,7 @@ class UploadTransportError extends MediaUploadError {}
 
 function uploadFileWithXhr(
   formData: FormData,
-  logPayload: Record<string, unknown>,
+  logPayload: { upload_id: string },
   startedAt: number,
 ): Promise<{
   ok: true
@@ -687,6 +687,7 @@ function uploadFileWithXhr(
     xhr.timeout = MEDIA_UPLOAD_TIMEOUT_MS
     xhr.responseType = 'text'
     xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('X-Upload-ID', logPayload.upload_id)
 
     xhr.onload = () => {
       sendMiniAppClientLog('upload-response', {
@@ -795,7 +796,7 @@ async function uploadFileAsJson(
   fileKind: MediaUploadKind,
   file: File,
   initData: string,
-  logPayload: Record<string, unknown>,
+  logPayload: { upload_id: string },
   startedAt: number,
   categoryId?: string,
 ) {
@@ -816,6 +817,7 @@ async function uploadFileAsJson(
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        'X-Upload-ID': logPayload.upload_id,
       },
       body: JSON.stringify({
         init_data: initData,
@@ -856,13 +858,36 @@ export async function uploadFile(
   const normalizedFile = normalizedMediaUploadFile(file)
   const startedAt = Date.now()
   const uploadLogPayload = {
+    upload_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+      byte.toString(16).padStart(2, '0')).join(''),
     file_kind: fileKind,
-    file_name: normalizedFile.name,
     file_type: normalizedFile.type,
     file_size: normalizedFile.size,
   }
   sendMiniAppClientLog('upload-start', uploadLogPayload)
 
+  let status = 0
+  try {
+    const result = await uploadFileAttempt(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+    status = 200
+    return result
+  } finally {
+    sendMiniAppClientLog('upload-outcome', {
+      ...uploadLogPayload,
+      duration_ms: Date.now() - startedAt,
+      status,
+    })
+  }
+}
+
+async function uploadFileAttempt(
+  fileKind: MediaUploadKind,
+  normalizedFile: File,
+  initData: string,
+  uploadLogPayload: { upload_id: string },
+  startedAt: number,
+  categoryId?: string,
+): Promise<UploadedFile> {
   if (shouldPreferJsonUpload(fileKind, normalizedFile)) {
     sendMiniAppClientLog('upload-json-preferred-start', uploadLogPayload)
     const data = await uploadFileAsJson(
@@ -919,7 +944,7 @@ export async function uploadFile(
   try {
     response = await fetch(getUploadApiUrl(), {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'X-Upload-ID': uploadLogPayload.upload_id },
       body: formData,
       cache: 'no-store',
       credentials: 'same-origin',
