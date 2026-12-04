@@ -3956,7 +3956,21 @@ async def miniapp_upload(request: web.Request) -> web.Response:
             except (TypeError, ValueError):
                 raw = None
         else:
-            data = await asyncio.wait_for(request.post(), timeout=MINIAPP_UPLOAD_TIMEOUT_SECONDS)
+            try:
+                data = await asyncio.wait_for(request.post(), timeout=MINIAPP_UPLOAD_TIMEOUT_SECONDS)
+            except ValueError as exc:
+                response = _miniapp_expected_error_response(exc)
+                if response is None or response.status != 400:
+                    raise
+                logger.warning("Mini App upload rejected: code=invalid_multipart")
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "code": "invalid_multipart",
+                        "error": "Загрузка была прервана. Повторите попытку.",
+                    },
+                    status=400,
+                )
             init_data = str(data.get("init_data", ""))
             file_kind = str(data.get("file_kind", "image_reference"))
             category_id = data.get("reference_category_id") or None
