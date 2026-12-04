@@ -304,13 +304,12 @@ export function getApiBasePath(): string {
   return '/mini-app/api'
 }
 
-function getUploadApiUrl(): string {
-  const path = `${getApiBasePath()}/upload`
-  if (typeof window === 'undefined') return path
-  if (window.location.hostname.toLowerCase() === 'cdn.chillcreative.ru') {
-    return 'https://tanyapi.chillcreative.ru/mini-app/api/upload'
+function getUploadApiUrl(uploadId: string): string {
+  const query = `?upload_id=${uploadId}`
+  if (typeof window !== 'undefined' && window.location.hostname.toLowerCase() === 'cdn.chillcreative.ru') {
+    return `https://tanyapi.chillcreative.ru/mini-app/api/upload${query}`
   }
-  return path
+  return `${getApiBasePath()}/upload${query}`
 }
 
 function isTemporaryMediaUrl(value: unknown): value is string {
@@ -683,11 +682,10 @@ function uploadFileWithXhr(
 }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', getUploadApiUrl())
+    xhr.open('POST', getUploadApiUrl(logPayload.upload_id))
     xhr.timeout = MEDIA_UPLOAD_TIMEOUT_MS
     xhr.responseType = 'text'
     xhr.setRequestHeader('Accept', 'application/json')
-    xhr.setRequestHeader('X-Upload-ID', logPayload.upload_id)
 
     xhr.onload = () => {
       sendMiniAppClientLog('upload-response', {
@@ -812,12 +810,11 @@ async function uploadFileAsJson(
   })
   const upload = async () => {
     const encoded = await fileToBase64(file, controller.signal)
-    const response = await fetch(getUploadApiUrl(), {
+    const response = await fetch(getUploadApiUrl(logPayload.upload_id), {
       method: 'POST',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        'X-Upload-ID': logPayload.upload_id,
       },
       body: JSON.stringify({
         init_data: initData,
@@ -942,9 +939,9 @@ async function uploadFileAttempt(
   const timeoutId = globalThis.setTimeout(() => controller.abort(), MEDIA_UPLOAD_TIMEOUT_MS)
   let response: Response
   try {
-    response = await fetch(getUploadApiUrl(), {
+    response = await fetch(getUploadApiUrl(uploadLogPayload.upload_id), {
       method: 'POST',
-      headers: { Accept: 'application/json', 'X-Upload-ID': uploadLogPayload.upload_id },
+      headers: { Accept: 'application/json' },
       body: formData,
       cache: 'no-store',
       credentials: 'same-origin',

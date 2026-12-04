@@ -94,7 +94,7 @@ describe('Mini App upload transport', () => {
     const uploadIds: string[] = []
     const rejected = JSON.stringify({ ok: false, code, error: 'Ошибка загрузки' })
     const fetchMock = jest.fn(async (_url, init?: RequestInit) => {
-      uploadIds.push(new Headers(init?.headers).get('X-Upload-ID') || '')
+      uploadIds.push(new URL(String(_url), 'https://example.test').searchParams.get('upload_id') || '')
       if (init?.body instanceof FormData) {
         return {
           ok: false,
@@ -124,10 +124,10 @@ describe('Mini App upload transport', () => {
         responseText = rejected
         onload?: () => void
 
-        open() {}
-        setRequestHeader(name: string, value: string) {
-          if (name === 'X-Upload-ID') uploadIds.push(value)
+        open(_method: string, url: string) {
+          uploadIds.push(new URL(url, 'https://example.test').searchParams.get('upload_id') || '')
         }
+        setRequestHeader() {}
         send(body: FormData) {
           expect(body.get('file')).toBeInstanceOf(File)
           this.onload?.()

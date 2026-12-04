@@ -3936,7 +3936,7 @@ async def miniapp_action(request: web.Request) -> web.Response:
 
 
 async def miniapp_upload(request: web.Request) -> web.Response:
-    upload_id = request.headers.get("X-Upload-ID", "")
+    upload_id = request.query.get("upload_id", "")
     if not re.fullmatch(r"[a-f0-9]{32}", upload_id):
         upload_id = uuid4().hex
     transport = "json" if request.content_type == "application/json" else "multipart"
@@ -6871,7 +6871,7 @@ def setup_miniapp_routes(app: web.Application):
                 response.headers["Access-Control-Allow-Credentials"] = "true"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = (
-                "Content-Type, Authorization, X-Telegram-Init-Data, X-Requested-With, X-Upload-ID"
+                "Content-Type, Authorization, X-Telegram-Init-Data, X-Requested-With"
             )
             response.headers["Access-Control-Max-Age"] = "86400"
             return response
