@@ -83,6 +83,68 @@ describe('Mini App upload transport', () => {
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['xhr', 'invalid_multipart'],
+    ['fetch', 'invalid_multipart'],
+    ['xhr', 'invalid_image'],
+    ['fetch', 'invalid_image'],
+  ])('retries %s only when the server reports rejected multipart (%s)', async (transport, code) => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Desktop Chrome' })
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: jest.fn(() => true) })
+    const rejected = JSON.stringify({ ok: false, code, error: 'Ошибка загрузки' })
+    const fetchMock = jest.fn(async (_url, init?: RequestInit) => {
+      if (init?.body instanceof FormData) {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          text: async () => rejected,
+        }
+      }
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        file_kind: 'image_reference',
+        filename: 'reference.jpg',
+        content_type: 'image/jpeg',
+        data_base64: btoa('image-bytes'),
+        reference_category_id: 'category-1',
+      })
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true, url: 'https://example.test/reference.jpg', kind: 'image', filename: 'reference.jpg',
+        }),
+      }
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+    if (transport === 'xhr') {
+      class RejectingXhr {
+        status = 400
+        responseText = rejected
+        onload?: () => void
+
+        open() {}
+        setRequestHeader() {}
+        send(body: FormData) {
+          expect(body.get('file')).toBeInstanceOf(File)
+          this.onload?.()
+        }
+      }
+      global.XMLHttpRequest = RejectingXhr as unknown as typeof XMLHttpRequest
+    } else {
+      global.XMLHttpRequest = undefined as unknown as typeof XMLHttpRequest
+    }
+
+    const upload = uploadFile('image_reference', new File(['image-bytes'], 'reference.jpg', {
+      type: 'image/jpeg',
+    }), 'category-1')
+    if (code === 'invalid_multipart') {
+      await expect(upload).resolves.toMatchObject({ url: 'https://example.test/reference.jpg' })
+    } else {
+      await expect(upload).rejects.toThrow('Ошибка загрузки')
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(Number(transport === 'fetch') + Number(code === 'invalid_multipart'))
+  })
+
   it('uses JSON directly for image references in Telegram Android WebView', async () => {
     Object.defineProperty(navigator, 'userAgent', {
       configurable: true,
