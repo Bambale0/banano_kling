@@ -789,7 +789,10 @@ function shouldPreferJsonUpload(
   if (isIOS && fileKind === 'trend_video_preview') {
     return file.size <= IOS_TREND_PREVIEW_JSON_MAX_BYTES
   }
-  return file.size <= TELEGRAM_JSON_UPLOAD_MAX_BYTES && (isIOS || /Telegram-Android/i.test(userAgent))
+  if (file.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
+    return false
+  }
+  return /iPhone|iPad|iPod|Telegram-Android/i.test(userAgent)
 }
 
 async function uploadFileAsJson(
