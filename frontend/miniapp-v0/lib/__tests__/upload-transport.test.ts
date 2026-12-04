@@ -17,9 +17,16 @@ describe('Mini App upload transport', () => {
     jest.restoreAllMocks()
   })
 
-  it.each([11, 20_589_712, 50 * 1024 * 1024])(
-    'uses JSON directly for a %i byte trend video in Telegram iOS WebView',
-    async (size) => {
+  it.each([
+    [11, 'trend_video_preview', 'trend.mov', 'video/quicktime'],
+    [20_589_712, 'trend_video_preview', 'trend.mov', 'video/quicktime'],
+    [50 * 1024 * 1024, 'trend_video_preview', 'trend.mov', 'video/quicktime'],
+    [17_461_338, 'image_reference', 'reference.jpg', 'image/jpeg'],
+    [18_213_419, 'image_reference', 'reference.png', 'image/png'],
+    [20 * 1024 * 1024, 'image_reference', 'reference.jpg', 'image/jpeg'],
+  ] as const)(
+    'uses JSON directly for %i bytes / %s in Telegram iOS WebView',
+    async (size, kind, filename, contentType) => {
       Object.defineProperty(navigator, 'userAgent', {
         configurable: true,
         value:
@@ -40,15 +47,15 @@ describe('Mini App upload transport', () => {
           JSON.stringify({
             ok: true,
             url: 'https://example.test/trend.mov',
-            kind: 'video',
-            filename: 'trend.mov',
+            kind: kind === 'image_reference' ? 'image' : 'video',
+            filename,
           }),
       })) as unknown as typeof fetch
 
       // Override the reported size; this test exercises transport selection, not memory use.
-      const file = new File(['video-bytes'], 'trend.mov', { type: 'video/quicktime' })
+      const file = new File(['fixture'], filename, { type: contentType })
       Object.defineProperty(file, 'size', { value: size })
-      const uploaded = await uploadFile('trend_video_preview', file)
+      const uploaded = await uploadFile(kind, file)
 
       expect(uploaded.url).toBe('https://example.test/trend.mov')
       expect(xhrConstructor).not.toHaveBeenCalled()
@@ -67,6 +74,8 @@ describe('Mini App upload transport', () => {
   it.each([
     ['iPhone', 'trend_video_preview', 50 * 1024 * 1024 + 1],
     ['iPhone', 'video_reference', 16 * 1024 * 1024 + 1],
+    ['iPhone', 'image_reference', 20 * 1024 * 1024 + 1],
+    ['Telegram-Android', 'image_reference', 16 * 1024 * 1024 + 1],
     ['Telegram-Android', 'trend_video_preview', 16 * 1024 * 1024 + 1],
     ['Desktop Chrome', 'trend_video_preview', 20_589_712],
   ] as const)('keeps multipart for %s / %s at %i bytes', async (ua, kind, size) => {

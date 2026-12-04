@@ -758,6 +758,7 @@ function fileToBase64(file: File, signal?: AbortSignal): Promise<string> {
 }
 
 const TELEGRAM_JSON_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+const IOS_IMAGE_REFERENCE_JSON_MAX_BYTES = 20 * 1024 * 1024
 const IOS_TREND_PREVIEW_JSON_MAX_BYTES = 50 * 1024 * 1024
 
 export type MediaUploadKind = 'image_reference' | 'video_reference' | 'audio_reference' | 'repeat_choice_image'
@@ -780,8 +781,12 @@ function shouldPreferJsonUpload(
     return false
   }
   const userAgent = navigator.userAgent
-  // Only iOS trend previews use the higher limit; other transports stay unchanged.
-  if (fileKind === 'trend_video_preview' && /iPhone|iPad|iPod/i.test(userAgent)) {
+  const isIOS = /iPhone|iPad|iPod/i.test(userAgent)
+  // Large iOS image references have failed multipart parsing in production.
+  if (isIOS && fileKind === 'image_reference') {
+    return file.size <= IOS_IMAGE_REFERENCE_JSON_MAX_BYTES
+  }
+  if (isIOS && fileKind === 'trend_video_preview') {
     return file.size <= IOS_TREND_PREVIEW_JSON_MAX_BYTES
   }
   if (file.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
