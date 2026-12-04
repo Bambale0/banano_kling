@@ -640,10 +640,14 @@ function parseUploadJson(text: string, status: number): {
   const payload = data as {
     ok?: boolean
     error?: string
+    code?: string
     url?: string
     kind?: 'image' | 'video' | 'audio'
     filename?: string
     reference?: SavedReference | null
+  }
+  if (status === 400 && payload.code === 'invalid_multipart') {
+    throw new UploadTransportError(payload.error || 'Загрузка была прервана. Повторите попытку.')
   }
   if (status < 200 || status >= 300 || payload.ok === false) {
     if (status >= 400 && status < 500 && typeof payload.error === 'string' && payload.error) {
@@ -941,13 +945,17 @@ export async function uploadFile(
     status: response.status,
   })
 
-  const data = await parseJson<{
-    ok: true
-    url: string
-    kind: 'image' | 'video' | 'audio'
-    filename: string
-    reference?: SavedReference | null
-  }>(response)
+  const data = await parseJson<Awaited<ReturnType<typeof uploadFileWithXhr>>>(response).catch((error: unknown) => {
+    if (
+      response.status !== 400 ||
+      !(error instanceof MiniAppApiError) ||
+      error.code !== 'invalid_multipart' ||
+      normalizedFile.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES
+    ) {
+      throw error
+    }
+    return uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+  })
 
   return {
     id: `file_${Date.now()}_${Math.random().toString(36).slice(2)}`,
