@@ -3608,7 +3608,7 @@ _MINIAPP_CLIENT_DEBUG_EVENTS = frozenset(
     }
 )
 _MINIAPP_CLIENT_RESPONSE_EVENTS = frozenset(
-    {"upload-response", "upload-json-fallback-response"}
+    {"upload-response", "upload-json-fallback-response", "upload-outcome"}
 )
 
 
@@ -3936,13 +3936,43 @@ async def miniapp_action(request: web.Request) -> web.Response:
 
 
 async def miniapp_upload(request: web.Request) -> web.Response:
+    upload_id = getattr(request, "query", {}).get("upload_id", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+        upload_id = uuid4().hex
+    content_type = str(getattr(request, "content_type", "") or "").lower()
+    transport = "json" if content_type == "application/json" else "multipart"
+    started_at = time.monotonic()
+    stage_started = {"body": started_at}
+    response = None
+    try:
+        response = await _miniapp_upload(request, content_type, stage_started)
+        return response
+    finally:
+        finished_at = time.monotonic()
+        body_ended = stage_started.get("validation", finished_at)
+        storage_started = stage_started.get("storage")
+        logger.info(
+            "Mini App upload result: upload_id=%s transport=%s stage=%s status=%s "
+            "body_ms=%.1f storage_ms=%s total_ms=%.1f",
+            upload_id,
+            transport,
+            next(reversed(stage_started)),
+            response.status if response is not None else "interrupted",
+            (body_ended - started_at) * 1000,
+            f"{(finished_at - storage_started) * 1000:.1f}" if storage_started is not None else "-",
+            (finished_at - started_at) * 1000,
+        )
+
+
+async def _miniapp_upload(
+    request: web.Request, request_content_type: str, stage_started: dict[str, float]
+) -> web.Response:
     try:
         upload = None
         raw: bytes | None = None
         filename = ""
         declared_content_type = ""
         category_id = None
-        request_content_type = str(getattr(request, "content_type", "") or "").lower()
         if request_content_type == "application/json":
             body = await request.json()
             init_data = str(body.get("init_data", ""))
@@ -3978,6 +4008,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
             filename = getattr(upload, "filename", "") or ""
             declared_content_type = getattr(upload, "content_type", "") or ""
 
+        stage_started["validation"] = time.monotonic()
         telegram_id, _ctx = await _get_user_context(request.app, init_data)
         _ = telegram_id
 
@@ -4048,6 +4079,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
             content_type,
             config_entry["fallback_ext"],
         )
+        stage_started["storage"] = time.monotonic()
         public_url = None
         saved_reference = None
         if file_kind == "repeat_choice_image":
