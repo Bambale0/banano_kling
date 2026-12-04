@@ -82,7 +82,8 @@ async def test_completed_upload_still_counts_against_user_quota(monkeypatch, tmp
     monkeypatch.setenv("WAN3_UPLOAD_USER_QUOTA_BYTES", str(len(image) * 2 - 1))
     session = await wan3_prime_storage.init_upload(actor, kind="image", filename="one.png", size=len(image))
     await wan3_prime_storage.save_chunk(actor, upload_id=session["upload_id"], index=0, total=1, chunk=image)
-    await wan3_prime_storage.complete_upload(actor, upload_id=session["upload_id"])
+    saved = await wan3_prime_storage.complete_upload(actor, upload_id=session["upload_id"])
+    monkeypatch.setenv("WAN3_UPLOAD_USER_QUOTA_BYTES", str(saved["size"] + len(image) - 1))
     with pytest.raises(Wan3PrimeValidationError, match="quota") as caught:
         await wan3_prime_storage.init_upload(actor, kind="image", filename="two.png", size=len(image))
     assert caught.value.status == 429

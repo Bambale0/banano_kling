@@ -35,4 +35,4 @@ async def test_completed_upload_is_a_valid_image_reference_and_completion_is_ide
     assert completed['url'].startswith('https://owned.example/uploads/')
     repeated = await storage.complete_upload(actor, upload_id=upload['upload_id'])
     assert repeated['url'] == completed['url']
-    assert len(list(Path('static/uploads/wan3_prime/references').rglob('*.png'))) == 1
+    assert len(list(Path('static/uploads/wan3_prime/references').rglob('*.jpg'))) == 1
