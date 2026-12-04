@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot import db as db_backend
 from bot import web_auth, web_commerce, web_iteropay
 from bot.services.iteropay import IteroPay, IteroPayError, signature
+from bot.services.lava_service import lava_service
 from bot.shared_accounts.wallet import WalletService
 
 
@@ -54,6 +55,18 @@ async def test_iteropay_checkout_and_recovery_credit_only_verified_owner(
     monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
         "id": "p100", "name": "Пакет", "price_rub": "1500.01", "credits": 110,
     })
+    monkeypatch.setattr(web_commerce.preset_manager, "get_packages", lambda: [{"id": "p100"}])
+    monkeypatch.setattr(web_commerce, "_package", lambda _: (150001, "110", "lava-offer", "Пакет"))
+    monkeypatch.setattr(lava_service, "api_key", "test-lava-key")
+    lava_create = AsyncMock(return_value={
+        "ok": True, "id": "lava-demo-invoice", "contractId": "lava-demo-contract",
+        "paymentUrl": "https://gate.lava.top/payment/demo",
+    })
+    monkeypatch.setattr(lava_service, "create_invoice", lava_create)
+    monkeypatch.setattr(lava_service, "get_invoice", AsyncMock(return_value={
+        "id": "lava-demo-invoice", "contractId": "lava-demo-contract",
+        "amount": "1500.01", "currency": "RUB",
+    }))
     remote = {
         "id": "pin_fake", "type": "payin", "currency": "RUB", "method": "sbp",
         "amount": "1500.01", "status": "processing", "livemode": mode == "live",
@@ -84,7 +97,16 @@ async def test_iteropay_checkout_and_recovery_credit_only_verified_owner(
     payload = {"request_key": "iteropay-test-checkout-1", "package_id": "p100",
                "iteropay_mode": mode}
     async with TestClient(TestServer(app)) as client:
-        rejected = await client.post(prefix + "/create", json={**payload, "iteropay_mode": ""},
+        catalog = await client.get(prefix + "/packages", headers=auth(cookie))
+        assert [method["provider"] for method in (await catalog.json())["methods"]] == ["lava", "iteropay"]
+        lava = await client.post(prefix + "/create", headers=auth(cookie), json={
+            "request_key": "lava-existing-checkout-1", "package_id": "p100", "email": "buyer@example.com",
+        })
+        assert (await lava.json())["payment_url"] == "https://gate.lava.top/payment/demo"
+        assert lava_create.await_count == 1
+        assert create_mock.await_count == 0
+        wrong_mode = "test" if mode == "live" else "live"
+        rejected = await client.post(prefix + "/create", json={**payload, "iteropay_mode": wrong_mode},
                                      headers=auth(cookie))
         assert rejected.status == 409
         response = await client.post(prefix + "/create", json=payload, headers=auth(cookie))

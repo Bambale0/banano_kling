@@ -182,24 +182,12 @@ async def _get_order(order_id: str, account_id: str | None = None):
         return await (await db.execute(stmt, tuple(params))).fetchone()
 
 
-async def list_packages(request: web.Request) -> web.Response:
-    from bot.web_auth import _json, _session_account
-
-    account = await _session_account(request)
-    if not account:
-        return _json({"ok": False, "error": "session_required"}, 401)
-    from bot.shared_accounts.store import linked_platforms
-
-    # Report unavailable rather than claiming all a linked user's funds
-    # exist in the independent web ledger.
-    mode = web_iteropay.selected_mode()
-    ready = bool(IteroPay.configured(mode)) if mode else bool(lava_service.enabled)
-    available = ready and _enabled() and not await linked_platforms(account)
+def _catalog_packages(provider: str) -> list:
     rows = []
     for package in preset_manager.get_packages():
         try:
             package_id = str(package["id"])
-            if mode:
+            if provider == "iteropay":
                 _, amount, credits, name = _priced_package(package_id)
             else:
                 amount, credits, _, name = _package(package_id)
@@ -209,9 +197,27 @@ async def list_packages(request: web.Request) -> web.Response:
             "id": package_id, "name": name,
             "price_rub": f"{Decimal(amount) / 100:.2f}", "credits": credits,
         })
-    return _json({"ok": True, "provider": "iteropay" if mode else "lava",
-                  "available": available, "packages": rows,
-                  **({"sandbox": mode == "test"} if mode else {})})
+    return rows
+
+
+async def list_packages(request: web.Request) -> web.Response:
+    from bot.shared_accounts.store import linked_platforms
+    from bot.web_auth import _json, _session_account
+
+    account = await _session_account(request)
+    if not account:
+        return _json({"ok": False, "error": "session_required"}, 401)
+    methods = []
+    mode = web_iteropay.selected_mode()
+    if _enabled() and not await linked_platforms(account):
+        if lava_service.enabled:
+            methods.append({"provider": "lava", "packages": _catalog_packages("lava")})
+        if IteroPay.configured(mode):
+            methods.append({"provider": "iteropay", "sandbox": mode == "test",
+                            "packages": _catalog_packages("iteropay")})
+    methods = [method for method in methods if method["packages"]]
+    primary = methods[0] if methods else {"provider": "lava", "packages": []}
+    return _json({"ok": True, "available": bool(methods), "methods": methods, **primary})
 
 
 async def create_payment(request: web.Request) -> web.Response:
@@ -229,14 +235,13 @@ async def create_payment(request: web.Request) -> web.Response:
     if await linked_platforms(account):
         return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
                       "error": "Для связанного аккаунта используйте проверенную Telegram-студию. Балансы пока не объединены."}, 409)
-    mode = web_iteropay.selected_mode()
-    iteropay = IteroPay.configured(mode) if mode else None
+    mode = ""
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
             raise TypeError("Invalid request")
-        requested_mode = payload.get("iteropay_mode", "")
-        if requested_mode != mode:
+        mode = payload.get("iteropay_mode", "")
+        if mode not in ("", "test", "live") or (mode and mode != web_iteropay.selected_mode()):
             return _json({"ok": False, "error": "Способ оплаты изменился. Обновите страницу."}, 409)
         key = str(payload.get("request_key") or "")
         package_id = str(payload.get("package_id") or "")
@@ -254,6 +259,7 @@ async def create_payment(request: web.Request) -> web.Response:
     except (ValueError, TypeError, KeyError):
         return _json({"ok": False, "error": "Проверьте пакет." if mode else
                       "Проверьте пакет и email для чека."}, 400)
+    iteropay = IteroPay.configured(mode) if mode else None
     if not _enabled() or not (iteropay if mode else lava_service.enabled):
         return _json({"ok": False, "error": "Платёжный провайдер недоступен."}, 503)
     await ensure_web_payment_schema()

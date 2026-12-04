@@ -3,25 +3,29 @@
 import { useEffect, useRef, useState } from 'react'
 
 type Package = { id: string; name: string; price_rub: string; credits: string }
+type PaymentMethod = { provider: 'lava' | 'iteropay'; sandbox?: boolean; packages: Package[] }
 type Order = {
   order_id: string
   status: 'creating' | 'pending' | 'credited' | 'failed'
   payment_url: string | null
   amount_rub: string
   credits: string
+  provider?: PaymentMethod['provider']
   sandbox?: boolean
 }
 
 export function WebPaymentsPanel({ onBalanceChanged }: { onBalanceChanged: () => void }) {
-  const [packages, setPackages] = useState<Package[]>([])
+  const [methods, setMethods] = useState<PaymentMethod[]>([])
   const [packageId, setPackageId] = useState('')
   const [email, setEmail] = useState('')
-  const [provider, setProvider] = useState<'lava' | 'iteropay'>('lava')
-  const [sandbox, setSandbox] = useState(false)
+  const [provider, setProvider] = useState<PaymentMethod['provider']>('lava')
   const [order, setOrder] = useState<Order | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const checkoutKey = useRef('')
+  const method = methods.find(entry => entry.provider === provider)
+  const packages = method?.packages ?? []
+  const sandbox = method?.sandbox === true
 
   useEffect(() => {
     const controller = new AbortController()
@@ -31,14 +35,16 @@ export function WebPaymentsPanel({ onBalanceChanged }: { onBalanceChanged: () =>
       if (!response.ok) throw new Error('Catalog unavailable')
       return await response.json() as {
         ok?: boolean; available?: boolean; packages?: Package[]
-        provider?: 'lava' | 'iteropay'; sandbox?: boolean
+        provider?: PaymentMethod['provider']; sandbox?: boolean; methods?: PaymentMethod[]
       }
     }).then(data => {
-      if (!controller.signal.aborted && data.ok && data.available && data.packages?.length) {
-        setProvider(data.provider ?? 'lava')
-        setSandbox(data.sandbox === true)
-        setPackages(data.packages)
-        setPackageId(data.packages[0].id)
+      const available = data.methods ?? (data.packages?.length ? [{
+        provider: data.provider ?? 'lava', sandbox: data.sandbox, packages: data.packages,
+      }] : [])
+      if (!controller.signal.aborted && data.ok && data.available && available.length) {
+        setMethods(available)
+        setProvider(available[0].provider)
+        setPackageId(available[0].packages[0].id)
       }
     }).catch(() => {
       if (!controller.signal.aborted) setError('Не удалось загрузить актуальные цены.')
@@ -88,7 +94,7 @@ export function WebPaymentsPanel({ onBalanceChanged }: { onBalanceChanged: () =>
       if (!response.ok || !data.ok || !data.order_id) {
         if (data.order_id) setOrder({
           order_id: data.order_id, status: 'creating', payment_url: null,
-          amount_rub: '', credits: '', sandbox,
+          amount_rub: '', credits: '', sandbox, provider,
         })
         throw new Error(data.error || 'Не удалось создать счёт.')
       }
@@ -108,6 +114,23 @@ export function WebPaymentsPanel({ onBalanceChanged }: { onBalanceChanged: () =>
       : provider === 'iteropay' ? 'Оплата через СБП. Кредиты появятся после подтверждения оплаты.'
       : 'Оплата через Lava. Кредиты появятся после подтверждения оплаты.'}</p>
     <form className="space-y-3" onSubmit={event => void createPayment(event)}>
+      {methods.length > 1 ? <div>
+        <label className="block text-sm text-[#d7c0a2]" htmlFor="web-payment-method">Способ оплаты</label>
+        <select id="web-payment-method" value={provider} disabled={busy}
+          className="min-h-11 w-full border border-[#a48350] bg-[#151b1b] p-2 text-white"
+          onChange={event => {
+            const selection = methods.find(entry => entry.provider === event.target.value)
+            if (!selection) return
+            setProvider(selection.provider)
+            setPackageId(selection.packages.some(pack => pack.id === packageId)
+              ? packageId : selection.packages[0].id)
+            checkoutKey.current = ''
+          }}>
+          {methods.map(entry => <option key={entry.provider} value={entry.provider}>
+            {entry.provider === 'lava' ? 'Lava' : entry.sandbox ? 'СБП через IteroPay (тест)' : 'СБП через IteroPay'}
+          </option>)}
+        </select>
+      </div> : null}
       <label className="block text-sm text-[#d7c0a2]" htmlFor="web-payment-package">Пакет</label>
       <select id="web-payment-package" value={packageId}
         onChange={event => { setPackageId(event.target.value); checkoutKey.current = '' }}
@@ -139,7 +162,7 @@ export function WebPaymentsPanel({ onBalanceChanged }: { onBalanceChanged: () =>
       {order.payment_url && order.status === 'pending' ? <a href={order.payment_url}
         target="_blank" rel="noopener noreferrer"
         className="inline-flex min-h-11 items-center border border-[#d6ad64] px-4 text-[#e9c684] underline">
-        {provider === 'lava' && !order.sandbox ? 'Открыть страницу оплаты Lava' : 'Открыть страницу оплаты СБП'}
+        {order.provider === 'iteropay' || order.sandbox ? 'Открыть страницу оплаты СБП' : 'Открыть страницу оплаты Lava'}
       </a> : null}
       <button type="button" onClick={() => void checkPayment(order.order_id)}
         className="min-h-11 border border-[#8c7658] px-4 text-sm text-white">
