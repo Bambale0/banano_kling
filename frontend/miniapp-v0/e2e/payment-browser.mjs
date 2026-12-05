@@ -101,6 +101,7 @@ try {
           }
           paymentRequests++
           assert.equal(body.provider, 'lava_card'); assert.equal(body.package_id, 'start')
+          assert.equal(body.customer_email, 'buyer@gmail.com')
           await new Promise(resolve => setTimeout(resolve, 1250))
           data = { ok: true, provider: 'lava_card', order_id: '9007199254740993123', payment_id: 'fixture', payment_url: exactUrl, credits: 50 }
         }
@@ -146,6 +147,7 @@ try {
     // A website-minted Telegram-shaped session must NOT be forced to the
     // website login a second time: it already runs in a browser.
     assert.equal(await page.getByRole('button', { name: 'Баланс и пополнение на сайте' }).count(), 0)
+    await page.getByLabel('Почта для оплаты через Lava.top').fill('buyer@gmail.com')
     await page.getByRole('button', { name: 'Карта', exact: true }).click()
     const proceed = page.getByRole('link', { name: 'Перейти к оплате', exact: true })
     await proceed.waitFor()
