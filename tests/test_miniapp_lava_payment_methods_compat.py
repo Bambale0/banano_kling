@@ -129,8 +129,6 @@ async def test_lava_checkout_missing_email_returns_stable_code_without_provider_
     from bot.handlers.miniapp_lava_payment_methods_compat import (
         install_miniapp_lava_payment_methods,
     )
-    from bot import miniapp as miniapp_module
-
     service = SimpleNamespace(
         enabled=True,
         create_invoice=AsyncMock(),
@@ -174,8 +172,6 @@ async def test_lava_checkout_logs_stage_timings_without_payment_or_email_data(
     from bot.handlers.miniapp_lava_payment_methods_compat import (
         install_miniapp_lava_payment_methods,
     )
-    from bot import miniapp as miniapp_module
-
     service = SimpleNamespace(
         enabled=True,
         create_invoice=AsyncMock(return_value={"ok": True}),

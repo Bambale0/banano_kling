@@ -2,13 +2,15 @@
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
-from bot import database, db as db_backend
+from bot import database
 from bot import db as db_backend
 from bot.partner_commission_settings import set_partner_commission_percent
 from bot.partner_policy import (
