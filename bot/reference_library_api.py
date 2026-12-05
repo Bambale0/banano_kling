@@ -1,5 +1,7 @@
 """Authenticated personal-library API. No caller-supplied owner IDs."""
 
+import asyncio
+
 from aiohttp import web
 
 from bot import database, reference_library
@@ -30,6 +32,30 @@ async def reference_library_action(request):
             offset = int(body.get('offset') or 0)
             items = await reference_library.list_items(telegram_id, category, kind=body.get('kind'), offset=offset)
             return web.json_response({'ok': True, 'items': items, 'next_offset': offset + 40 if len(items) == 40 else None})
+        elif action == 'check_item':
+            from bot.services.media_input_utils import (
+                is_local_upload_source,
+                local_upload_presence_without_download,
+            )
+
+            raw_id = str(body.get('reference_id') or '')
+            if not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 19 or not 0 < int(raw_id) < 2 ** 63:
+                raise ValueError('Неверный референс')
+            reference = await database.get_saved_reference_by_id(telegram_id, int(raw_id))
+            if not reference:
+                raise PermissionError('Референс недоступен. Загрузите его заново')
+            # Only probe trusted local uploads, never arbitrary external URLs.
+            # Do not download objects or block the event loop/bootstrap.
+            available = True
+            if is_local_upload_source(reference.file_url):
+                try:
+                    available = await asyncio.wait_for(
+                        asyncio.to_thread(local_upload_presence_without_download, reference.file_url),
+                        timeout=5.0,
+                    )
+                except TimeoutError:
+                    available = None
+            return web.json_response({'ok': True, 'available': available})
         elif action in {'save_item', 'remove_item'}:
             raw_id = str(body.get('reference_id') or '')
             if not raw_id.isdigit() or not 0 < int(raw_id) < 2 ** 63:

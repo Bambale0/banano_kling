@@ -53,7 +53,8 @@ function LivePreview({ trend }: { trend: ShowcaseTrend }) {
   const livePreview = trend.preview_video_url
     ? normalizeMiniAppMediaUrl(trend.preview_video_url)
     : (/\/uploads\/trend-previews\//.test(preview) ? preview : '')
-  const canAutoPlay = video && Boolean(poster) && Boolean(livePreview)
+  // A poster is a fallback frame, not a prerequisite for the compact clip.
+  const canAutoPlay = video && Boolean(livePreview)
     && /\/uploads\/trend-previews\//.test(livePreview)
 
   useEffect(() => {
@@ -297,13 +298,13 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
       {categoryId === null ? categories.filter((row) => row.is_visible && row.total > 0).map((row) => (
         <section key={row.id} aria-label={row.title} className="space-y-3">
           <div className="flex min-w-0 items-center justify-between gap-3">
-            <h3 className="min-w-0 truncate font-serif text-lg font-semibold text-gold">
+            <h3 className="christmas-heading min-w-0 truncate font-serif text-lg font-semibold text-gold">
               {row.emoji ? row.emoji + ' ' : ''}{row.title}
             </h3>
             <Button
               variant="secondary"
               size="sm"
-              className="christmas-frost relative h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
+              className="christmas-frost christmas-control relative h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
               onClick={() => openCategory(row.id)}
               aria-label={'Все тренды категории ' + row.title}
             >

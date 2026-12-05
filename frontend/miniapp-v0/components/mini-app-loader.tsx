@@ -1,9 +1,49 @@
 'use client'
 
 import { LoaderCircle, Send } from 'lucide-react'
+import { useSyncExternalStore, type CSSProperties } from 'react'
+import { getSeasonalSnapshot, subscribeSeasonal, getServerSeasonalSnapshot } from '@/lib/seasonal-launch'
+import { ChristmasTheme, christmasAssetPath } from './christmas-theme'
 import { BRAND_NAME } from '@/lib/brand'
 
-export function MiniAppLoader() {
+function ChristmasSplash({ detail }: { detail: string }) {
+  return (
+    <ChristmasTheme enabled className="christmas-splash">
+      <main className="christmas-splash-main" data-christmas-splash aria-busy="true">
+        <div className="christmas-splash-landscape" aria-hidden="true" style={{
+          '--splash-landscape-top': 'url("' + christmasAssetPath('reference-top.webp') + '")',
+          '--splash-landscape-bottom': 'url("' + christmasAssetPath('reference-bottom.webp') + '")',
+        } as CSSProperties} />
+        <section className="christmas-splash-frame" role="status" aria-live="polite">
+          <h1 className="sr-only">{BRAND_NAME}</h1>
+          <picture className="christmas-splash-picture">
+            <source media="(min-width: 640px) and (min-aspect-ratio: 1/1)"
+              srcSet={christmasAssetPath('reference-splash-landscape-center.webp')} width={941} height={660} />
+            <img className="christmas-splash-reference" src={christmasAssetPath('reference-splash.webp')}
+              width={941} height={1672} alt="" decoding="async" fetchPriority="high" />
+          </picture>
+          <p className="sr-only">Загружаем магию NEUROMIX...</p>
+          <div className="christmas-splash-progress" role="progressbar" aria-label="Загрузка приложения">
+            <div className="christmas-splash-progress-light" />
+          </div>
+          <span className="sr-only">{detail}</span>
+        </section>
+      </main>
+    </ChristmasTheme>
+  )
+}
+
+export function MiniAppLoader({ seasonal, detail = 'Получаем данные Telegram' }: {
+  seasonal?: boolean; detail?: string
+} = {}) {
+  const earlySeasonal = useSyncExternalStore(subscribeSeasonal, getSeasonalSnapshot, getServerSeasonalSnapshot)
+  const enabled = seasonal ?? earlySeasonal
+  if (enabled === true) return <ChristmasSplash detail={detail} />
+  // Before the public setting is known, do not flash the standard loader.
+  // Authentication continues independently; there is no minimum splash duration.
+  if (enabled === null) return <main className="min-h-svh bg-[#070b12]" role="status" aria-busy="true">
+    <span className="sr-only">{detail}</span>
+  </main>
   return (
     <main
       className="relative flex min-h-svh items-center justify-center overflow-hidden px-5 py-10"
@@ -41,7 +81,7 @@ export function MiniAppLoader() {
 
           <div className="mt-5 flex items-center gap-2 text-xs text-muted-foreground/80">
             <LoaderCircle className="h-3.5 w-3.5 animate-spin text-gold" />
-            Получаем данные Telegram
+            {detail}
           </div>
         </div>
       </section>

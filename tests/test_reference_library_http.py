@@ -47,7 +47,7 @@ async def test_http_folder_upload_is_pinned_and_reusable(monkeypatch, tmp_path, 
     assert len(await reference_library.list_items(701, folder['id'])) == 1
 
 
-@pytest.mark.parametrize('action', ['items', 'rename_category', 'save_item', 'remove_item'])
+@pytest.mark.parametrize('action', ['items', 'rename_category', 'save_item', 'remove_item', 'check_item'])
 async def test_http_rejects_forged_owner_and_foreign_category(monkeypatch, action):
     user = await database.get_or_create_user(702)
     folder = await reference_library.create_category(701, 'Одежда')
@@ -72,3 +72,21 @@ async def test_foreign_category_upload_is_rejected_before_saving_any_bytes(monke
     }))
     assert response.status == 403
     save.assert_not_awaited()
+
+
+@pytest.mark.parametrize('presence', [True, False, None])
+async def test_check_item_probes_owned_reference_without_downloading(monkeypatch, presence):
+    from unittest.mock import Mock
+
+    from bot.services import media_input_utils
+
+    user = await database.get_or_create_user(701)
+    url = '/uploads/refs/image/701/202609/fixture.png'
+    item = await database.save_user_reference(701, kind='image', file_url=url, file_hash='fixture')
+    monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(701, {'user': user})))
+    probe = Mock(return_value=presence)
+    monkeypatch.setattr(media_input_utils, 'local_upload_presence_without_download', probe)
+    response = await reference_library_action(request({'action': 'check_item', 'reference_id': item.id}))
+    assert response.status == 200, response.text
+    assert json.loads(response.text) == {'ok': True, 'available': presence}
+    probe.assert_called_once_with(url)

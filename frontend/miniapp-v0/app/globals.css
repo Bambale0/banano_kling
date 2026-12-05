@@ -264,8 +264,7 @@
   }
 }
 
-/* Seasonal visuals are mounted only when authenticated bootstrap enables them.
-   No geometry changes, scroll listeners, global font changes or clickable layers. */
+/* Seasonal visual layer; only the authenticated, enabled shell is affected. */
 .christmas-media {
   position: absolute;
   overflow: hidden;
@@ -273,94 +272,311 @@
   user-select: none;
   isolation: isolate;
 }
-
 .christmas-media--top {
   top: 0;
   right: max(0px, var(--miniapp-safe-right));
-  width: min(100%, 560px);
-  height: min(100%, 125px);
-  opacity: .94;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 42%, transparent 100%);
+  width: min(94%, 780px);
+  height: min(100%, 172px);
+  opacity: .98;
+  -webkit-mask-image: radial-gradient(ellipse 105% 112% at 91% 0%, #000 45%, transparent 98%);
+  mask-image: radial-gradient(ellipse 105% 112% at 91% 0%, #000 45%, transparent 98%);
 }
-
 .christmas-media--bottom {
   left: 0;
   right: 0;
   bottom: 0;
-  height: clamp(24px, calc(var(--miniapp-safe-bottom) + 10px), 68px);
-  border-radius: inherit;
-  opacity: .86;
-  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 30%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, #000 30%, transparent 100%);
+  height: clamp(90px, 16vw, 155px);
+  opacity: 1;
+  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 58%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, #000 58%, transparent 100%);
 }
-
-.christmas-media img,
-.christmas-media video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  pointer-events: none;
+.christmas-media img, .christmas-media video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; pointer-events: none;
 }
-.christmas-media--top img,
-.christmas-media--top video { object-position: center top; }
-.christmas-media--bottom img,
-.christmas-media--bottom video { object-position: center bottom; }
+.christmas-media--top img, .christmas-media--top video { object-position: center top; }
+.christmas-media--bottom img, .christmas-media--bottom video { object-position: center bottom; }
 .christmas-media video { opacity: 0; }
 .christmas-media video[data-playing="true"] { opacity: 1; }
 
-[data-christmas-theme="on"] .miniapp-sticky-header .christmas-frost {
-  background-color: color-mix(in srgb, var(--card) 90%, transparent);
+[data-christmas-theme="on"] {
+  --christmas-footer-space: 54px;
+  background-image: radial-gradient(ellipse at 50% 12%, #17202255, transparent 55%);
 }
-[data-christmas-theme="on"] .christmas-frost::after {
+[data-christmas-theme="on"] .christmas-main {
+  padding-bottom: calc(6rem + var(--miniapp-safe-bottom) + var(--christmas-footer-space));
+}
+[data-christmas-theme="on"] .christmas-header-panel {
+  background-color: color-mix(in srgb, var(--card) 90%, transparent);
+  border-color: #b6905466;
+  box-shadow: 0 2px 20px #db9a2922, inset 0 -1px 5px #fbc96938;
+}
+[data-christmas-theme="on"] .christmas-nav-panel {
+  background-color: color-mix(in srgb, var(--card) 94%, transparent);
+  border-color: #d3a75d77;
+  padding-bottom: calc(max(16px, var(--miniapp-safe-bottom)) + var(--christmas-footer-space));
+  background-clip: content-box;
+  box-shadow: 0 -3px 20px #dcac4133;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+[data-christmas-theme="on"] .christmas-nav-tab[aria-current="page"] {
+  background: linear-gradient(180deg, #dca64233, #8b5a1611);
+  box-shadow: inset 0 0 0 1px #e4b45c55, 0 0 12px #e6a73933;
+}
+[data-christmas-theme="on"] .christmas-frost::after,
+[data-christmas-theme="on"] .christmas-control::after {
   content: '';
   position: absolute;
   z-index: 2;
-  inset: 0 0 auto;
-  height: 7px;
+  inset: -1px 0 auto;
+  height: 11px;
   pointer-events: none;
-  border-radius: inherit;
+  border-radius: 100% 100% 65% 65% / 35% 35% 60% 60%;
   background:
-    radial-gradient(ellipse at 18% 0%, #fff 0%, #fff0 50%),
-    radial-gradient(ellipse at 80% 10%, #fff 0%, #fff0 55%),
-    linear-gradient(to bottom, #fff 0%, #f5faff 34%, #c3d9ee 64%, #92adc8 86%, #b1c7d900 100%);
-  clip-path: polygon(0 0,100% 0,100% 65%,96% 87%,91% 48%,85% 73%,79% 59%,74% 89%,68% 47%,62% 68%,56% 45%,50% 77%,44% 58%,38% 89%,31% 55%,24% 76%,18% 48%,12% 83%,6% 60%,0 100%);
+    radial-gradient(ellipse at 20% 0%, #fff 0%, #fff0 70%) 0 0 / 47px 11px repeat-x,
+    radial-gradient(ellipse at 70% 20%, #fff 0%, #fff0 63%) 0 0 / 71px 13px repeat-x,
+    linear-gradient(to bottom, #fff 0%, #edf6ff 31%, #b8cfe4 74%, #91b1ce00 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent);
+  mask-image: linear-gradient(to bottom, #000 65%, transparent);
   filter: drop-shadow(0 1px 2px #cce5ff88);
 }
-
+[data-christmas-theme="on"] .christmas-control::after { height: 6px; }
+[data-christmas-theme="on"] .christmas-header-panel::after { height: 13px; }
+[data-christmas-theme="on"] .christmas-control {
+  box-shadow: inset 0 -1px 1px #f9d07866, 0 2px 10px #dca42c26;
+}
+[data-christmas-theme="on"] .christmas-heading {
+  text-shadow: 0 0 18px #f4ba4e45;
+  text-decoration: underline;
+  text-decoration-color: #dba34b75;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 6px;
+}
+.christmas-garland, .christmas-bow, .christmas-hat {
+  position: absolute; pointer-events: none; user-select: none;
+}
+.christmas-garland { width: 100%; height: 22px; left: 0; z-index: 2; overflow: visible; }
+.christmas-garland--header { top: 0; height: 18px; }
+.christmas-garland--nav { top: -5px; height: 16px; }
+.christmas-bulb { filter: drop-shadow(0 0 2px #ffbd51); }
+[data-christmas-motion="on"] .christmas-bulb { animation: christmas-twinkle 3s ease-in-out infinite alternate; }
+@keyframes christmas-twinkle { from { opacity: .55; } to { opacity: 1; } }
+.christmas-header-bow { width: 46px; height: 32px; left: 50%; top: -19px; transform: translateX(-50%); z-index: 3; filter: drop-shadow(0 2px 3px #0009); }
+.christmas-hat { width: 37px; height: 33px; left: -12px; top: -27px; transform: rotate(-17deg); z-index: 3; }
+[data-christmas-theme="on"] .christmas-header-panel { margin-top: 9px; }
 .christmas-snow {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-  pointer-events: none;
-  overflow: hidden;
-  user-select: none;
+  position: fixed; inset: 0; z-index: 20; pointer-events: none;
+  overflow: hidden; user-select: none;
 }
 .christmas-flake {
   position: absolute;
-  left: var(--flake-x);
-  top: var(--flake-y);
-  color: #e7f4ff;
-  font-size: var(--flake-size);
-  line-height: 1;
-  opacity: .38;
-  text-shadow: 0 0 5px #cce5ff80;
+  left: var(--flake-x); top: var(--flake-y);
+  color: #e7f4ff; font-size: var(--flake-size); line-height: 1;
+  opacity: var(--flake-opacity); text-shadow: 0 0 7px #cce5ff99;
 }
 [data-christmas-motion="on"] .christmas-flake {
   top: 0;
   animation: christmas-fall var(--flake-duration) var(--flake-delay) linear infinite;
 }
 @keyframes christmas-fall {
-  0% { transform: translate3d(0, -5vh, 0) rotate(0deg); opacity: 0; }
-  8% { opacity: .42; }
-  90% { opacity: .42; }
-  100% { transform: translate3d(var(--flake-drift), 105vh, 0) rotate(130deg); opacity: 0; }
+  0% { transform: translate3d(0, -6vh, 0) rotate(0deg); opacity: 0; }
+  8% { opacity: var(--flake-opacity); }
+  90% { opacity: var(--flake-opacity); }
+  100% { transform: translate3d(var(--flake-drift), 106vh, 0) rotate(130deg); opacity: 0; }
+}
+@media (max-width: 639px) {
+  .christmas-flake:nth-child(n+33) { display: none; }
+  .christmas-header-bow { display: none; }
+  .christmas-garland--header { height: 10px; }
+  .christmas-media--top { width: min(100%, 540px); }
+  .christmas-media--bottom { height: 105px; }
+}
+@media (min-width: 640px) {
+  [data-christmas-theme="on"] { --christmas-footer-space: 62px; }
+  .christmas-media--bottom { width: min(100%, 1440px); left: 50%; right: auto; transform: translateX(-50%); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .christmas-flake {
-    animation: none !important;
-    top: var(--flake-y) !important;
+  .christmas-flake { animation: none !important; top: var(--flake-y) !important; }
+  .christmas-bulb { animation: none !important; }
+}
+
+.christmas-button-bow {
+  width: 23px; height: 16px; right: -5px; top: -8px; z-index: 3;
+  filter: drop-shadow(0 1px 2px #0009);
+}
+
+/* Reference fidelity: full-width transparent photography, compact floating
+   menu and a softly sculpted, irregular snowcap. Keep pointer-events off. */
+[data-christmas-theme="on"] {
+  --christmas-footer-space: 22px;
+}
+[data-christmas-theme="on"] .miniapp-sticky-header {
+  padding-top: calc(max(34px, var(--miniapp-safe-top)) + 12px);
+  background: linear-gradient(to bottom, #060a10 40%, #060a10e8 82%, #060a1000);
+}
+[data-christmas-theme="on"] .christmas-media--top {
+  left: 0; right: 0; top: 0; width: 100%; height: clamp(70px, 9vw, 150px);
+  mask-image: none; -webkit-mask-image: none; opacity: 1;
+}
+[data-christmas-theme="on"] .christmas-media--top img {
+  object-fit: fill; object-position: center top;
+}
+[data-christmas-theme="on"] .christmas-media--bottom {
+  left: 0; right: 0; bottom: 0; width: 100%;
+  height: clamp(108px, 22.2vw, 371px); transform: none;
+  mask-image: none; -webkit-mask-image: none;
+}
+[data-christmas-theme="on"] .christmas-media--bottom img { object-fit: fill; }
+[data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) {
+  max-width: 1000px;
+}
+[data-christmas-theme="on"] .christmas-nav-panel {
+  background: linear-gradient(175deg, #12171bed, #090b10f7);
+  border: 1px solid #dbaf66aa; border-radius: 40px;
+  padding-bottom: max(8px, var(--miniapp-safe-bottom));
+  background-clip: border-box;
+  box-shadow: 0 0 12px #ffc14c66, 0 0 30px #f4ba4330, inset 0 0 16px #ffbc2e13;
+}
+[data-christmas-theme="on"] .christmas-nav-panel button { border-radius: 26px; }
+[data-christmas-theme="on"] .christmas-nav-tab[aria-current="page"] {
+  background: radial-gradient(ellipse at 50% 30%, #c48b354a, #94681b1a);
+  box-shadow: inset 0 0 0 1px #e4b45c99, 0 0 13px #e6a73966;
+}
+[data-christmas-theme="on"] .christmas-header-panel {
+  border-radius: 34px; border-color: #b6905499;
+  background: linear-gradient(170deg, #101419f2, #070a0df2);
+  box-shadow: 0 0 15px #e8ab3638, inset 0 -1px 5px #fbc96938;
+}
+[data-christmas-theme="on"] .christmas-frost::after,
+[data-christmas-theme="on"] .christmas-control::after {
+  inset: -5px 0 auto; height: 23px;
+  border-radius: inherit; background: var(--christmas-snow-art) center top / 220px 23px repeat-x;
+  mask-image: none; -webkit-mask-image: none;
+  filter: drop-shadow(0 2px 2px #08101b99);
+}
+[data-christmas-theme="on"] .christmas-control::after {
+  inset: -5px 0 auto; height: 16px; background-size: 105px 16px;
+}
+[data-christmas-theme="on"] .christmas-header-panel::after,
+[data-christmas-theme="on"] .christmas-nav-panel::after {
+  inset: -10px 0 auto; height: 28px; background-size: 250px 28px;
+}
+[data-christmas-theme="on"] .christmas-frost:not(.christmas-header-panel):not(.christmas-nav-panel) {
+  border-color: #b68b3d55;
+}
+.christmas-header-bow {
+  width: 100px; height: 66px; object-fit: contain; top: -38px; z-index: 4;
+}
+.christmas-garland--nav { top: -8px; height: 24px; z-index: 3; }
+.christmas-garland--nav-bottom { top: auto; bottom: -19px; height: 28px; z-index: 3; }
+.christmas-garland--header { top: auto; bottom: -12px; height: 18px; z-index: 3; }
+.christmas-bulb { filter: drop-shadow(0 0 4px #ffbc43); }
+[data-christmas-motion="on"] .christmas-media img {
+  animation: reference-decoration-shimmer 5s ease-in-out infinite alternate;
+}
+@keyframes reference-decoration-shimmer { from { filter: brightness(.96); } to { filter: brightness(1.09); } }
+@media (min-width: 640px) {
+  [data-christmas-theme="on"] { --christmas-footer-space: 54px; }
+  [data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) {
+    margin-bottom: calc(26px + max(0px, var(--miniapp-safe-bottom)));
   }
+  [data-christmas-theme="on"] .christmas-nav-panel { padding-bottom: 8px; }
+}
+@media (max-width: 639px) {
+  [data-christmas-theme="on"] .christmas-media--top { height: 130px; }
+  [data-christmas-theme="on"] .christmas-media--top img { object-fit: cover; object-position: center top; }
+  [data-christmas-theme="on"] .christmas-media--bottom { height: clamp(125px, 40vw, 200px); }
+  [data-christmas-theme="on"] .christmas-media--bottom img { object-fit: cover; object-position: center bottom; }
+  [data-christmas-theme="on"] .christmas-nav > div:not(.christmas-media) { width: calc(100% - 12px); margin-bottom: 8px; }
+  [data-christmas-theme="on"] .christmas-nav-panel { border-radius: 24px; }
+  .christmas-garland--nav-bottom { height: 16px; bottom: -10px; }
+  .christmas-header-bow { display: none; }
+}
+
+/* The approved portrait stays a single, uncropped, undistorted composition.
+   The only changed pixels are its pre-painted progress fill. Keep the live
+   indicator at the original relative coordinates; no invented percentage. */
+.christmas-splash {
+  position: relative; min-height: 100svh; overflow: hidden;
+  background: #070b12;
+}
+.christmas-splash-main {
+  position: relative; min-height: 100svh; display: grid; place-items: center;
+  background: radial-gradient(ellipse at 50% 50%, #11151d, #070b12 72%);
+}
+.christmas-splash-frame {
+  position: relative;
+  width: min(100vw, calc(100svh * 941 / 1672));
+  aspect-ratio: 941 / 1672;
+  margin: 0 auto;
+  overflow: hidden;
+}
+.christmas-splash-reference {
+  display: block; width: 100%; height: auto; object-fit: contain;
+}
+.christmas-splash-progress {
+  position: absolute; left: 16.8%; top: 60.8%; width: 66.5%; height: 2.75%;
+  overflow: hidden; border: 1px solid #e8ba6e; border-radius: 999px;
+  background: #0a0d13; box-shadow: 0 0 14px #f7af3e33;
+}
+.christmas-splash-progress-light {
+  position: absolute; inset: 1px auto 1px 1px; width: 42%; border-radius: inherit;
+  background: radial-gradient(ellipse at 90% 50%, #fff8cc, transparent 20%),
+    linear-gradient(90deg, #9f530a, #ffc34e 54%, #fff8cc);
+  box-shadow: 0 0 12px #ffba37, inset 0 0 3px #fff3c0;
+}
+[data-christmas-motion="on"] .christmas-splash-progress-light {
+  animation: splash-progress-travel 1.65s ease-in-out infinite alternate;
+}
+@keyframes splash-progress-travel { from { transform: translateX(0); } to { transform: translateX(136%); } }
+.christmas-splash .christmas-snow { z-index: 1; opacity: .43; }
+@media (prefers-reduced-motion: reduce) {
+  .christmas-splash-progress-light, .christmas-media img { animation: none !important; }
+}
+
+/* Landscape is a separate full-viewport composition, not a stretched 9:16.
+   The original portrait remains byte-for-byte unchanged on narrow screens. */
+.christmas-splash-picture { display: block; }
+.christmas-splash-landscape { display: none; }
+@media (min-width: 640px) and (min-aspect-ratio: 1/1) {
+  .christmas-splash-main { isolation: isolate; overflow: hidden; }
+  .christmas-splash-landscape {
+    display: block; position: absolute; inset: 0; z-index: 0;
+    pointer-events: none; user-select: none; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 46%, #141920 0%, #080c12 60%, #05080d 100%);
+  }
+  .christmas-splash-landscape::before,
+  .christmas-splash-landscape::after {
+    content: ''; position: absolute; left: 0; right: 0;
+    pointer-events: none; background-repeat: no-repeat;
+    background-size: 100% auto;
+  }
+  .christmas-splash-landscape::before {
+    top: 0; height: min(26svh, 12vw, 220px);
+    background-image: var(--splash-landscape-top);
+    background-position: center top;
+  }
+  .christmas-splash-landscape::after {
+    bottom: 0; height: min(44svh, 22.2vw, 440px);
+    background-image: var(--splash-landscape-bottom);
+    background-position: center bottom;
+  }
+  .christmas-splash-frame {
+    width: min(78vw, 880px, 95.52svh);
+    aspect-ratio: 941 / 660;
+    z-index: 1;
+  }
+  .christmas-splash-picture,
+  .christmas-splash-reference { width: 100%; height: 100%; }
+  .christmas-splash-reference { object-fit: contain; }
+  .christmas-splash-progress {
+    top: 85.91%; height: 6.97%;
+  }
+}
+
+/* Mobile navigation keeps its own snowcap and fairy lights. Large foreground
+   ornaments must never cover feed cards, titles or touch targets. */
+@media (max-width: 639px) {
+  [data-christmas-theme="on"] .christmas-media--bottom { display: none; }
 }

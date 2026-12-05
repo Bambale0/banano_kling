@@ -221,5 +221,7 @@ async def test_mobile_json_upload_roundtrip_uses_real_owned_storage_without_char
         assert response.status == 200, await response.text()
         uploaded = await response.json()
         info = await wan3_prime_probe.for_actor(actor).probe_url(uploaded['url'], kind='image')
-        assert info.width == 320 and info.height == 240 and info.size_bytes == len(raw)
+        assert uploaded["filename"] == "photo.jpg"
+        assert info.extension == ".jpg"
+        assert (info.width, info.height, info.size_bytes) == (320, 240, uploaded["size"])
     assert await balance(actor.user_id) == before

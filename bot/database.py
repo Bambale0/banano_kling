@@ -2352,11 +2352,15 @@ async def complete_payment_atomic(
         db.row_factory = db_backend.Row
         await db.execute("BEGIN IMMEDIATE")
         try:
-            # 1. SELECT transaction FOR UPDATE (имитация через проверку статуса)
-            txn_cursor = await db.execute(
-                "SELECT * FROM transactions WHERE order_id = ?",
-                (order_id,),
-            )
+            # 1. Lock the transaction row on PostgreSQL; SQLite serializes
+            # writers through BEGIN IMMEDIATE.
+            transaction_query = "SELECT * FROM transactions WHERE order_id = ?"
+            if db_backend.is_postgres():
+                # BEGIN IMMEDIATE is translated to plain BEGIN on PostgreSQL.
+                # Lock the order row so concurrent provider callbacks cannot
+                # both observe pending and both credit the wallet.
+                transaction_query += " FOR UPDATE"
+            txn_cursor = await db.execute(transaction_query, (order_id,))
             txn_row = await txn_cursor.fetchone()
             if not txn_row:
                 await db.rollback()
@@ -2393,11 +2397,10 @@ async def complete_payment_atomic(
                 (order_id,),
             )
             if update_result.rowcount != 1:
-                # Уже был переведён кем-то в processing/completed
-                if txn_row["status"] == "processing":
-                    # Другой процесс уже обрабатывает — выходим
-                    await db.rollback()
-                    return {"ok": False, "reason": "already_processing"}
+                # Fail closed even if an unexpected concurrent writer changed
+                # the row after our read. Never continue to credit on a lost CAS.
+                await db.rollback()
+                return {"ok": False, "reason": "already_processing"}
 
             transaction = Transaction(
                 id=txn_row["id"],

@@ -223,6 +223,8 @@ try {
   let pinterestReferencePayload = null
   let pinterestGenerationPayload = null
   const uploadQueue = []
+  const trendPreviewChunkIndices = []
+  let trendPreviewSession
 
   await page.addInitScript(() => {
     window.__copiedText = ''
@@ -666,6 +668,40 @@ try {
       return
     }
 
+    if (path.endsWith('/wan3/upload/init')) {
+      const payload = request.postDataJSON()
+      assert.equal(payload.kind, 'trend_video_preview')
+      assert.equal(payload.size, 1024 * 1024 + 8)
+      trendPreviewSession = payload.upload_id
+      await route.fulfill({ json: { ok: true, upload_id: trendPreviewSession, chunk_size: 1024 * 1024,
+        retry_policy: { chunk_retries: 3, retry_delay_ms: 250, finalization_budget_ms: 360_000 } } })
+      return
+    }
+
+    if (path.endsWith('/wan3/upload/chunk')) {
+      const payload = request.postDataJSON()
+      assert.equal(payload.upload_id, trendPreviewSession)
+      assert.equal(payload.total, 2)
+      const part = Buffer.from(payload.chunk_base64, 'base64')
+      assert.equal(part.length, payload.index === 0 ? 1024 * 1024 : 8)
+      trendPreviewChunkIndices.push(payload.index)
+      if (trendPreviewChunkIndices.length === 2) {
+        await route.fulfill({ status: 524, contentType: 'text/html', body: '<html>Timeout</html>' })
+      } else {
+        await route.fulfill({ json: { ok: true } })
+      }
+      return
+    }
+
+    if (path.endsWith('/wan3/upload/complete')) {
+      assert.equal(request.postDataJSON().upload_id, trendPreviewSession)
+      assert.deepEqual(trendPreviewChunkIndices, [0, 1, 1])
+      const queuedUpload = uploadQueue.shift()
+      assert.ok(queuedUpload)
+      await route.fulfill({ json: { ok: true, ...queuedUpload } })
+      return
+    }
+
     if (path.endsWith('/upload')) {
       const queuedUpload = uploadQueue.shift() || {
         url: 'https://cdn.example/trend-upload.mp4',
@@ -1040,11 +1076,12 @@ try {
   await createTrendForm.locator('input[type="file"]').setInputFiles({
     name: 'trend.mp4',
     mimeType: 'video/mp4',
-    buffer: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]),
+    buffer: Buffer.concat([Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]), Buffer.alloc(1024 * 1024)]),
   })
 
   const uploadedPreview = page.locator('video[src="https://cdn.example/trend-upload.mp4"]')
   await uploadedPreview.waitFor()
+  assert.deepEqual(trendPreviewChunkIndices, [0, 1, 1])
 
   await page.locator('label').filter({ hasText: 'Длительность' }).locator('select').selectOption('10')
   assert.equal(await uploadedPreview.count(), 1)

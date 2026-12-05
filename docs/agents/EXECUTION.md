@@ -1,3 +1,42 @@
+## 2026-12-04 — JPEG upload diagnosis (#763)
+
+- Baseline `c0a6075` on `tanyapi` introduced JSON retry after rejected multipart (#764). Production showed 13 malformed multipart responses and 3 JSON timeout events. Existing logs cannot establish the final result of each logical upload.
+- Correlate both transports and the final client outcome using a random upload ID. Measure backend body parsing and persistence separately. Leave transport limits, retries, authentication and storage behavior as they are. No migration or configuration changes.
+- Verify correlation for XHR and fetch in the existing upload transport tests. Release through the protected branch, verify the deployed revision and smoke endpoints, then check device coverage and production telemetry.
+
+## 2026-12-03 — final mobile feed and reliable festive startup
+
+- User's mobile screenshot shows bottom gifts/oranges overlapping the feed; keep the top and the nav's gold lights/snowcap, hide the mobile foreground bottom artwork. Desktop composition and splash decorations remain.
+- The seasonal API is enabled in production. Startup previously initialized each loader to false and converted lookup failures to false, so a remount or slow lookup could flash/reset the normal loader. Shared window snapshot plus bounded 15-minute non-personal true hint avoids remount reset. Explicit server off clears the hint; authenticated bootstrap wins over late public lookup, failures do not extend TTL. A neutral dark initial state avoids default loader flash while unknown; bootstrap never waits for decoration. VK unaffected.
+- Regression-first commit `5ae2f16c617728ff039dfb8dff9068178bf17637`: verify remount and rejected public lookup preserve a confirmed festive screen, explicit off returns standard loader, mobile foreground hidden while desktop remains, navigation hit testing unchanged. Retain all portrait/landscape coverage in #762. No database or paid-flow changes. Real-device and final deploy verification pending.
+
+## 2026-12-03 — responsive landscape Christmas loading screen
+
+- User confirmed production Christmas appearance but reported that laptop loading remains a narrow 9:16 portrait. Previous CSS intentionally constrained the same portrait to viewport height.
+- Preserve the approved portrait asset unchanged. At widths ≥640px and aspect ratio ≥1, select a 941×660 feathered crop of the approved gold logo, caption and bar; fill the entire viewport with the existing alpha-edged fir and ornament artwork, while keeping the center ratio and actual indeterminate loading bar aligned. No duplicate progressbars, artificial delay, new API, or authentication changes. The extra WebP is 44,104 bytes; portrait browsers retain their existing image source. Existing theme toggle and reduced-motion behavior remain authoritative.
+- Regression-first commit `91e6247a37a7c837cf5d67884d46a61519dd0902`: check full viewport coverage, correct selected source, exact bar alignment, no clipping/overflow at 1280×900, 1366×768, 1920×1080 and 1024×768; restore portrait and verify its original geometry. CI screenshots for each landscape viewport. Production visual validation remains required.
+
+## 2026-12-03 — match approved Christmas artwork, not a reconstruction
+
+- Production baseline `1718b2feb82617d84f6d24898c9ebb6eb13b69b0`; user reported desktop rectangles, plastic snow strips and mismatched loader. Verified the previous #758 is deployed and the public flag is true.
+- Preserve the approved portrait as one 941×1672 WebP, changing only the bar's static fill for a real indeterminate CSS indicator. Use contain/aspect ratio for portrait and landscape; no fixed loading delay. Replace rectangular video crops in the shell with alpha-edged photographic decoration sampled from approved reference, real bow/bells, responsive mobile-specific ornament photographs, textured irregular snowcap, compact gold-lit nav and CSS snowfall/light animation. Existing MP4 assets remain available for compatibility but are no longer fetched by this theme.
+- Regression-first commit `183debf6d87033f5053cfd9eebe52105d6a46322`: enforce whole artwork, natural aspect ratio, indicator coordinates, full-width branches, compact nav, existing click hit-testing and theme off/reduced-motion behavior. No backend/business changes or DB migration. Real screenshots and physical Telegram safe areas must still be verified.
+- Rollback through existing admin theme setting or protected revert; no direct production file edits.
+
+## 2026-12-03 — approved Christmas loading splash
+
+- Baseline `7fda145d522c6a5102b475f897da68256064f0ca`; #757 verified on live frontend and healthy backend. User approved the festive loading animation. Existing first render was blank while platform detection ran, then ordinary MiniAppLoader during bootstrap; web account had a separate spinner.
+- Use three cropped, optimized WebP assets from approved portrait artwork (63,354 + 21,184 + 65,186 bytes). Preserve artwork; animate snow, golden logo and indeterminate progress in CSS rather than embedding a fixed percentage or requiring a video/GIF download. Same-origin assets and existing reduced-motion and device capability checks.
+- One optional credential-free GET `/mini-app/api/seasonal-theme` initiated before hydration, returning only the same administrator-controlled boolean, no-store, bounded read, disabled on failure. No login dependency, no delay/forced animation length, no VK or public login styling. Render normal loader from first HTML; upgrade as soon as the optional setting is known. Authenticated bootstrap remains authoritative on refresh.
+- Tests: commit `0013f027a140db1722240e194b42c0edcf6a9410` adds normal/seasonal/failure and held-bootstrap browser regression; explicit public response test and protected CI focused Jest. Screenshots of actual splash collected in existing artifact. No DB migration, payment or generation changes. Existing admin toggle controls splash and shell. Verify CI, exact deploy revision and public flag, actual browser rendering; physical iOS Telegram host-native splash is outside web UI control.
+
+## 2026-12-03 — Christmas theme visual follow-up
+
+- Baseline production `ad7c65b4e3a6850afcaac2d98b77142dfe2a57b6`; user screenshot confirms enabled theme with abrupt upper media edge, thin footer and sparse snowfall. User approved richer festive visual concept. Root causes: bottom crop 24–68 px and 12 small particles, limited opt-in frost classes.
+- Changes: larger full-width lower media outside the nav panel, safe-area footer reserve and main scroll padding, feathered upper branch, 32 mobile/64 desktop particles with larger snowflakes, SVG garlands, hat and bows, softer frost, gold outlines on header/selected navigation and targeted trend/admin/studio buttons. No new raster/video downloads, backend or business changes; existing global admin toggle and motion fallback preserved.
+- Test-first commit `974c22a2bab7aff8bc80b290d883e45496b258dd`: browser geometry/density, two garlands and actual navigation hit-testing on mobile and desktop. Existing CI checks static posters, video response, disabled/reduced motion and real trend dialogs; upload screenshot artifacts for review. No bypass of protected merge/deploy. Visual acceptance on physical Telegram devices remains pending until verified.
+- Rollback: existing admin theme off, or protected revert. No migration or paid actions.
+
 ## 2026-12-03 — seasonal Christmas visuals in NEUROMIX
 
 - Baseline `b11e5f86533ed4922474187d70e56228b28e7f0f`; public Mini App revision matches baseline, backend health returned `status: ok` and S3. Scope: Telegram and authenticated browser Mini App shell only, not VK, login or separate landing page. Use existing theme tokens and safe-area geometry, no layout reflow, no payment, generation, media-storage or account changes.

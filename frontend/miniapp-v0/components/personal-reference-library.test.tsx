@@ -11,13 +11,14 @@ beforeEach(() => { jest.clearAllMocks() })
 
 test('user selects an outfit from a personal category without uploading again', async () => {
   ;(referenceLibraryAction as jest.Mock).mockImplementation(async action => action === 'categories'
-    ? { categories: [folder], recent: [] } : { items: [dress], next_offset: null })
+    ? { categories: [folder], recent: [] } : action === 'check_item' ? { available: true } : { items: [dress], next_offset: null })
   const select = jest.fn()
   render(<PersonalReferenceLibrary kind="image" onSelect={select} />)
   fireEvent.click(screen.getByRole('button', { name: 'Мои референсы' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Одежда (2)' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Выбрать Чёрное платье' }))
-  expect(select).toHaveBeenCalledWith(expect.objectContaining({ url: dress.url, saved_reference_id: dress.id }))
+  await waitFor(() => expect(select).toHaveBeenCalledWith(expect.objectContaining({ url: dress.url, saved_reference_id: dress.id })))
+  expect(referenceLibraryAction).toHaveBeenCalledWith('check_item', { reference_id: dress.id })
   expect(uploadFile).not.toHaveBeenCalled()
 })
 
@@ -48,4 +49,19 @@ test('show more keeps the first page and appends the next page', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Показать ещё' }))
   expect(await screen.findByRole('button', { name: 'Выбрать Последний наряд' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Выбрать Образ 0' })).toBeInTheDocument()
+})
+
+
+test.each([false, null])('unavailable or inconclusive reference (%s) cannot be selected', async available => {
+  ;(referenceLibraryAction as jest.Mock).mockImplementation(async action => action === 'categories'
+    ? { categories: [], recent: [dress] } : { available })
+  const select = jest.fn()
+  render(<PersonalReferenceLibrary kind="image" onSelect={select} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Мои референсы' }))
+  const button = await screen.findByRole('button', { name: 'Выбрать Чёрное платье' })
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent(available === false ? 'Файл недоступен' : 'Не удалось проверить файл')
+  expect(select).not.toHaveBeenCalled()
+  if (available === false) expect(button).toBeDisabled()
+  else expect(button).not.toBeDisabled()
 })

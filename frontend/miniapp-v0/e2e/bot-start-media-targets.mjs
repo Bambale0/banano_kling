@@ -83,7 +83,14 @@ try {
         const path=url.pathname.split('/api/')[1],body=JSON.parse(req.postData()||'{}')
         calls.push({path,body})
         let data
-        if(path==='bootstrap') data={...bootstrap,telegram_chat_available:available,telegram_bot_start_required:!available}
+        if(path==='seasonal-theme') {
+          assert.equal(req.method(),'GET')
+          assert.equal(req.postData(),null)
+          assert.equal(req.headers()['authorization'],undefined)
+          assert.equal(req.headers()['cookie'],undefined)
+          data={christmas_theme_enabled:false}
+        }
+        else if(path==='bootstrap') data={...bootstrap,telegram_chat_available:available,telegram_bot_start_required:!available}
         else if(path==='write-access'&&nativeMode) {
           assert.equal(body.granted,true)
           assert.equal(body.start_param_fallback,c.start,'Native confirmation preserves exact referral/source')

@@ -130,10 +130,16 @@ export function PersonalReferenceLibrary({ kind: forcedKind, onSelect, disabled 
             {items.map(item => <div key={item.id} className="min-w-0 space-y-2 rounded-xl border border-border p-2">
               <button type="button" disabled={!onSelect || item.available === false} aria-label={`Выбрать ${item.title}`}
                 className="block aspect-square w-full overflow-hidden rounded-lg bg-secondary"
-                onClick={() => {
+                onClick={() => void mutate(async () => {
+                  const checked = await referenceLibraryAction('check_item', { reference_id: item.id })
+                  if (checked.available === false) {
+                    setItems(current => current.map(value => value.id === item.id ? { ...value, available: false } : value))
+                    throw new Error('Файл недоступен. Загрузите его заново.')
+                  }
+                  if (checked.available !== true) throw new Error('Не удалось проверить файл. Попробуйте ещё раз.')
                   onSelect?.({ id: `saved_${item.id}`, saved_reference_id: item.id, name: item.title, type: item.kind, size: 0, url: item.url })
                   setOpen(false)
-                }}>
+                }, false)}>
                 {item.kind === 'image' ? <img src={normalizeMiniAppMediaUrl(item.url)} alt={item.title} loading="lazy" className="h-full w-full object-contain" />
                   : <span className="break-all text-xs">{item.title}</span>}
               </button>

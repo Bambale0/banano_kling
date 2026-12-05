@@ -145,7 +145,12 @@ class SessionClockTests(unittest.IsolatedAsyncioTestCase):
         methods = {"init_upload", "cancel_upload", "save_chunk", "complete_upload", "discard_import"}
         selected = []
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name in {"_now", "_expires"}:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id in {"TREND_PREVIEW_KIND", "TREND_PREVIEW_CHUNK_SIZE"}
+                for target in node.targets
+            ) or isinstance(node, ast.FunctionDef) and node.name in {
+                "_now", "_expires", "_chunk_size", "_require_trend_preview_admin", "_trend_preview_upload_policy",
+            }:
                 selected.append(node)
             elif isinstance(node, ast.ClassDef) and node.name == "Wan3PrimeStorage":
                 node.body = [method for method in node.body if isinstance(method, ast.AsyncFunctionDef) and method.name in methods]

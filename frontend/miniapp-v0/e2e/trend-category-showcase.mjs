@@ -19,15 +19,17 @@ const photo = {
   generation_settings:{kind:'image', ratio:'1:1', preview_type:'image',
     reference_count:1, user_fields:[{key:'Возраст',label:'Возраст',type:'number',required:true,max_length:160}]}
 }
+const compactVideo = '/uploads/trend-previews/live/' + 'a'.repeat(32) + '.mp4'
 const video = {
   ...photo, id: 1402, title:'Живое видео', category:'video',
   tags:['trend','trend-video'], preview_url:'/uploads/motion.mp4', repeat_cost:14,
+  preview_video_url:compactVideo, preview_poster_url:null,
   generation_settings:{kind:'video',ratio:'9:16',preview_type:'video',reference_count:1},
   badge:'new'
 }
 const legacyVideo = {
   ...video, id:1404, title:'Видео без расширения',
-  preview_url:'/uploads/legacy-video?auth=synthetic',
+  preview_url:'/uploads/legacy-video?auth=synthetic', preview_video_url:undefined,
   generation_settings:{kind:'video', ratio:'9:16', reference_count:1},
   badge:undefined
 }
@@ -36,9 +38,12 @@ let privatePrompt = "Use @Image1 in a garden"
 let contentRevision = "v1"
 let legacyPromptRequests = 0
 let catalogRequests = 0
+let fullVideoRequests = 0
 let releaseCatalogRetry
 const catalogRetry = new Promise(resolve => { releaseCatalogRetry = resolve })
 let bootstrapRequests = 0
+let releaseInitialBootstrap
+const initialBootstrap = new Promise(resolve => { releaseInitialBootstrap = resolve })
 let videoUploads = 0
 let recentTasks = []
 let adminMode = false
@@ -75,24 +80,40 @@ try {
     const url=new URL(route.request().url())
     if(url.pathname.endsWith('/telegram-web-app.js'))
       return route.fulfill({contentType:'application/javascript',body:'// test fixture'})
-    if(url.pathname.endsWith('/uploads/motion.mp4') || url.pathname.endsWith('/uploads/legacy-video'))
+    if(url.pathname === compactVideo)
       return route.fulfill({contentType:'video/mp4',body:readFileSync('e2e/fixtures/seedance25-source.mp4')})
+    if(url.pathname.endsWith('/uploads/motion.mp4') || url.pathname.endsWith('/uploads/legacy-video')){
+      fullVideoRequests += 1
+      return route.fulfill({contentType:'video/mp4',body:readFileSync('e2e/fixtures/seedance25-source.mp4')})
+    }
     if(url.pathname.endsWith('/uploads/photo.jpg'))
       return route.fulfill({contentType:'image/jpeg',body:Buffer.from([255,216,255,224,0,16,74,70,73,70])})
     if(url.pathname.includes('/mini-app/api/')){
       let body={ok:true}
-      if(url.pathname.endsWith('/bootstrap')){
+      if(url.pathname.endsWith('/seasonal-theme')){
+        body={christmas_theme_enabled:true}
+      }else if(url.pathname.endsWith('/bootstrap')){
         bootstrapRequests += 1
+        if(bootstrapRequests === 1) await initialBootstrap
         body={ok:true, telegram_id:1601, first_name:'QA', credits:220, is_admin:adminMode,
           christmas_theme_enabled:true,
           telegram_chat_available:true, telegram_bot_start_required:false, bot_username:'qa_bot',
           mini_app_url:base+'/mini-app/', image_models:[{id:'banana_pro',label:'Nano Banana Pro',ratios:['1:1'], qualities:['2K'], max_references:8,costs:{}}],
           video_models:[{id:'seedance_2_5',label:'Seedance 2.5', supports:['imgtxt'], ratios:['9:16'],durations:[10],costs:{}}],
           recent_tasks:recentTasks, saved_references:[], actions:[], payment_packages:[]}
-      }else if(url.pathname.endsWith('/upload')){
+      }else if(url.pathname.endsWith('/wan3/upload/init')){
+        const request=route.request().postDataJSON()
+        assert.equal(request.kind,'trend_video_preview')
+        body={ok:true, upload_id:request.upload_id, chunk_size:1024*1024,
+          retry_policy:{chunk_retries:3,retry_delay_ms:250,finalization_budget_ms:360000}}
+      }else if(url.pathname.endsWith('/wan3/upload/chunk')){
+        assert.ok(route.request().postDataJSON().chunk_base64)
+      }else if(url.pathname.endsWith('/wan3/upload/cancel')){
+        body={ok:true,status:'cancelled'}
+      }else if(url.pathname.endsWith('/wan3/upload/complete')){
         videoUploads += 1
         if (videoUploads === 1) {
-          return route.fulfill({ status:400, json:{ok:false,error:'Формат файла не распознан'} })
+          return route.fulfill({ status:400, json:{ok:false,error:'Формат файла не распознан',code:'validation_error'} })
         }
         body={ok:true, filename:'motion.mp4', kind:'video', url:'/uploads/motion.mp4'}
       }else if(url.pathname.endsWith('/trends/catalog')){
@@ -140,7 +161,68 @@ try {
     if(url.origin===base) return route.continue()
     return route.abort()
   })
-  await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'networkidle'})
+  await page.goto(base+'/mini-app/?tgWebAppData=query_id%3Dfixture',{waitUntil:'domcontentloaded'})
+  const splash=page.locator('[data-christmas-splash]')
+  await splash.waitFor()
+  const splashImages=splash.locator('img')
+  assert.equal(await splashImages.count(),1, 'Approved artwork must remain one composition')
+  await splashImages.first().evaluate(img=>img.decode())
+  assert.equal(await splashImages.first().evaluate(img=>img.naturalWidth),941)
+  assert.equal(await splashImages.first().evaluate(img=>img.naturalHeight),1672)
+  const checkSplash = async () => {
+    const geometry = await splash.evaluate(el => {
+      const img=el.querySelector('img'), bar=el.querySelector('[role="progressbar"]')
+      const a=img.getBoundingClientRect(), b=bar.getBoundingClientRect()
+      return { ratio:a.width/a.height, x:(b.x-a.x)/a.width, y:(b.y-a.y)/a.height,
+        width:b.width/a.width, bottom:a.bottom, top:a.top, viewport:innerHeight }
+    })
+    assert.ok(Math.abs(geometry.ratio-941/1672)<.01, 'Artwork must not be stretched or cropped')
+    assert.ok(Math.abs(geometry.x-.168)<.012 && Math.abs(geometry.y-.608)<.012, 'Loading bar aligned to approved art')
+    assert.ok(geometry.top >= -1 && geometry.bottom<=geometry.viewport+1, 'Full portrait fits screen')
+  }
+  await checkSplash()
+  const originalSplashViewport=page.viewportSize()
+  for (const [width,height] of [[1280,900],[1366,768],[1920,1080],[1024,768]]) {
+    await page.setViewportSize({width,height})
+    await page.waitForFunction(() => {
+      const img=document.querySelector('[data-christmas-splash] img')
+      return img?.complete && img.naturalHeight===660 && img.currentSrc.includes('landscape-center')
+    })
+    await splashImages.first().evaluate(img=>img.decode())
+    const geometry=await splash.evaluate(el=>{
+      const img=el.querySelector('img'), bar=el.querySelector('[role="progressbar"]')
+      const a=img.getBoundingClientRect(), b=bar.getBoundingClientRect()
+      const bg=el.querySelector('.christmas-splash-landscape')
+      const r=bg.getBoundingClientRect(), style=getComputedStyle(bg)
+      return { w:r.width,h:r.height, left:r.left,top:r.top,display:style.display,
+        vw:innerWidth,vh:innerHeight, ratio:a.width/a.height, y:(b.y-a.y)/a.height,
+        x:(b.x-a.x)/a.width, barBottom:b.bottom, scrollWidth:document.documentElement.scrollWidth,
+        topArt:getComputedStyle(bg,'::before').backgroundImage,bottomArt:getComputedStyle(bg,'::after').backgroundImage }
+    })
+    assert.notEqual(geometry.display,'none')
+    assert.ok(Math.abs(geometry.w-width)<2 && Math.abs(geometry.h-height)<2, 'Landscape fills viewport')
+    assert.ok(Math.abs(geometry.left)<2 && Math.abs(geometry.top)<2, 'Landscape starts at viewport origin')
+    assert.ok(Math.abs(geometry.ratio-941/660)<.01, 'Logo composition is not distorted')
+    assert.ok(Math.abs(geometry.x-.168)<.012 && Math.abs(geometry.y-(1017-450)/660)<.012, 'Landscape bar stays aligned')
+    assert.ok(geometry.barBottom<=height+1 && geometry.scrollWidth<=width+1, 'No clipped controls or horizontal scroll')
+    assert.match(geometry.topArt,/reference-top\.webp/)
+    assert.match(geometry.bottomArt,/reference-bottom\.webp/)
+    if(process.env.CHRISTMAS_QA_SCREENSHOTS){
+      mkdirSync(process.env.CHRISTMAS_QA_SCREENSHOTS,{recursive:true})
+      await page.screenshot({path:process.env.CHRISTMAS_QA_SCREENSHOTS+'/christmas-loader-desktop-'+width+'x'+height+'.png'})
+    }
+  }
+  await page.setViewportSize(originalSplashViewport)
+  await page.waitForFunction(() => {
+    const img=document.querySelector('[data-christmas-splash] img')
+    return img?.complete && img.naturalHeight===1672
+  })
+  await checkSplash()
+  assert.equal(await splash.getByRole('progressbar').getAttribute('aria-valuenow'),null,'Indeterminate loading must not fabricate percentage')
+  const splashQa=process.env.CHRISTMAS_QA_SCREENSHOTS
+  if(splashQa){mkdirSync(splashQa,{recursive:true});await page.screenshot({path:splashQa+'/christmas-loader.png'})}
+  releaseInitialBootstrap()
+  await splash.waitFor({state:'detached'})
   // A failed catalog transport must release the spinner and permit retry.
   await page.getByRole('button',{name:'Повторить загрузку трендов'}).waitFor()
   assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0,
@@ -161,8 +243,13 @@ try {
   // Deliberately keep admin metrics in the fixture to exercise stale-response defence.
   assert.doesNotMatch(await live.innerText(),/328 повторов/, 'Viewer tiles must hide private repeat counts')
   assert.equal(await page.getByLabel(/Успешных повторов/).count(),0)
-  // Grid never fetches full original videos, including extensionless media.
-  assert.equal(await live.locator('video').count(),0)
+  // A real compact clip plays even without a JPG, but the grid never fetches the source.
+  await live.scrollIntoViewIfNeeded()
+  const clip = live.locator('video.opacity-100')
+  await clip.waitFor()
+  assert.equal(await clip.getAttribute('poster'),null)
+  assert.equal(await clip.evaluate(el => el.src),new URL(compactVideo+'#t=0.001',base).href)
+  assert.equal(fullVideoRequests,0,'The grid must not fetch full original videos')
   const noExtension=page.getByRole('button',{name:'Открыть тренд Видео без расширения'}).first()
   assert.equal(await noExtension.locator('video').count(),0)
   const initialViewport = page.viewportSize()
@@ -176,7 +263,7 @@ try {
   assert.equal(await seasonalImages.count(), 2)
   for (const image of await seasonalImages.all()) {
     await image.evaluate(img => img.decode())
-    assert.equal(await image.evaluate(img => img.naturalWidth), 960)
+    assert.equal(await image.evaluate(img => img.naturalWidth), initialViewport.width < 640 ? 750 : 1672)
   }
   for (const name of ['christmas-top.mp4','christmas-bottom.mp4']) {
     const response = await context.request.get(base+'/mini-app/seasonal/christmas/'+name)
@@ -196,12 +283,52 @@ try {
     document.documentElement.style.setProperty('--tg-content-safe-area-inset-top', '80px')
     document.documentElement.style.setProperty('--tg-safe-area-inset-bottom', '28px')
   })
+  const festiveLayout = async (minimumSnow, minimumBranchHeight) => {
+    const decoration = await page.evaluate(() => {
+      const bottom = document.querySelector('.christmas-media--bottom')
+      const nav = document.querySelector('nav[aria-label="Разделы приложения"]')
+      const snow = [...document.querySelectorAll('.christmas-flake')]
+        .filter(el => getComputedStyle(el).display !== 'none')
+      const b = bottom.getBoundingClientRect()
+      const n = nav.getBoundingClientRect()
+      return { snow: snow.length, largeSnow: snow.filter(el => parseFloat(getComputedStyle(el).fontSize) >= 20).length,
+        branchHeight:b.height, branchBottom:b.bottom, navBottom:n.bottom,
+        bottomDisplay:getComputedStyle(bottom).display,
+        panelHeight:nav.querySelector('.christmas-nav-panel').getBoundingClientRect().height,
+        topWidth:document.querySelector('.christmas-media--top').getBoundingClientRect().width, viewportWidth:innerWidth,
+        viewportHeight:innerHeight, garlands:document.querySelectorAll('.christmas-garland').length }
+    })
+    assert.ok(decoration.snow >= minimumSnow, 'Snowfall is visibly dense: '+JSON.stringify(decoration))
+    assert.ok(decoration.largeSnow >= 6, 'Large visible snow crystals')
+    if (decoration.viewportWidth < 640) {
+      assert.equal(decoration.bottomDisplay,'none','Mobile feed must not be obscured by gifts or oranges')
+      assert.equal(decoration.branchHeight,0)
+    } else {
+      assert.ok(decoration.branchHeight >= minimumBranchHeight, 'Desktop bottom decoration remains')
+      assert.ok(decoration.branchBottom <= decoration.viewportHeight + 1, 'Bottom decoration stays on screen')
+    }
+    assert.ok(decoration.garlands >= 2, 'Header and navigation carry their own garlands')
+    assert.ok(decoration.topWidth >= decoration.viewportWidth * .95, 'Top branches span the viewport')
+    assert.ok(decoration.panelHeight <= 105, 'Nav is compact, without an empty decorative extension')
+    const tab = page.getByRole('navigation', {name:'Разделы приложения'}).getByRole('button',{name:'Тренды'})
+    assert.ok(await tab.evaluate(el => {
+      const r=el.getBoundingClientRect()
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+      return !!hit && el.contains(hit)
+    }), 'Decorative layers do not intercept the navigation')
+  }
+  await festiveLayout(32, 76)
   if (qa) await page.screenshot({path:qa+'/christmas-mobile.png', animations:'disabled'})
   await page.setViewportSize({width:1280,height:900})
   await page.evaluate(() => {
     document.documentElement.style.removeProperty('--tg-content-safe-area-inset-top')
     document.documentElement.style.removeProperty('--tg-safe-area-inset-bottom')
   })
+  await festiveLayout(56, 90)
+  for(const image of await seasonalImages.all()){
+    await image.evaluate(img=>img.decode())
+    assert.equal(await image.evaluate(img=>img.naturalWidth),1672)
+  }
   if (qa) await page.screenshot({path:qa+'/christmas-desktop.png', animations:'disabled'})
   await page.setViewportSize({width:375,height:640})
   await page.evaluate(() => {
@@ -262,9 +389,9 @@ try {
   const previewUpload = page.getByLabel('Preview тренда', { exact:true })
   const fixture = {name:'motion.mp4', mimeType:'video/mp4', buffer:readFileSync('e2e/fixtures/seedance25-source.mp4')}
   await previewUpload.setInputFiles(fixture)
-  await page.getByText('Формат файла не распознан',{exact:true}).waitFor()
+  await page.getByText(/Не удалось сохранить промо-видео/).waitFor()
   assert.equal(videoUploads,1)
-  await previewUpload.setInputFiles(fixture)
+  await page.getByRole('button',{name:'Повторить загрузку видео',exact:true}).click()
   await page.locator('video[src="/uploads/motion.mp4"]').waitFor()
   assert.equal(videoUploads,2)
   await page.getByRole('button',{name:'Закрыть',exact:true}).click()

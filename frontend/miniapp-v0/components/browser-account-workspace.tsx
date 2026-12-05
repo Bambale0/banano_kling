@@ -9,8 +9,9 @@
  * Legacy Telegram launches continue to mount MiniAppShell unmodified.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ExternalLink, Image as ImageIcon, LoaderCircle, LogOut, RefreshCw, Video } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Image as ImageIcon, LogOut, RefreshCw, Video } from 'lucide-react'
 import { BrowserNativePaidEntry } from './browser-native-paid-entry'
+import { MiniAppLoader } from './mini-app-loader'
 import { WebPublicProfile } from './web-public-profile'
 import { incomingWebReferralCode, publicProfileCodeFromSearch } from '@/lib/web-public-links'
 
@@ -355,12 +356,7 @@ export function BrowserAccountWorkspace() {
 
   if (publicProfileCode) return <WebPublicProfile code={publicProfileCode} />
 
-  if (stage === 'loading' || checking) return <main
-    className="flex min-h-svh items-center justify-center gap-3 bg-[#111719] p-6 text-[#efc17c]"
-    role="status">
-    <LoaderCircle className="size-5 animate-spin" aria-hidden="true" />
-    Проверяем веб-аккаунт…
-  </main>
+  if (stage === 'loading' || checking) return <MiniAppLoader detail="Проверяем веб-аккаунт…" />
 
   if (stage === 'login' || stage === 'error') return <main
     className="flex min-h-svh flex-col items-center justify-center gap-5 bg-[#111719] p-6 text-center text-[#f2e8d5]">

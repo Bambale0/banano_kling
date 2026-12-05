@@ -4,7 +4,7 @@ import { useApp } from '@/lib/app-context'
 import { currentAccountPlatform } from '@/lib/account-platform'
 import { ASTRO_TAB_ID, isAstroVisible } from '@/lib/astro-access'
 import { cn } from '@/lib/utils'
-import { ChristmasMedia } from './christmas-theme'
+import { ChristmasMedia, ChristmasGarland } from './christmas-theme'
 import { LayoutDashboard, Image, Video, Sparkles, Grid3X3, Images, Flame, UserRound } from 'lucide-react'
 
 // Same visual navigation for Telegram's common shell and VK's native actor
@@ -39,10 +39,12 @@ export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, 
       : tabs
 
   return (
-    <nav aria-label="Разделы приложения" className="fixed bottom-0 left-0 right-0 z-50 px-0 sm:px-3 lg:px-4">
-      <div className="mx-auto w-full max-w-[900px]">
-        <div className="glass-strong relative isolate border-t border-border/50 safe-bottom sm:rounded-2xl sm:border">
-          <ChristmasMedia position="bottom" />
+    <nav aria-label="Разделы приложения" className="christmas-nav fixed bottom-0 left-0 right-0 z-50 px-0 sm:px-3 lg:px-4">
+      <ChristmasMedia position="bottom" />
+      <div className="mx-auto w-full max-w-[900px] relative z-[1]">
+        <div className="christmas-frost christmas-nav-panel glass-strong relative isolate border-t border-border/50 safe-bottom sm:rounded-2xl sm:border">
+          <ChristmasGarland position="nav" />
+          <ChristmasGarland position="nav-bottom" />
           <div className="relative z-[1] flex items-stretch justify-around px-2 py-1 lg:px-3 lg:py-1.5">
             {visibleTabs.map(tab => {
               const isActive = activeTab === tab.id
@@ -53,7 +55,7 @@ export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, 
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onTabChange(tab.id)}
                 className={cn(
-                  'relative flex flex-col items-center justify-center',
+                  'christmas-nav-tab relative flex flex-col items-center justify-center',
                   'flex-1 py-2 px-0.5 rounded-xl lg:py-1.5',
                   'transition-all duration-300 ease-out',
                   'focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',

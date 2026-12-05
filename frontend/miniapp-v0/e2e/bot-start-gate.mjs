@@ -156,7 +156,13 @@ try {
       if (url.pathname.includes('/mini-app/api/')) {
         const endpoint = url.pathname.split('/').at(-1)
         const json = body => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
-        if (endpoint === 'bootstrap') {
+        if (url.pathname === '/mini-app/api/seasonal-theme') {
+          assert.equal(request.method(), 'GET', 'Seasonal appearance lookup is read-only')
+          assert.equal(request.postData(), null)
+          assert.equal(request.headers()['authorization'], undefined)
+          assert.equal(request.headers()['cookie'], undefined)
+          await route.fulfill(json({ christmas_theme_enabled: false }))
+        } else if (endpoint === 'bootstrap') {
           // Keep the verified response body on the mocked Request itself;
           // DevTools response.json() is not reliable for long CI browser suites.
           const replyBootstrap = (body, status = 200) => {
