@@ -188,8 +188,11 @@ export function BalanceSheet() {
 
   const focusCustomerEmail = () => {
     window.setTimeout(() => {
-      emailInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      emailInputRef.current?.focus()
+      const input = emailInputRef.current
+      if (typeof input?.scrollIntoView === 'function') {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      input?.focus()
     }, 50)
   }
 
@@ -245,14 +248,14 @@ export function BalanceSheet() {
       toast.error('В приложении ВК доступна только оплата через Lava.')
       return
     }
-    paymentRequestInFlight.current = true
-    const paymentSession = balanceSessionRef.current
-
     if (isLavaProvider(provider) && !customerEmailValid) {
       toast.error('Укажите действующую почту для оплаты через Lava')
       focusCustomerEmail()
       return
     }
+
+    paymentRequestInFlight.current = true
+    const paymentSession = balanceSessionRef.current
 
     const loadingKey = `${packageId}:${provider}`
     setReadyPayment(null)
