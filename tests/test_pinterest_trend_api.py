@@ -223,6 +223,7 @@ async def test_lock_pinterest_run_keeps_ratio_when_probe_fails(monkeypatch):
 
 def test_trend_runner_uses_lazy_image_launcher_after_miniapp_lazy_import_refactor():
     import inspect
+
     from bot import trend_api
 
     source = inspect.getsource(trend_api._run_image_trend)
@@ -239,6 +240,7 @@ async def test_pinterest_repeat_downstream_rejection_has_stable_code_and_request
     from unittest.mock import AsyncMock
 
     from aiohttp import web
+
     from bot import miniapp as miniapp_module
 
     request_id = "pinterest-request-12345678"

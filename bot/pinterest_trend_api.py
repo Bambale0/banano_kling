@@ -634,7 +634,7 @@ async def miniapp_run_pinterest_repeat(request: web.Request) -> web.Response:
             status=400,
             headers={"Cache-Control": "no-store"},
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - public request boundary must return a safe failure envelope
         logger.error(
             "Mini App Pinterest repeat failed request_id=%s trend_id=%s stage=%s error_class=%s",
             request_id,
