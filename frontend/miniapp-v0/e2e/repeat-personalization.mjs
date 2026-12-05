@@ -62,6 +62,7 @@ try {
             const body = route.request().postDataJSON()
             data = body.action === 'categories'
               ? { ok: true, categories: [{ id: 'a'.repeat(32), name: 'Одежда', count: 2 }], recent: [] }
+              : body.action === 'check_item' ? { ok: true, available: true }
               : { ok: true, items: [{ id: '99', kind: 'image', title: 'Сохранённый наряд', filename: 'outfit.png',
                   url: 'https://example.test/outfit.png', available: true }], next_offset: null }
           }
@@ -114,6 +115,7 @@ try {
         await page.getByRole('button', { name: 'Выбрать Сохранённый наряд', exact: true }).waitFor()
         if (admin) await page.screenshot({ path: '/tmp/personal-reference-library-mobile.png', fullPage: true })
         await page.getByRole('button', { name: 'Выбрать Сохранённый наряд', exact: true }).click()
+        await page.getByRole('dialog').waitFor({ state: 'hidden' })
         if (publicAccess || admin) assert.equal(await page.getByRole('button', { name: 'Загрузить свой вариант: Наряд девушки' }).getAttribute('aria-pressed'), 'true')
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       }
