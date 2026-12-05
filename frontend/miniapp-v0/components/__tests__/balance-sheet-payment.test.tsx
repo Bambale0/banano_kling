@@ -29,6 +29,12 @@ beforeEach(() => {
   Object.assign(window.Telegram!.WebApp!, { platform: 'ios', openLink })
 })
 
+async function enterCustomerEmail() {
+  const email = screen.getByLabelText(/Почта для оплаты через Lava.top/)
+  fireEvent.change(email, { target: { value: 'buyer@example.com' } })
+  await waitFor(() => expect(email).toHaveValue('buyer@example.com'))
+}
+
 it('keeps configured fiat methods alongside native Stars in Telegram', () => {
   ;(getInitData as jest.Mock).mockReturnValue('query_id=telegram_fixture')
   render(<BalanceSheet />)
@@ -38,10 +44,25 @@ it('keeps configured fiat methods alongside native Stars in Telegram', () => {
   expect(screen.getByRole('button', { name: /Stars/ })).toBeInTheDocument()
 })
 
+it('requires a valid Lava receipt email before checkout and allows retry after correction', async () => {
+  render(<BalanceSheet />)
+  const email = screen.getByLabelText(/Почта для оплаты через Lava.top/)
+  const card = screen.getByRole('button', { name: 'Карта' })
+
+  fireEvent.click(card)
+  expect(createPayment).not.toHaveBeenCalled()
+  await waitFor(() => expect(email).toHaveFocus())
+
+  fireEvent.change(email, { target: { value: 'buyer@example.com' } })
+  fireEvent.click(card)
+  await waitFor(() => expect(createPayment).toHaveBeenCalledTimes(1))
+})
+
 it('resumes the selected web payment method after login without creating a charge automatically', async () => {
   ;(useApp as jest.Mock).mockReturnValue({ ...fixture, balanceRequest: { packageId: 'start', provider: 'lava_sbp' } })
   render(<BalanceSheet />)
   expect(createPayment).not.toHaveBeenCalled()
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Продолжить: СБП' }))
   await waitFor(() => expect(createPayment).toHaveBeenCalledWith(expect.objectContaining({ packageId: 'start', provider: 'lava_sbp' })))
 })
@@ -55,6 +76,7 @@ it('explains when a retired legacy payment method needs another selection', () =
 
 it('opens an iPhone checkout externally on a fresh tap and reuses the exact signed URL', async () => {
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   const proceed = await screen.findByRole('link', { name: 'Перейти к оплате' })
   expect(openLink).not.toHaveBeenCalled()
@@ -70,6 +92,7 @@ it('opens an iPhone checkout externally on a fresh tap and reuses the exact sign
 it('keeps a direct retry after an Android bridge silently ignores the async open', async () => {
   Object.assign(window.Telegram!.WebApp!, { platform: 'android' })
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   await waitFor(() => expect(openLink).toHaveBeenCalledWith(exactUrl))
   fireEvent.click(await screen.findByRole('link', { name: 'Перейти к оплате' }))
@@ -80,6 +103,7 @@ it('keeps a direct retry after an Android bridge silently ignores the async open
 it('does not show a checkout when creation fails', async () => {
   ;(createPayment as jest.Mock).mockRejectedValue(new Error('Unavailable'))
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   await waitFor(() => expect(createPayment).toHaveBeenCalledTimes(1))
   expect(screen.queryByRole('link', { name: 'Перейти к оплате' })).not.toBeInTheDocument()
@@ -90,6 +114,7 @@ it('does not show a checkout when creation fails', async () => {
 it('falls back to a native external anchor when Telegram has no bridge', async () => {
   Object.assign(window.Telegram!.WebApp!, { openLink: undefined })
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   const proceed = await screen.findByRole('link', { name: 'Перейти к оплате' })
   expect(proceed).toHaveAttribute('href', exactUrl)
@@ -100,6 +125,7 @@ it('falls back to a native external anchor when Telegram has no bridge', async (
 it('leaves the native anchor action available if Telegram throws', async () => {
   openLink.mockImplementation(() => { throw new Error('Bridge unavailable') })
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   const proceed = await screen.findByRole('link', { name: 'Перейти к оплате' })
   const click = new MouseEvent('click', { bubbles: true, cancelable: true })
@@ -116,6 +142,7 @@ it('does not open a late checkout response after the balance sheet closes', asyn
   let resolvePayment!: (value: unknown) => void
   ;(createPayment as jest.Mock).mockImplementation(() => new Promise(resolve => { resolvePayment = resolve }))
   const { rerender } = render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   ;(useApp as jest.Mock).mockReturnValue({ ...fixture, isBalanceOpen: false })
   rerender(<BalanceSheet />)
@@ -196,6 +223,7 @@ it('explains an automatic repeat shortage and starts its configured checkout', a
   expect(region).toHaveTextContent('На балансе 12🍌')
   expect(region).toHaveTextContent('Не хватает 38🍌')
   expect(region).toHaveTextContent('Подойдёт пакет «Старт»: 50🍌 за 500 ₽')
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Купить 50🍌 за 500 ₽' }))
   await waitFor(() => expect(createPayment).toHaveBeenCalledWith(expect.objectContaining({
     packageId: 'start', provider: 'lava_card',
@@ -345,6 +373,7 @@ it.each([
   Object.assign(window.Telegram!.WebApp!, { openInvoice, platform: 'ios' })
   const { rerender } = render(<BalanceSheet />)
 
+  if (name === 'Карта') await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: name === 'Stars' ? /Stars/ : 'Карта' }))
   ;(useApp as jest.Mock).mockReturnValue({ ...fixture, isBalanceOpen: false })
   rerender(<BalanceSheet />)
@@ -404,6 +433,7 @@ it('shows VK-native commerce, not the Telegram Lava packages, in the shared bala
  it('creates fiat checkout directly from native Telegram without web login', async () => {
   ;(getInitData as jest.Mock).mockReturnValue('query_id=telegram_fixture')
   render(<BalanceSheet />)
+  await enterCustomerEmail()
   fireEvent.click(screen.getByRole('button', { name: 'Карта' }))
   expect(await screen.findByRole('link', { name: 'Перейти к оплате' })).toHaveAttribute('href', exactUrl)
   expect(createPayment).toHaveBeenCalledWith(expect.objectContaining({ provider: 'lava_card' }))
