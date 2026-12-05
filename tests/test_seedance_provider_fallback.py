@@ -1051,7 +1051,15 @@ async def test_permanently_unavailable_content_is_bounded_and_refundable(monkeyp
                 (result["task_id"],),
             )
         ).fetchone()
-    assert json.loads(row[0]) == {"model": "bytedance/seedance-2"}
+    # Retain only safe routing metadata, not the private prompt or wire payload.
+    assert json.loads(row[0]) == {
+        "model": "bytedance/seedance-2",
+        "_seedance_result_metadata": {
+            "provider": "neironych",
+            "role": "fallback",
+            "request_id": "lost-content",
+        },
+    }
     assert row[1] is None
 
 
@@ -1197,3 +1205,165 @@ async def test_explicit_video_edit_intent_reaches_fallback_without_changing_kie_
     assert body["duration"] == -1
     assert body["aspect_ratio"] == "adaptive"
     assert body["omni_reference_task_type"] == "edit"
+
+
+@pytest.mark.asyncio
+async def test_neironych_primary_logging_and_provider_metadata(
+    neironych_primary, caplog
+):
+    import logging
+
+    from bot.services import seedance_provider_fallback as routing
+
+    caplog.set_level(logging.INFO, logger=routing.__name__)
+    result = await _submit_and_attach(primary_payload(), AsyncMock())
+    record = await resolve_seedance_status(result["task_id"], AsyncMock())
+    assert record["provider"] == "neironych"
+    assert record["provider_role"] == "primary"
+    assert "Seedance primary accepted:" in caplog.text
+    assert "Seedance fallback accepted:" not in caplog.text
+    async with db.connect() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id = ?",
+                (result["task_id"],),
+            )
+        ).fetchone()
+    assert json.loads(row[0])["seedance_routing"]["provider"] == "neironych"
+    assert json.loads(row[0])["seedance_routing"]["role"] == "primary"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("control", "reason"),
+    [
+        ({"generate_audio": False}, "unsupported_control_generate_audio"),
+        ({"return_last_frame": True}, "unsupported_control_return_last_frame"),
+        ({"output_format": "mov"}, "unsupported_control_output_format"),
+        ({"web_search": True}, "unsupported_control_web_search"),
+        ({"nsfw_checker": True}, "unsupported_control_nsfw_checker"),
+        ({"aspect_ratio": "adaptive"}, "invalid_aspect_ratio"),
+        ({"prompt": "private text @Image5"}, "missing_prompt_references"),
+        (
+            {"reference_image_urls": ["http://example.org/private.png"]},
+            "invalid_reference_images",
+        ),
+    ],
+)
+async def test_compatibility_bypass_logs_safe_reason(
+    neironych_primary, caplog, control, reason
+):
+    import logging
+
+    from bot.services import seedance_provider_fallback as routing
+
+    caplog.set_level(logging.INFO, logger=routing.__name__)
+    payload = primary_payload()
+    payload["input"].update(control)
+    kie = AsyncMock(return_value={"task_id": "kie-compatible", "status": "pending"})
+    result = await _submit_and_attach(payload, kie)
+    assert result["task_id"] == "kie-compatible"
+    kie.assert_awaited_once_with(payload)
+    neironych_primary.submit.assert_not_awaited()
+    assert f"reason={reason}" in caplog.text
+    assert "private text" not in caplog.text
+    assert "private.png" not in caplog.text
+    await resolve_seedance_status(result["task_id"], AsyncMock())
+    async with db.connect() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id = ?",
+                (result["task_id"],),
+            )
+        ).fetchone()
+    metadata = json.loads(row[0])["seedance_routing"]
+    assert metadata["provider"] == "kie"
+    assert metadata["role"] == "compatibility"
+    assert metadata["reason"] == reason
+
+
+@pytest.mark.asyncio
+async def test_real_kie_switch_updates_provider_without_losing_metadata(
+    monkeypatch, neironych_primary
+):
+    from bot.services.kling_service import KlingService
+
+    result = await _submit_and_attach(primary_payload(), AsyncMock())
+    task_id = result["task_id"]
+    await resolve_seedance_status(task_id, AsyncMock())
+    async with db.connect() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=?",
+                (task_id,),
+            )
+        ).fetchone()
+        data = json.loads(row[0])
+        assert data["seedance_routing"]["role"] == "primary"
+        data["delivery_status"] = "pending"
+        await conn.execute(
+            "UPDATE generation_tasks SET request_data=? WHERE task_id=?",
+            (json.dumps(data), task_id),
+        )
+        await conn.commit()
+    neironych_primary.get_status.return_value = {"status": "failed"}
+    create = AsyncMock(return_value={"task_id": "kie-secondary"})
+    monkeypatch.setattr(KlingService, "_kie_post", create)
+    record = await resolve_seedance_status(task_id, AsyncMock())
+    assert record["provider"] == "kie"
+    assert record["provider_role"] == "fallback"
+    assert create.await_count == 1
+    async with db.connect() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT request_data FROM generation_tasks WHERE task_id=?",
+                (task_id,),
+            )
+        ).fetchone()
+    data = json.loads(row[0])
+    assert data["delivery_status"] == "pending"
+    assert data["seedance_routing"] == {
+        "provider": "kie",
+        "role": "fallback",
+        "request_id": "kie-secondary",
+        "reason": "neironych_failed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_four_images_480p_15_seconds_use_neironych(neironych_primary):
+    payload = primary_payload()
+    payload["input"].update(
+        prompt="Use @Image1 @Image2 @Image3 @Image4",
+        duration=15,
+        resolution="480p",
+        aspect_ratio="9:16",
+        reference_image_urls=[f"https://example.org/ref{i}.png" for i in range(4)],
+        reference_video_urls=[],
+        reference_audio_urls=[],
+    )
+    kie = AsyncMock(side_effect=AssertionError("valid parameters must use primary"))
+    result = await _submit_and_attach(payload, kie)
+    await resolve_seedance_status(result["task_id"], AsyncMock())
+    body = neironych_primary.submit.call_args.args[0]
+    assert body["duration"] == 15
+    assert body["resolution"] == "480p"
+    assert len(body["reference_images"]) == 4
+    kie.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_legacy_completed_neironych_role_remains_unknown():
+    from bot.services import seedance_provider_fallback as routing
+
+    task_id = "legacy-completed"
+    await routing._register(task_id, {"model": "bytedance/seedance-2-5"}, "completed")
+    await _attach(task_id)
+    await routing._update(
+        task_id,
+        request_id="legacy-request",
+        result_url="https://example.org/result.mp4",
+    )
+    record = await resolve_seedance_status(task_id, AsyncMock())
+    assert record["provider"] == "neironych"
+    assert record["provider_role"] == "unknown"
