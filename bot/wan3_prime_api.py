@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from functools import wraps
 from typing import Any
 from uuid import UUID
@@ -51,10 +52,37 @@ async def _actor_from_request(request: web.Request, body: dict[str, Any]) -> Wan
     )
 
 
-def _json_error(message: str, *, status: int = 400, code: str = "wan3_error") -> web.Response:
+def _json_error(
+    message: str,
+    *,
+    status: int = 400,
+    code: str = "wan3_error",
+    details: dict[str, Any] | None = None,
+) -> web.Response:
     from bot.services.wan3_public_errors import public_wan_error
 
-    response = web.json_response({"ok": False, "error": public_wan_error(message, code=code), "code": code}, status=status)
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": public_wan_error(message, code=code),
+        "code": code,
+    }
+    # Only expose bounded numeric preflight facts; never pass provider or
+    # client-controlled metadata through this public error envelope.
+    if details:
+        allowed = {
+            "max_total_duration_seconds",
+            "source_video_duration_seconds",
+            "max_output_duration_seconds",
+            "requested_output_duration_seconds",
+        }
+        safe_details = {}
+        for key in allowed:
+            value = details.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 3600:
+                safe_details[key] = value
+        if safe_details:
+            payload["details"] = safe_details
+    response = web.json_response(payload, status=status)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -163,12 +191,17 @@ def _log_quote_rejection(actor, payload, recipe, exc):
         value = recipe.get(key)
         return value if type(value) is int and 0 < value < 2**63 else "-"
 
+    details = exc.details if isinstance(exc.details, dict) else {}
     logger.warning(
         "Wan3 quote rejected: actor_id=%s request_id=%s model=%s trend_id=%s "
-        "source_feed_gen_id=%s status=%s reason=%s",
+        "source_feed_gen_id=%s status=%s reason=%s source_video_seconds=%s "
+        "max_output_seconds=%s requested_output_seconds=%s",
         actor.user_id, request_id, model, source_id("trend_id"),
         source_id("source_feed_gen_id"), exc.status,
         _QUOTE_VALIDATION_REASONS.get(str(exc), "other_validation"),
+        details.get("source_video_duration_seconds", "-"),
+        details.get("max_output_duration_seconds", "-"),
+        details.get("requested_output_duration_seconds", "-"),
     )
 
 
@@ -201,7 +234,7 @@ async def miniapp_generate_wan(request: web.Request, body: dict[str, Any] | None
     except Wan3PrimeValidationError as exc:
         if quote_only and actor is not None:
             _log_quote_rejection(actor, payload, recipe, exc)
-        return _json_error(str(exc), status=exc.status, code="validation_error")
+        return _json_error(str(exc), status=exc.status, code=exc.code, details=exc.details)
     except Wan3PrimeLifecycleError as exc:
         return _json_error(str(exc), status=exc.status, code=exc.code)
     except PermissionError:
@@ -219,7 +252,7 @@ async def _quote_route(request: web.Request) -> web.Response:
         body = {**body, "quoteOnly": True}
         return await miniapp_generate_wan(request, body)
     except Wan3PrimeValidationError as exc:
-        return _json_error(str(exc), status=exc.status, code="validation_error")
+        return _json_error(str(exc), status=exc.status, code=exc.code, details=exc.details)
 
 
 async def _launch_route(request: web.Request) -> web.Response:

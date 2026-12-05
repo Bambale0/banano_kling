@@ -7,6 +7,7 @@ import re
 from dataclasses import replace
 from typing import Any
 from urllib.parse import urljoin, urlparse
+from uuid import uuid4
 
 import aiohttp
 from aiohttp import web
@@ -92,17 +93,18 @@ def _is_pinterest_host(hostname: str) -> bool:
 def _validated_pinterest_url(value: Any) -> str:
     url = str(value or "").strip()
     if not url:
-        raise TrendRunValidationError("Вставьте ссылку на Pinterest")
+        raise TrendRunValidationError("Вставьте ссылку на Pinterest", code="pinterest_url_required")
     try:
         parsed = urlparse(url)
     except ValueError as exc:
-        raise TrendRunValidationError("Некорректная ссылка Pinterest") from exc
+        raise TrendRunValidationError("Некорректная ссылка Pinterest", code="pinterest_url_invalid") from exc
     if (
         parsed.scheme not in {"http", "https"}
         or not _is_pinterest_host(parsed.hostname or "")
     ):
         raise TrendRunValidationError(
-            "Нужна ссылка с pinterest.com, pin.it или pinimg.com"
+            "Нужна ссылка с pinterest.com, pin.it или pinimg.com",
+            code="pinterest_url_host_not_allowed",
         )
     return url
 
@@ -120,17 +122,17 @@ def _measurement(
     try:
         value = int(str(raw).strip())
     except (TypeError, ValueError) as exc:
-        raise TrendRunValidationError("Рост и вес должны быть числами") from exc
+        raise TrendRunValidationError("Рост и вес должны быть числами", code="invalid_measurement") from exc
     if value < minimum or value > maximum:
         label = "Рост" if key == "height_cm" else "Вес"
-        raise TrendRunValidationError(f"{label} вне допустимого диапазона")
+        raise TrendRunValidationError(f"{label} вне допустимого диапазона", code="invalid_measurement")
     return value
 
 
 def _selected_pinterest_model(body: dict[str, Any]) -> str:
     model = str(body.get("model") or _PINTEREST_DEFAULT_MODEL).strip()
     if model not in _PINTEREST_MODEL_SETTINGS:
-        raise TrendRunValidationError("Выберите доступную модель для Pinterest")
+        raise TrendRunValidationError("Выберите доступную модель для Pinterest", code="pinterest_model_unavailable")
     return model
 
 
@@ -152,18 +154,19 @@ def _reference_urls(body: dict[str, Any]) -> tuple[str, str]:
     raw = body.get("reference_urls")
     if not isinstance(raw, list) or len(raw) != 2:
         raise TrendRunValidationError(
-            "Для этого тренда нужны ровно 2 фото: референс и ваше фото"
+            "Для этого тренда нужны ровно 2 фото: референс и ваше фото",
+            code="pinterest_reference_count",
         )
     cleaned = tuple(str(item or "").strip() for item in raw)
     if any(not item for item in cleaned):
-        raise TrendRunValidationError("Загрузите оба фото")
+        raise TrendRunValidationError("Загрузите оба фото", code="pinterest_reference_missing")
     if cleaned[0] == cleaned[1]:
-        raise TrendRunValidationError("Референс и ваше фото должны быть разными")
+        raise TrendRunValidationError("Референс и ваше фото должны быть разными", code="pinterest_reference_duplicate")
     for item in cleaned:
         if item.startswith(("blob:", "data:", "file:")):
-            raise TrendRunValidationError("Дождитесь окончания загрузки фото")
+            raise TrendRunValidationError("Дождитесь окончания загрузки фото", code="pinterest_reference_pending_upload")
         if not item.startswith(("https://", "http://", "/uploads/")):
-            raise TrendRunValidationError("Некорректная ссылка на фото")
+            raise TrendRunValidationError("Некорректная ссылка на фото", code="pinterest_reference_invalid")
     return cleaned[0], cleaned[1]
 
 
@@ -500,15 +503,58 @@ async def miniapp_resolve_pinterest_reference(request: web.Request) -> web.Respo
         )
 
 
+def _pinterest_request_id(value: Any) -> str:
+    candidate = str(value or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{8,120}", candidate):
+        return candidate
+    return uuid4().hex
+
+
+def _pinterest_response_with_request_id(
+    response: web.Response,
+    *,
+    request_id: str,
+    trend_id: str,
+    stage: str,
+) -> web.Response:
+    try:
+        payload = json.loads(response.text or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {"ok": int(response.status) < 400}
+    if int(response.status) >= 400:
+        code = str(payload.get("code") or "pinterest_run_rejected")
+        payload.setdefault("error", "Не удалось запустить повтор фото")
+        payload["code"] = code
+        payload["retry_same_request"] = False
+        logger.warning(
+            "Pinterest repeat rejected request_id=%s trend_id=%s stage=%s code=%s status=%s",
+            request_id,
+            trend_id,
+            stage,
+            code,
+            int(response.status),
+        )
+    payload.setdefault("request_id", request_id)
+    return web.json_response(payload, status=int(response.status), headers={"Cache-Control": "no-store"})
+
+
 async def miniapp_run_pinterest_repeat(request: web.Request) -> web.Response:
+    request_id = uuid4().hex
+    trend_id_label = "unknown"
+    stage = "parse_json"
     try:
         body = await request.json()
         if not isinstance(body, dict):
-            raise TrendRunValidationError("Некорректный запрос")
+            raise TrendRunValidationError("Некорректный запрос", code="invalid_request")
+        request_id = _pinterest_request_id(body.get("client_request_id"))
 
+        stage = "validate_request"
         raw_trend_id = body.get("trend_id")
         if not str(raw_trend_id or "").isdigit():
-            raise TrendRunValidationError("Тренд не найден")
+            raise TrendRunValidationError("Тренд не найден", code="trend_not_found")
+        trend_id_label = str(int(raw_trend_id))
         selected_model = _selected_pinterest_model(body)
         references = _reference_urls(body)
         height_cm = _measurement(body, "height_cm", minimum=120, maximum=230)
@@ -516,16 +562,23 @@ async def miniapp_run_pinterest_repeat(request: web.Request) -> web.Response:
 
         from bot import miniapp as miniapp_module
 
+        stage = "authenticate"
         telegram_id, context = await miniapp_module._get_user_context(
             request.app,
             str(body.get("init_data") or ""),
             body.get("start_param_fallback"),
         )
+        stage = "load_trend"
         prompt = await get_prompt_by_id(int(raw_trend_id), approved_public_only=True)
+        if not prompt:
+            raise TrendRunValidationError("Тренд не найден", code="trend_not_found")
+
+        stage = "validate_trend"
         trusted = trusted_trend_run(prompt, references)
         if trusted.kind != "image":
             raise TrendRunValidationError(
-                "Повтор фото с Pinterest доступен только для фото-тренда"
+                "Повтор фото с Pinterest доступен только для фото-тренда",
+                code="pinterest_image_trend_required",
             )
 
         tags = {
@@ -535,8 +588,12 @@ async def miniapp_run_pinterest_repeat(request: web.Request) -> web.Response:
         }
         title = str((prompt or {}).get("title") or "").lower()
         if "pinterest" not in tags and "pinterest" not in title:
-            raise TrendRunValidationError("Этот шаблон не является Pinterest-трендом")
+            raise TrendRunValidationError(
+                "Этот шаблон не является Pinterest-трендом",
+                code="not_pinterest_trend",
+            )
 
+        stage = "prepare_media"
         trusted = await _lock_pinterest_run(
             trusted,
             height_cm=height_cm,
@@ -544,19 +601,57 @@ async def miniapp_run_pinterest_repeat(request: web.Request) -> web.Response:
             scene_url=references[0] if references else None,
             model=selected_model,
         )
-        return await _run_image_trend(
+        stage = "dispatch"
+        response = await _run_image_trend(
             request,
             telegram_id=telegram_id,
             user=context["user"],
             trend=trusted,
         )
+        return _pinterest_response_with_request_id(
+            response,
+            request_id=request_id,
+            trend_id=trend_id_label,
+            stage=stage,
+        )
     except TrendRunValidationError as error:
-        return web.json_response({"ok": False, "error": str(error)}, status=400)
-    except Exception:
-        logger.exception("Mini App Pinterest repeat generation failed")
+        code = error.code or "pinterest_validation_failed"
+        logger.warning(
+            "Pinterest repeat rejected request_id=%s trend_id=%s stage=%s code=%s status=400",
+            request_id,
+            trend_id_label,
+            stage,
+            code,
+        )
         return web.json_response(
-            {"ok": False, "error": "Не удалось запустить повтор фото"},
+            {
+                "ok": False,
+                "error": str(error),
+                "code": code,
+                "request_id": request_id,
+                "retry_same_request": False,
+            },
+            status=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as error:
+        logger.error(
+            "Mini App Pinterest repeat failed request_id=%s trend_id=%s stage=%s error_class=%s",
+            request_id,
+            trend_id_label,
+            stage,
+            type(error).__name__,
+        )
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "Не удалось запустить повтор фото",
+                "code": "pinterest_run_failed",
+                "request_id": request_id,
+                "retry_same_request": False,
+            },
             status=500,
+            headers={"Cache-Control": "no-store"},
         )
 
 
