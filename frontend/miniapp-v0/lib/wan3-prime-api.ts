@@ -161,7 +161,12 @@ export interface Wan3PrimeOwnerRecipeResponse {
 }
 
 export class Wan3PrimeApiError extends Error {
-  constructor(message: string, public code: string, public status: number) {
+  constructor(
+    message: string,
+    public code: string,
+    public status: number,
+    public details?: Record<string, unknown>,
+  ) {
     super(message)
     this.name = 'Wan3PrimeApiError'
   }
@@ -174,6 +179,7 @@ export function wan3SafeError(error: unknown, fallback: string): string {
     const messages: Record<string, string> = {
       wan_publication_invalid: 'Не удалось опубликовать тренд. Проверьте настройки и загруженные файлы, затем повторите.',
       validation_error: 'Проверьте настройки и материалы Wan, затем повторите.',
+      duration_total: 'Суммарная длительность исходных видео и результата не должна превышать 30 секунд.',
       stale_quote: 'Стоимость изменилась. Повторите расчёт перед запуском.',
       insufficient_credits: 'Недостаточно бананов для запуска.',
       missing_rate: 'Расчёт стоимости временно недоступен. Попробуйте позже.',
@@ -201,7 +207,14 @@ async function parseWan3Json<T>(response: Response, fallback: string, preserveHt
     throw new Error(fallback)
   }
   if (!response.ok || data?.ok === false) {
-    throw new Wan3PrimeApiError(data?.error || fallback, String(data?.code || ''), response.status)
+    throw new Wan3PrimeApiError(
+      data?.error || fallback,
+      String(data?.code || ''),
+      response.status,
+      data?.details && typeof data.details === 'object' && !Array.isArray(data.details)
+        ? data.details as Record<string, unknown>
+        : undefined,
+    )
   }
   return data as T
 }

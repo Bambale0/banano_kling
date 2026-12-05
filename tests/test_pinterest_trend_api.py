@@ -223,8 +223,29 @@ async def test_lock_pinterest_run_keeps_ratio_when_probe_fails(monkeypatch):
 
 def test_trend_runner_uses_lazy_image_launcher_after_miniapp_lazy_import_refactor():
     import inspect
+
     from bot import trend_api
 
     source = inspect.getsource(trend_api._run_image_trend)
     assert "_start_image_generation_task_lazy" in source
     assert "miniapp_module._start_image_generation_task(" not in source
+
+
+def test_pinterest_downstream_rejection_gets_stable_code_and_request_id():
+    import json
+
+    from aiohttp import web
+
+    response = pinterest_api._pinterest_response_with_request_id(
+        web.json_response({"ok": False, "error": "synthetic rejection"}, status=400),
+        request_id="pinterest-request-12345678",
+        trend_id="42",
+        stage="dispatch",
+    )
+    payload = json.loads(response.text)
+
+    assert response.status == 400
+    assert payload["code"] == "pinterest_run_rejected"
+    assert payload["request_id"] == "pinterest-request-12345678"
+    assert payload["retry_same_request"] is False
+    assert response.headers["Cache-Control"] == "no-store"
