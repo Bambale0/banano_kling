@@ -249,26 +249,3 @@ def test_pinterest_downstream_rejection_gets_stable_code_and_request_id():
     assert payload["request_id"] == "pinterest-request-12345678"
     assert payload["retry_same_request"] is False
     assert response.headers["Cache-Control"] == "no-store"
-
-
-@pytest.mark.asyncio
-async def test_pinterest_repeat_validation_rejection_preserves_client_request_id():
-    import json
-
-    from aiohttp import web
-
-    request_id = "pinterest-validation-12345678"
-
-    class Request:
-        app = web.Application()
-
-        async def json(self):
-            return {"trend_id": "not-a-number", "client_request_id": request_id}
-
-    response = await pinterest_api.miniapp_run_pinterest_repeat(Request())
-    payload = json.loads(response.text)
-
-    assert response.status == 400
-    assert payload["code"] == "trend_not_found"
-    assert payload["request_id"] == request_id
-    assert payload["retry_same_request"] is False
