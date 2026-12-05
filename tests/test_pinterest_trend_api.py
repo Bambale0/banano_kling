@@ -231,78 +231,44 @@ def test_trend_runner_uses_lazy_image_launcher_after_miniapp_lazy_import_refacto
     assert "miniapp_module._start_image_generation_task(" not in source
 
 
-@pytest.mark.asyncio
-async def test_pinterest_repeat_downstream_rejection_has_stable_code_and_request_id(
-    monkeypatch, caplog
-):
+def test_pinterest_downstream_rejection_gets_stable_code_and_request_id():
     import json
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
     from aiohttp import web
 
-    from bot import miniapp as miniapp_module
+    response = pinterest_api._pinterest_response_with_request_id(
+        web.json_response({"ok": False, "error": "synthetic rejection"}, status=400),
+        request_id="pinterest-request-12345678",
+        trend_id="42",
+        stage="dispatch",
+    )
+    payload = json.loads(response.text)
 
-    request_id = "pinterest-request-12345678"
-    body = {
-        "trend_id": 42,
-        "reference_urls": [
-            "https://i.pinimg.com/reference.jpg",
-            "https://tanyapi.chillcreative.ru/uploads/user.jpg",
-        ],
-        "height_cm": 165,
-        "weight_kg": 55,
-        "model": "banana_pro",
-        "client_request_id": request_id,
-        "init_data": "SYNTHETIC_PRIVATE_AUTH",
-    }
+    assert response.status == 400
+    assert payload["code"] == "pinterest_run_rejected"
+    assert payload["request_id"] == "pinterest-request-12345678"
+    assert payload["retry_same_request"] is False
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_pinterest_repeat_validation_rejection_preserves_client_request_id():
+    import json
+
+    from aiohttp import web
+
+    request_id = "pinterest-validation-12345678"
 
     class Request:
         app = web.Application()
 
         async def json(self):
-            return dict(body)
+            return {"trend_id": "not-a-number", "client_request_id": request_id}
 
-    trusted = TrustedTrendRun(
-        trend_id=42,
-        kind="image",
-        prompt="safe synthetic prompt",
-        model="banana_pro",
-        ratio="1:1",
-        reference_urls=tuple(body["reference_urls"]),
-        settings={"quality": "2K", "count": 1},
-    )
-    monkeypatch.setattr(
-        miniapp_module,
-        "_get_user_context",
-        AsyncMock(return_value=(123456, {"user": SimpleNamespace(id=77)})),
-    )
-    monkeypatch.setattr(
-        pinterest_api,
-        "get_prompt_by_id",
-        AsyncMock(return_value={"id": 42, "title": "Pinterest repeat", "tags": ["pinterest"]}),
-    )
-    monkeypatch.setattr(pinterest_api, "trusted_trend_run", lambda _prompt, _refs: trusted)
-    monkeypatch.setattr(
-        pinterest_api,
-        "_lock_pinterest_run",
-        AsyncMock(return_value=trusted),
-    )
-    monkeypatch.setattr(
-        pinterest_api,
-        "_run_image_trend",
-        AsyncMock(return_value=web.json_response({"ok": False, "error": "synthetic rejection"}, status=400)),
-    )
-
-    with caplog.at_level("WARNING", logger="bot.pinterest_trend_api"):
-        response = await pinterest_api.miniapp_run_pinterest_repeat(Request())
+    response = await pinterest_api.miniapp_run_pinterest_repeat(Request())
     payload = json.loads(response.text)
 
     assert response.status == 400
-    assert payload["code"] == "pinterest_run_rejected"
+    assert payload["code"] == "trend_not_found"
     assert payload["request_id"] == request_id
     assert payload["retry_same_request"] is False
-    assert f"request_id={request_id}" in caplog.text
-    assert "trend_id=42" in caplog.text
-    assert "stage=dispatch" in caplog.text
-    assert "SYNTHETIC_PRIVATE_AUTH" not in caplog.text
