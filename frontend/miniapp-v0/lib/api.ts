@@ -2068,6 +2068,7 @@ export interface ReferenceCategory { id: string; name: string; count?: number }
 export interface LibraryReference extends SavedReference { title: string; available: boolean }
 export interface ReferenceLibraryResponse {
   ok: true
+  available?: boolean | null
   categories?: ReferenceCategory[]
   category?: ReferenceCategory
   recent?: LibraryReference[]
