@@ -36,7 +36,11 @@ def test_pinterest_repeat_matches_reference_video_flow():
     assert "weightKg: parseOptionalNumber(weightKg)" in runner
     assert "model: pinterestModel" in runner
     assert "completedReferences.length === exactReferenceCount" in runner
-    assert "disabled={busy || !readyToGenerate}" in runner
+    # Video affordability is an additional guard; Pinterest keeps its own readiness rules.
+    assert "disabled={busy || !readyToGenerate || insufficientTrendCredits}" in runner
+    assert "const readyToGenerate = pinterestRepeat" in runner
+    assert "? pinterestPrimaryReady && validHeight && validWeight" in runner
+    assert "confirmedTrendQuote && !confirmedTrendQuote.admin_free" in runner
 
 
 def test_height_and_weight_reach_backend_payload():
