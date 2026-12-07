@@ -56,13 +56,13 @@ test('a linked admin can view IteroPay setup with web generation disabled', asyn
   mockFetch.mockImplementation(async (input: string) => {
     if (!input.endsWith('/iteropay/test/packages')) return defaultFetch(input)
     return { ok: true, status: 200, json: async () => ({
-      ok: true, enabled: false, missing_settings: ['WEBHOOK_SECRET'], packages: [],
+      ok: true, enabled: false, missing_settings: ['SIGNING_SECRET'], packages: [],
     }) }
   })
 
   render(<BrowserAccountWorkspace />)
   expect(await screen.findByRole('region', { name: 'СБП через IteroPay (TEST)' })).toBeInTheDocument()
-  expect(screen.getByText(/WEBHOOK_SECRET/)).toBeInTheDocument()
+  expect(screen.getByText(/SIGNING_SECRET/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Создать тестовый счёт' })).not.toBeInTheDocument()
 })
 
