@@ -24,9 +24,9 @@ STATUS_PREFIX = "it_test_status_"
 
 def is_private_admin(callback: types.CallbackQuery) -> bool:
     return (
-        callback.from_user is not None
+        getattr(callback, "from_user", None) is not None
         and config.is_admin(callback.from_user.id)
-        and getattr(getattr(callback.message, "chat", None), "type", None) == "private"
+        and getattr(getattr(getattr(callback, "message", None), "chat", None), "type", None) == "private"
     )
 
 
