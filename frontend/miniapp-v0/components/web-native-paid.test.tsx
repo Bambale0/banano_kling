@@ -59,14 +59,13 @@ test('IteroPay sandbox displays SBP and never reloads the live balance after a t
     payment_url: 'https://pay.iteropay.com/pay/pin_test',
   }
   global.fetch = jest.fn().mockImplementation(async (url: string, options: RequestInit) => {
-    if (url.endsWith('/packages')) return {
-      ok: true, json: async () => ({ ok: true, available: true, methods: [
-        { provider: 'lava', packages: [{ id: 'lava', name: 'Пакет Lava', price_rub: '500.00', credits: '550' }] },
-        { provider: 'iteropay', sandbox: true,
-          packages: [{ id: 'rub', name: 'Пакет СБП', price_rub: '1500.01', credits: '110' }] },
-      ] }),
+    if (url.endsWith('/iteropay/test/packages')) return {
+      ok: true, json: async () => ({ ok: true,
+        enabled: true, missing_settings: [],
+        packages: [{ id: 'rub', name: 'Пакет СБП', price_rub: '1500.01', credits: '110' }],
+      }),
     }
-    if (url.endsWith('/create')) {
+    if (url.endsWith('/iteropay/test/create')) {
       calls.push(options)
       return { ok: true, json: async () => order }
     }
@@ -74,21 +73,33 @@ test('IteroPay sandbox displays SBP and never reloads the live balance after a t
   }) as typeof fetch
 
   const refresh = jest.fn()
-  render(<WebPaymentsPanel onBalanceChanged={refresh} />)
-  expect(await screen.findByRole('option', { name: 'Lava' })).toBeTruthy()
-  expect(screen.getByLabelText('Почта для чека')).toBeTruthy()
-  fireEvent.change(screen.getByLabelText('Способ оплаты'), { target: { value: 'iteropay' } })
+  render(<WebPaymentsPanel sandbox onBalanceChanged={refresh} />)
+  expect(await screen.findByRole('region', { name: 'СБП через IteroPay (TEST)' })).toBeTruthy()
   expect(screen.getByRole('option', { name: /Пакет СБП/ })).toBeTruthy()
   expect(screen.queryByLabelText('Почта для чека')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Перейти к пополнению' }))
-  const link = await screen.findByRole('link', { name: 'Открыть страницу оплаты СБП' })
+  fireEvent.click(screen.getByRole('button', { name: 'Создать тестовый счёт' }))
+  const link = await screen.findByRole('link', { name: 'Открыть тестовую страницу оплаты СБП' })
   expect(link.getAttribute('href')).toBe(order.payment_url)
   expect(JSON.parse(String(calls[0].body))).toEqual({
-    request_key: '12345678123412341234123456789abc', package_id: 'rub', iteropay_mode: 'test',
+    request_key: '12345678123412341234123456789abc', package_id: 'rub',
   })
   fireEvent.click(screen.getByRole('button', { name: 'Проверить оплату' }))
   expect(await screen.findByText('Тестовый кошелёк пополнен на 110 кредитов.')).toBeTruthy()
   expect(refresh).not.toHaveBeenCalled()
+})
+
+test('sandbox displays the missing webhook setting without offering checkout', async () => {
+  const fetchSettings = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ ok: true,
+      enabled: false, missing_settings: ['WEBHOOK_SECRET'], packages: [],
+    }),
+  })
+  global.fetch = fetchSettings
+  render(<WebPaymentsPanel sandbox />)
+  expect((await screen.findByRole('status')).textContent).toContain('WEBHOOK_SECRET')
+  expect(screen.queryByRole('button', { name: 'Создать тестовый счёт' })).toBeNull()
+  expect(fetchSettings).toHaveBeenCalledTimes(1)
 })
 
 test('web generation chooses actual catalog price, sends verified ref ID and polls durable result', async () => {

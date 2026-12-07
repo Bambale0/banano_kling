@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ExternalLink, Image as ImageIcon, LogOut, RefreshCw, Video } from 'lucide-react'
 import { BrowserNativePaidEntry } from './browser-native-paid-entry'
+import { WebPaymentsPanel } from './web-payments-panel'
 import { MiniAppLoader } from './mini-app-loader'
 import { WebPublicProfile } from './web-public-profile'
 import { incomingWebReferralCode, publicProfileCodeFromSearch } from '@/lib/web-public-links'
@@ -451,6 +452,7 @@ export function BrowserAccountWorkspace() {
         telegramLinked={actor.telegram_linked}
         onSessionExpired={expire}
       /> : null}
+      {actor?.telegram_linked ? <WebPaymentsPanel key={actor.account_id} sandbox /> : null}
 
       <section aria-label="Мои генерации" className="space-y-4">
         <h2 className="text-xl font-bold">Мои генерации</h2>

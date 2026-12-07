@@ -19,7 +19,7 @@ from aiohttp import web
 from bot import db as db_backend
 from bot import web_iteropay
 from bot.payment_utils import total_package_credits
-from bot.services.iteropay import IteroPay, IteroPayError
+from bot.services.iteropay import IteroPay, IteroPayError, missing_sandbox_settings
 from bot.services.lava_service import LavaProviderUnavailable, lava_service
 from bot.services.preset_manager import preset_manager
 from bot.shared_accounts.schema import ensure_schema
@@ -27,7 +27,7 @@ from bot.shared_accounts.wallet import WalletService, format_units
 
 logger = logging.getLogger(__name__)
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_ORDER = re.compile(r"^web_(?:it_(?:test|live)_)?[a-f0-9]{32}$")
+_ORDER = re.compile(r"^web_(?:it_test_)?[a-f0-9]{32}$")
 _SUCCESS = {"completed", "paid", "success", "succeeded"}
 _FAILED = {"failed", "cancelled", "canceled", "expired"}
 
@@ -151,13 +151,13 @@ def _external_invoice(invoice: dict, order) -> bool:
 
 
 def _row_public(row) -> dict:
-    mode = web_iteropay.order_mode(row[0])
+    sandbox = web_iteropay.is_sandbox_order(row[0])
     return {
         "ok": True, "order_id": row[0], "package_id": row[2],
         "amount_rub": f"{int(row[3]) // 100}.{int(row[3]) % 100:02d}",
         "credits": row[4], "status": row[5],
-        "payment_url": row[8] if row[5] == "pending" or (not mode and row[5] == "credited") else None,
-        **({"provider": "iteropay", "sandbox": mode == "test"} if mode else {}),
+        "payment_url": row[8] if row[5] == "pending" or (not sandbox and row[5] == "credited") else None,
+        **({"provider": "iteropay", "sandbox": True} if sandbox else {}),
     }
 
 
@@ -207,20 +207,37 @@ async def list_packages(request: web.Request) -> web.Response:
     account = await _session_account(request)
     if not account:
         return _json({"ok": False, "error": "session_required"}, 401)
-    methods = []
-    mode = web_iteropay.selected_mode()
-    if _enabled() and not await linked_platforms(account):
-        if lava_service.enabled:
-            methods.append({"provider": "lava", "packages": _catalog_packages("lava")})
-        if IteroPay.configured(mode):
-            methods.append({"provider": "iteropay", "sandbox": mode == "test",
-                            "packages": _catalog_packages("iteropay")})
-    methods = [method for method in methods if method["packages"]]
-    primary = methods[0] if methods else {"provider": "lava", "packages": []}
-    return _json({"ok": True, "available": bool(methods), "methods": methods, **primary})
+    available = bool(lava_service.enabled) and _enabled() and not await linked_platforms(account)
+    return _json({
+        "ok": True, "provider": "lava", "available": available, "packages": _catalog_packages("lava"),
+    })
+
+
+async def sandbox_packages(request: web.Request) -> web.Response:
+    from bot.web_auth import _json, _session_account
+
+    account = await _session_account(request)
+    if not account:
+        return _json({"ok": False, "error": "session_required"}, 401)
+    if not await web_iteropay.is_sandbox_admin(account):
+        return _json({"ok": False, "error": "not_found"}, 404)
+    missing = missing_sandbox_settings()
+    enabled = web_iteropay.sandbox_checkout_enabled()
+    return _json({
+        "ok": True, "enabled": enabled, "missing_settings": missing,
+        "packages": _catalog_packages("iteropay") if enabled and not missing else [],
+    })
 
 
 async def create_payment(request: web.Request) -> web.Response:
+    return await _create_payment(request, sandbox=False)
+
+
+async def create_sandbox_payment(request: web.Request) -> web.Response:
+    return await _create_payment(request, sandbox=True)
+
+
+async def _create_payment(request: web.Request, *, sandbox: bool) -> web.Response:
     from bot.web_auth import _json, _session_account, _valid_browser_origin
 
     if not _valid_browser_origin(request):
@@ -232,16 +249,17 @@ async def create_payment(request: web.Request) -> web.Response:
         return _json({"ok": False, "error": "session_required"}, 401)
     from bot.shared_accounts.store import linked_platforms
 
-    if await linked_platforms(account):
+    if sandbox:
+        if not await web_iteropay.is_sandbox_admin(account):
+            return _json({"ok": False, "error": "forbidden"}, 403)
+    elif await linked_platforms(account):
         return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
                       "error": "Для связанного аккаунта используйте проверенную Telegram-студию. Балансы пока не объединены."}, 409)
-    mode = ""
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
             raise TypeError("Invalid request")
-        mode = payload.get("iteropay_mode", "")
-        if mode not in ("", "test", "live") or (mode and mode != web_iteropay.selected_mode()):
+        if "iteropay_mode" in payload:
             return _json({"ok": False, "error": "Способ оплаты изменился. Обновите страницу."}, 409)
         key = str(payload.get("request_key") or "")
         package_id = str(payload.get("package_id") or "")
@@ -250,20 +268,21 @@ async def create_payment(request: web.Request) -> web.Response:
 
         if not _KEY.fullmatch(key) or len(package_id) > 64:
             raise ValueError("Invalid checkout data")
-        if mode:
+        if sandbox:
             _, amount, credits, _name = _priced_package(package_id)
         else:
             if not _EMAIL_RE.fullmatch(email) or len(email) > 254:
                 raise ValueError("Invalid checkout email")
             amount, credits, offer, _name = _package(package_id)
     except (ValueError, TypeError, KeyError):
-        return _json({"ok": False, "error": "Проверьте пакет." if mode else
+        return _json({"ok": False, "error": "Проверьте пакет." if sandbox else
                       "Проверьте пакет и email для чека."}, 400)
-    iteropay = IteroPay.configured(mode) if mode else None
-    if not _enabled() or not (iteropay if mode else lava_service.enabled):
+    iteropay = IteroPay.configured() if sandbox and web_iteropay.sandbox_checkout_enabled() else None
+    available = bool(iteropay) if sandbox else _enabled() and lava_service.enabled
+    if not available:
         return _json({"ok": False, "error": "Платёжный провайдер недоступен."}, 503)
     await ensure_web_payment_schema()
-    candidate = (f"web_it_{mode}_" if iteropay else "web_") + uuid4().hex
+    candidate = (web_iteropay.ORDER_PREFIX if iteropay else "web_") + uuid4().hex
     stamp = int(time.time())
     async with db_backend.connect() as db:
         if db_backend.is_postgres():
@@ -280,15 +299,21 @@ async def create_payment(request: web.Request) -> web.Response:
                 "SELECT status FROM shared_accounts WHERE id=?" + suffix,
                 (account,),
             )).fetchone()
-            linked = await (await db.execute(
-                "SELECT 1 FROM shared_account_identities "
-                "WHERE account_id=? AND platform IN ('telegram','vk') LIMIT 1",
-                (account,),
-            )).fetchone()
-            if not owner or owner[0] != "active" or linked:
-                await db.rollback()
-                return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
-                              "error": "Связывание аккаунтов изменило право на оплату."}, 409)
+            active = bool(owner and owner[0] == "active")
+            if sandbox:
+                if not active or not await web_iteropay.is_sandbox_admin(account, db=db):
+                    await db.rollback()
+                    return _json({"ok": False, "error": "forbidden"}, 403)
+            else:
+                linked = await (await db.execute(
+                    "SELECT 1 FROM shared_account_identities "
+                    "WHERE account_id=? AND platform IN ('telegram','vk') LIMIT 1",
+                    (account,),
+                )).fetchone()
+                if not active or linked:
+                    await db.rollback()
+                    return _json({"ok": False, "code": "FINANCIAL_CUTOVER_REQUIRED",
+                                  "error": "Связывание аккаунтов изменило право на оплату."}, 409)
             existing_order = await (await db.execute(
                 """SELECT order_id FROM web_payment_orders
                    WHERE account_id=? AND request_key=?""",
@@ -331,17 +356,17 @@ async def create_payment(request: web.Request) -> web.Response:
             raise
     if (str(row[2]), int(row[3]), str(row[4])) != (package_id, amount, credits):
         return _json({"ok": False, "error": "Повторный ключ с другим содержимым."}, 409)
-    if (web_iteropay.order_mode(row[0]) or "") != mode:
+    if web_iteropay.is_sandbox_order(row[0]) != sandbox:
         return _json({"ok": False, "error": "Счёт относится к другому режиму оплаты."}, 409)
-    if (iteropay and web_iteropay.order_mode(row[0]) == mode
-            and row[5] == "creating" and stamp - int(row[9]) < 86400):
-        try:
-            await web_iteropay.start_order(row, iteropay)
-        except (IteroPayError, ValueError, TypeError) as exc:
-            logger.warning("IteroPay checkout unconfirmed order_id=%s status=%s",
-                           row[0], getattr(exc, "status", None))
-            return _json({"ok": False, "order_id": row[0],
-                          "error": "Не удалось подтвердить счёт. Проверьте статус позже."}, 503)
+    if iteropay:
+        if row[5] == "creating" and stamp - int(row[9]) < 86400:
+            try:
+                await web_iteropay.start_order(row, iteropay)
+            except (IteroPayError, ValueError, TypeError) as exc:
+                logger.warning("IteroPay checkout unconfirmed order_id=%s status=%s",
+                               row[0], getattr(exc, "status", None))
+                return _json({"ok": False, "order_id": row[0],
+                              "error": "Не удалось подтвердить счёт. Проверьте статус позже."}, 503)
         return _json(_row_public(await _get_order(row[0], account)))
     if row[0] != candidate:
         return _json(_row_public(row), 200 if row[5] in ("pending", "credited") else 202)
@@ -423,8 +448,10 @@ async def payment_status(request: web.Request) -> web.Response:
     order = await _get_order(str(request.query.get("order_id") or ""), account)
     if not order:
         return _json({"ok": False, "error": "Order not found"}, 404)
-    mode = web_iteropay.order_mode(order[0])
-    provider = IteroPay.configured(mode) if mode else None
+    sandbox = web_iteropay.is_sandbox_order(order[0])
+    if sandbox and not await web_iteropay.is_sandbox_admin(account):
+        return _json({"ok": False, "error": "Order not found"}, 404)
+    provider = IteroPay.configured() if sandbox else None
     if provider and order[5] in ("creating", "pending") and not order[8]:
         # A processing order can acquire its checkout URL before the next
         # background tick. Reserve one lookup per eight seconds per order.
@@ -439,7 +466,7 @@ async def payment_status(request: web.Request) -> web.Response:
             await db.commit()
         if claimed.rowcount:
             try:
-                await web_iteropay.apply_order(order, await provider.find_order(order[0]), mode)
+                await web_iteropay.apply_order(order, await provider.find_order(order[0]))
             except (IteroPayError, ValueError, TypeError):
                 logger.info("IteroPay checkout awaiting reconciliation order_id=%s", order[0])
             else:
@@ -447,10 +474,11 @@ async def payment_status(request: web.Request) -> web.Response:
     return _json(_row_public(order))
 
 
-async def _settle(order, *, scope: str = "live") -> None:
+async def _settle(order) -> None:
     """Same immutable operation key means webhook/reconcile replay is harmless."""
     if order[5] == "credited":
         return
+    scope = "sandbox" if web_iteropay.is_sandbox_order(order[0]) else "live"
     await WalletService(scope).apply(
         str(order[1]), "credit", str(order[4]), "web:topup:" + str(order[0]),
     )
@@ -693,4 +721,7 @@ def register_routes(app: web.Application, prefix: str) -> None:
     app.router.add_get(prefix + "/web-payments/packages", list_packages)
     app.router.add_post(prefix + "/web-payments/create", create_payment)
     app.router.add_get(prefix + "/web-payments/status", payment_status)
-    app.router.add_post(prefix + "/web-payments/iteropay/{mode:test|live}", web_iteropay.callback)
+    # This provider route authenticates the raw bytes before any Mini App JSON parsing.
+    app.router.add_route("POST", prefix + "/web-payments/iteropay/test", web_iteropay.callback)
+    app.router.add_get(prefix + "/web-payments/iteropay/test/packages", sandbox_packages)
+    app.router.add_post(prefix + "/web-payments/iteropay/test/create", create_sandbox_payment)

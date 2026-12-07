@@ -12,7 +12,25 @@ from uuid import uuid4
 import aiohttp
 from yarl import URL
 
-_HOSTS = {"test": "https://sandbox-api.iteropay.com", "live": "https://api.iteropay.com"}
+_SANDBOX_HOST = "https://sandbox-api.iteropay.com"
+_TEST_SETTINGS = {
+    "KEY_ID": "dp_test_",
+    "SIGNING_SECRET": "dpsk_",
+    "WEBHOOK_SECRET": "whsec_",
+}
+
+
+def _sandbox_credentials() -> dict[str, str]:
+    return {name: os.getenv(f"ITEROPAY_TEST_{name}", "").strip() for name in _TEST_SETTINGS}
+
+
+def _valid_credential(name: str, value: str) -> bool:
+    prefix = _TEST_SETTINGS[name]
+    return value.startswith(prefix) and len(value) > len(prefix)
+
+
+def missing_sandbox_settings() -> list[str]:
+    return [name for name, value in _sandbox_credentials().items() if not _valid_credential(name, value)]
 
 
 class IteroPayError(Exception):
@@ -46,21 +64,15 @@ def verify_callback(secret: str, header: str, body: bytes) -> bool:
 
 @dataclass(frozen=True, repr=False)
 class IteroPay:
-    mode: str
     key: str
     secret: str
     webhook_secret: str
 
     @classmethod
-    def configured(cls, mode: str):
-        if mode not in _HOSTS:
-            return None
-        prefix = f"ITEROPAY_{mode.upper()}_"
-        key, secret, callback = (os.getenv(prefix + name, "").strip() for name in (
-            "KEY_ID", "SIGNING_SECRET", "WEBHOOK_SECRET",
-        ))
-        if key.startswith(f"dp_{mode}_") and secret.startswith("dpsk_") and callback.startswith("whsec_"):
-            return cls(mode, key, secret, callback)
+    def configured(cls):
+        credentials = _sandbox_credentials()
+        if all(_valid_credential(name, value) for name, value in credentials.items()):
+            return cls(credentials["KEY_ID"], credentials["SIGNING_SECRET"], credentials["WEBHOOK_SECRET"])
         return None
 
     async def request(self, method, path, *, query="", body=b"", idempotency_key=None):
@@ -68,11 +80,12 @@ class IteroPay:
         headers = {
             "User-Agent": "NEUROMIX-Checkout/1.0",
             "X-DP-Key": self.key, "X-DP-Timestamp": timestamp, "X-DP-Nonce": nonce,
+            "X-DP-Mode": "test",
             "X-DP-Signature": signature(self.secret, method, path, query, timestamp, nonce, body),
         }
         if idempotency_key:
             headers.update({"Idempotency-Key": idempotency_key, "Content-Type": "application/json"})
-        url = URL(_HOSTS[self.mode] + path + ("?" + query if query else ""), encoded=True)
+        url = URL(_SANDBOX_HOST + path + ("?" + query if query else ""), encoded=True)
         try:
             async with (
                 aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session,
