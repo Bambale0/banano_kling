@@ -7,9 +7,14 @@ import os
 import time
 from uuid import uuid4
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
 
-from bot import db as db_backend, web_iteropay
+from bot import db as db_backend
+from bot import web_iteropay
 from bot.config import config
 from bot.shared_accounts.store import linked_telegram_id
 
@@ -94,6 +99,7 @@ async def deliver_receipts(bot, *, limit=25):
             continue
         telegram_id = await linked_telegram_id(owner)
         token = uuid4().hex
+        now = int(time.time())
         async with db_backend.connect() as db:
             claim = await db.execute(
                 """UPDATE web_iteropay_receipts SET status='sending',attempts=attempts+1,
