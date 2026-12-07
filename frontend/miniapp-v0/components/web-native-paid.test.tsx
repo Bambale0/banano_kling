@@ -92,12 +92,12 @@ test('sandbox displays the missing webhook setting without offering checkout', a
   const fetchSettings = jest.fn().mockResolvedValue({
     ok: true,
     json: async () => ({ ok: true,
-      enabled: false, missing_settings: ['WEBHOOK_SECRET'], packages: [],
+      enabled: false, missing_settings: ['SIGNING_SECRET'], packages: [],
     }),
   })
   global.fetch = fetchSettings
   render(<WebPaymentsPanel sandbox />)
-  expect((await screen.findByRole('status')).textContent).toContain('WEBHOOK_SECRET')
+  expect((await screen.findByRole('status')).textContent).toContain('SIGNING_SECRET')
   expect(screen.queryByRole('button', { name: 'Создать тестовый счёт' })).toBeNull()
   expect(fetchSettings).toHaveBeenCalledTimes(1)
 })
