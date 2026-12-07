@@ -305,14 +305,6 @@ async def _lava_reconcile_loop(bot: Bot) -> None:
                 )
         except Exception:
             logger.exception("Web Lava reconcile loop failed")
-        try:
-            from bot.web_iteropay import reconcile_pending as reconcile_iteropay
-
-            outcomes = await reconcile_iteropay()
-            if outcomes:
-                logger.info("Web IteroPay reconciliation checked=%s", len(outcomes))
-        except Exception:
-            logger.exception("Web IteroPay reconcile loop failed")
         await asyncio.sleep(LAVA_RECONCILE_INTERVAL_SECONDS)
 
 async def _memory_dump_loop(bot: Bot) -> None:
@@ -3167,6 +3159,9 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         asyncio.create_task(_media_cache_cleanup_loop())
         asyncio.create_task(_yookassa_reconcile_loop(bot))
         asyncio.create_task(_lava_reconcile_loop(bot))
+        from bot.iteropay_worker import ensure_iteropay_worker
+
+        ensure_iteropay_worker(bot)
         # Previously accepted web jobs must reconcile even when purchases
         # are switched off; without a task table this worker only probes.
         from bot.web_generation import run_generation_worker
@@ -3192,6 +3187,9 @@ async def on_shutdown(bot: Bot):
     logger.info("Bot shutting down...")
     from bot.referral_notifications import stop_referral_notification_worker
 
+    from bot.iteropay_worker import stop_iteropay_worker
+
+    await stop_iteropay_worker()
     await stop_referral_notification_worker()
     await stop_neironych_balance_monitor()
     if not config.WEBHOOK_HOST:
