@@ -305,6 +305,14 @@ async def _lava_reconcile_loop(bot: Bot) -> None:
                 )
         except Exception:
             logger.exception("Web Lava reconcile loop failed")
+        try:
+            from bot.web_iteropay import reconcile_pending as reconcile_iteropay
+
+            outcomes = await reconcile_iteropay()
+            if outcomes:
+                logger.info("Web IteroPay reconciliation checked=%s", len(outcomes))
+        except Exception:
+            logger.exception("Web IteroPay reconcile loop failed")
         await asyncio.sleep(LAVA_RECONCILE_INTERVAL_SECONDS)
 
 async def _memory_dump_loop(bot: Bot) -> None:
