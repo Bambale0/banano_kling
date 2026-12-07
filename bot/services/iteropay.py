@@ -30,7 +30,8 @@ def _valid_credential(name: str, value: str) -> bool:
 
 
 def missing_sandbox_settings() -> list[str]:
-    return [name for name, value in _sandbox_credentials().items() if not _valid_credential(name, value)]
+    return [name for name, value in _sandbox_credentials().items()
+            if name != "WEBHOOK_SECRET" and not _valid_credential(name, value)]
 
 
 class IteroPayError(Exception):
@@ -48,6 +49,8 @@ def signature(secret, method, path, query, timestamp, nonce, body):
 
 
 def verify_callback(secret: str, header: str, body: bytes) -> bool:
+    if not _valid_credential("WEBHOOK_SECRET", secret):
+        return False
     parts = [part.partition("=") for part in header.split(",")]
     timestamps = [value for key, sep, value in parts if key == "t" and sep]
     signatures = [value for key, sep, value in parts if key == "v1" and sep]
@@ -66,13 +69,15 @@ def verify_callback(secret: str, header: str, body: bytes) -> bool:
 class IteroPay:
     key: str
     secret: str
-    webhook_secret: str
+    webhook_secret: str = ""
 
     @classmethod
     def configured(cls):
         credentials = _sandbox_credentials()
-        if all(_valid_credential(name, value) for name, value in credentials.items()):
-            return cls(credentials["KEY_ID"], credentials["SIGNING_SECRET"], credentials["WEBHOOK_SECRET"])
+        if all(_valid_credential(name, credentials[name]) for name in ("KEY_ID", "SIGNING_SECRET")):
+            webhook = credentials["WEBHOOK_SECRET"]
+            return cls(credentials["KEY_ID"], credentials["SIGNING_SECRET"],
+                       webhook if _valid_credential("WEBHOOK_SECRET", webhook) else "")
         return None
 
     async def request(self, method, path, *, query="", body=b"", idempotency_key=None):
