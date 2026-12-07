@@ -7,10 +7,11 @@ import re
 from collections.abc import Iterable
 from string import Formatter
 from typing import Any
+from urllib.parse import urlparse
 
 from bot.config import config
 from bot.services.kling_service import KlingService
-from bot.services.media_input_utils import canonicalize_local_upload_url
+from bot.services.media_input_utils import canonicalize_local_upload_url, is_local_upload_source
 
 logger = logging.getLogger(__name__)
 
@@ -494,7 +495,39 @@ class Wan3PrimeService(KlingService):
 
         if not self.kie_key:
             return {"success": False, "error": "api_error", "message": "Provider is not configured"}
-        payload = {"model": self.MODEL_NAME, "input": deepcopy(prepared_input)}
+        wire_input = deepcopy(prepared_input)
+        # A managed image URL may redirect to signed object storage, which
+        # KIE's Wan image fetcher can reject. Stage the already validated
+        # bytes at KIE only on submission, never while quoting or persisting
+        # the owner's recipe. Keep the original numbered slot order.
+        images = wire_input.get("reference_image_urls")
+        if images and any(is_local_upload_source(source) for source in images):
+            from bot.services.kie_file_upload_service import kie_file_upload_service
+
+            staged: dict[str, str] = {}
+            for source in images:
+                if not is_local_upload_source(source) or source in staged:
+                    continue
+                uploaded = await kie_file_upload_service.upload_local_image_source(
+                    source, prefer_stable_public_url=False, fallback_to_source=False,
+                )
+                try:
+                    parsed = urlparse(uploaded)
+                    valid_url = parsed.scheme == "https" and bool(parsed.hostname) and uploaded != source
+                except ValueError:
+                    valid_url = False
+                if not valid_url:
+                    logger.warning("Wan3 managed image staging failed before createTask")
+                    # No generation was submitted. The existing definitive
+                    # failure path releases the entire reservation.
+                    return {
+                        "success": False, "error": "api_error",
+                        "message": "Wan 3.0 could not upload an image reference to KIE",
+                    }
+                staged[source] = uploaded
+            wire_input["reference_image_urls"] = [staged.get(source, source) for source in images]
+
+        payload = {"model": self.MODEL_NAME, "input": wire_input}
         if callback_url:
             payload["callBackUrl"] = callback_url
         logger.info("Wan3 prepared request: model=%s duration=%s resolution=%s",
