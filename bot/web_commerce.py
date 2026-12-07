@@ -277,6 +277,14 @@ async def _create_payment(request: web.Request, *, sandbox: bool) -> web.Respons
     except (ValueError, TypeError, KeyError):
         return _json({"ok": False, "error": "Проверьте пакет." if sandbox else
                       "Проверьте пакет и email для чека."}, 400)
+    return await _create_payment_order(account, key, package_id, amount, credits,
+                                       sandbox=sandbox, email=email, offer=offer if not sandbox else "")
+
+
+async def _create_payment_order(account, key, package_id, amount, credits, *, sandbox, email="", offer=""):
+    """Shared order creation; caller must resolve an authenticated actor first."""
+    from bot.web_auth import _json
+
     iteropay = IteroPay.configured() if sandbox and web_iteropay.sandbox_checkout_enabled() else None
     available = bool(iteropay) if sandbox else _enabled() and lava_service.enabled
     if not available:
@@ -445,23 +453,77 @@ async def payment_status(request: web.Request) -> web.Response:
     account = await _session_account(request)
     if not account:
         return _json({"ok": False, "error": "session_required"}, 401)
-    order = await _get_order(str(request.query.get("order_id") or ""), account)
+    return await _payment_status_for_account(account, str(request.query.get("order_id") or ""))
+
+
+async def _telegram_sandbox_account(telegram_id: int) -> str | None:
+    from bot.config import config
+    from bot.shared_accounts.auth import VerifiedIdentity
+    from bot.shared_accounts.store import resolve_verified_identity_account
+
+    if not config.is_admin(telegram_id):
+        return None
+    try:
+        account = await resolve_verified_identity_account(VerifiedIdentity("telegram", telegram_id))
+        return account if await web_iteropay.is_sandbox_admin(account) else None
+    except PermissionError:
+        return None
+
+
+async def create_telegram_sandbox_payment(telegram_id: int, package_id: str, key: str) -> web.Response:
+    from bot.config import config
+    from bot.web_auth import _json
+
+    if not config.is_admin(telegram_id):
+        return _json({"ok": False, "error": "forbidden"}, 403)
+    if not web_iteropay.sandbox_checkout_enabled() or not IteroPay.configured():
+        return _json({"ok": False, "error": "Тестовый провайдер не настроен."}, 503)
+    try:
+        if not _KEY.fullmatch(key) or len(package_id) > 64:
+            raise ValueError("Invalid checkout data")
+        _, amount, credits, _name = _priced_package(package_id)
+    except (ValueError, TypeError, KeyError):
+        return _json({"ok": False, "error": "Проверьте пакет."}, 400)
+    account = await _telegram_sandbox_account(telegram_id)
+    if not account:
+        return _json({"ok": False, "error": "forbidden"}, 403)
+    return await _create_payment_order(account, key, package_id, amount, credits, sandbox=True)
+
+
+async def telegram_sandbox_payment_status(telegram_id: int, order_id: str) -> web.Response:
+    from bot.config import config
+    from bot.web_auth import _json
+
+    if not config.is_admin(telegram_id):
+        return _json({"ok": False, "error": "forbidden"}, 403)
+    if not web_iteropay.is_sandbox_order(order_id):
+        return _json({"ok": False, "error": "Order not found"}, 404)
+    account = await _telegram_sandbox_account(telegram_id)
+    if not account:
+        return _json({"ok": False, "error": "forbidden"}, 403)
+    return await _payment_status_for_account(account, order_id, refresh=True)
+
+
+async def _payment_status_for_account(account: str, order_id: str, *, refresh: bool = False) -> web.Response:
+    from bot.web_auth import _json
+
+    order = await _get_order(order_id, account)
     if not order:
         return _json({"ok": False, "error": "Order not found"}, 404)
     sandbox = web_iteropay.is_sandbox_order(order[0])
     if sandbox and not await web_iteropay.is_sandbox_admin(account):
         return _json({"ok": False, "error": "Order not found"}, 404)
     provider = IteroPay.configured() if sandbox else None
-    if provider and order[5] in ("creating", "pending") and not order[8]:
+    if provider and order[5] in ("creating", "pending") and (refresh or not order[8]):
         # A processing order can acquire its checkout URL before the next
         # background tick. Reserve one lookup per eight seconds per order.
         now = int(time.time())
         async with db_backend.connect() as db:
             claimed = await db.execute(
                 """UPDATE web_payment_orders SET updated_at_epoch=? WHERE order_id=?
-                   AND updated_at_epoch<=? AND payment_url IS NULL
+                   AND updated_at_epoch<=? AND (?=1 OR payment_url IS NULL)
                    AND status IN ('creating','pending')""",
-                (now, order[0], now - 8),
+                (now, order[0], now - 8, int(refresh)),
             )
             await db.commit()
         if claimed.rowcount:
