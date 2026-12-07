@@ -1,3 +1,9 @@
+## 2026-12-07 — IteroPay 15-second polling and Telegram payment receipt
+
+- Production diagnosis: revision 81fb177, IteroPay reconciliation shared the Lava 300-second loop; settlement only updated the sandbox ledger and order without Telegram receipt. One Telegram-origin test order was already credited (1000 RUB, 100 sandbox credits). Manual status check followed creation by 27 seconds. No live wallet changes.
+- Independent lifecycle worker with default 15-second per-order due interval (`ITEROPAY_POLL_INTERVAL_SECONDS`, validated 5–60), durable atomic polling claim, provider failure/rate-limit backoff, and signed order lookup. Legacy Lava loop unchanged apart from removing IteroPay. Persisted credited Telegram-origin sandbox orders populate a unique receipt table including existing credited orders. Only current admin owner can receive receipt; retry definite Telegram flood limits; ambiguous network/lease outcomes are marked uncertain rather than risking duplicate send. No unsigned webhook or live payment path.
+- Ruff clean; 70 targeted Python regressions passed on df477f42, including mocked provider success, 15-second due guard, sandbox/live isolation and single receipt across repeated ticks. Production notification and exact revision still require protected CI/deploy and smoke. Telegram send cannot provide exactly-once delivery after ambiguous network failure; uncertain records require review.
+
 ## 2026-12-07 — Compact Telegram IteroPay checkout
 
 - Admin screenshot showed old production revision 2d6492a with mandatory webhook secret, blocking invoice creation. #784 merged as 81fb177 but not yet deployed at diagnosis. This follow-up starts from current tanyapi and keeps its polling-only design.
