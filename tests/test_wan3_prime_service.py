@@ -248,3 +248,45 @@ def test_wan3_prime_capabilities_and_pricing_policy():
     assert capability.supports_nsfw_checker is True
     assert capability.supports_auto_duration is True
     assert apply_video_reference_cost("wan_3_prime", 12, ["video.mp4"]) == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload_ok", [True, False])
+async def test_wan3_submission_stages_managed_images_without_changing_slots(monkeypatch, upload_ok):
+    from unittest.mock import AsyncMock
+
+    from bot.services.kie_file_upload_service import kie_file_upload_service
+    from bot.services.wan3_standard_service import Wan3StandardService
+
+    local = "/uploads/wan3_prime/references/42/photo.jpg"
+    external = "https://example.test/other.jpg"
+    staged = "https://tempfile.redpandaai.co/images/photo.jpg"
+    upload = AsyncMock(return_value=staged if upload_ok else "")
+    monkeypatch.setattr(kie_file_upload_service, "upload_local_image_source", upload)
+    service = Wan3StandardService(kie_key="test-key")
+    post = AsyncMock(return_value={"task_id": "test-provider-id"})
+    monkeypatch.setattr(service, "_kie_post", post)
+
+    prepared = {
+        "prompt": "Use Image1, Image2 and Image3 with Video1",
+        "reference_image_urls": [local, external, local],
+        "reference_video_urls": ["https://example.test/source.mp4"],
+    }
+    result = await service.submit_prepared(prepared, callback_url=None)
+
+    upload.assert_awaited_once_with(
+        local, prefer_stable_public_url=False, fallback_to_source=False,
+    )
+    assert prepared["reference_image_urls"] == [local, external, local]
+    if upload_ok:
+        assert result["task_id"] == "test-provider-id"
+        endpoint, payload = post.await_args.args
+        assert endpoint == "/api/v1/jobs/createTask"
+        assert payload["model"] == "wan/3-0-video"
+        assert payload["input"]["reference_image_urls"] == [staged, external, staged]
+        assert payload["input"]["reference_video_urls"] == prepared["reference_video_urls"]
+        assert payload["input"]["prompt"] == prepared["prompt"]
+    else:
+        assert result["success"] is False
+        assert result["error"] == "api_error"
+        post.assert_not_awaited()
