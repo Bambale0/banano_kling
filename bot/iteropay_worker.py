@@ -162,7 +162,9 @@ async def _run(bot):
                     retry_at = 0
         except Exception:
             log.exception("IteroPay independent worker failed")
-        await asyncio.sleep(max(0.0, interval - (loop.time() - started)))
+        # Check due rows once per second; provider calls remain at least 15s apart
+        # per invoice. This avoids an extra full interval for a just-created order.
+        await asyncio.sleep(max(0.0, 1.0 - (loop.time() - started)))
 
 
 def ensure_iteropay_worker(bot):
