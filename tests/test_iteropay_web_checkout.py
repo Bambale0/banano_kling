@@ -226,3 +226,91 @@ async def test_sandbox_settings_visible_with_missing_webhook_and_live_disabled(m
         assert (await client.post(sandbox + "/create", headers=auth(cookie), json=payload)).status == 503
         outbound.assert_not_awaited()
         assert not await web_commerce.has_existing_web_orders()
+
+
+@pytest.mark.asyncio
+async def test_telegram_iteropay_menu_is_admin_only(monkeypatch):
+    from bot.handlers import lava_checkout
+
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setattr(lava_checkout.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Пакет", "price_rub": 500, "credits": 50,
+    })
+    monkeypatch.setattr(lava_checkout, "_get_selected_promo", AsyncMock(return_value=None))
+    monkeypatch.setattr(lava_checkout, "_package_lava_offer_config", lambda _: ("", "RUB"))
+    monkeypatch.setattr(lava_checkout, "_package_lava_foreign_offer_config", lambda _: ("", ""))
+    monkeypatch.setattr(config, "TELEGRAM_STARS_ENABLED", True)
+    for telegram_id, chat_type, expected in ((77111, "private", True),
+                                             (77112, "private", False),
+                                             (77111, "group", False)):
+        callback = SimpleNamespace(
+            data="choose_pay_p100", from_user=SimpleNamespace(id=telegram_id),
+            message=SimpleNamespace(chat=SimpleNamespace(type=chat_type), edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        await lava_checkout.show_direct_payment_methods(callback, SimpleNamespace())
+        markup = callback.message.edit_text.await_args.kwargs["reply_markup"]
+        buttons = [button.callback_data for row in markup.inline_keyboard for button in row]
+        assert ("it_test_menu_p100" in buttons) is expected
+        assert "buy_stars_p100" in buttons
+
+
+@pytest.mark.asyncio
+async def test_telegram_iteropay_uses_shared_sandbox_order_and_rejects_nonadmins(monkeypatch):
+    from bot.handlers import iteropay_checkout
+
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111,77113")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Пакет", "price_rub": 500, "credits": 50,
+    })
+    remote = {"id": "pin_telegram_fake", "type": "payin", "currency": "RUB",
+              "method": "sbp", "amount": "500.00", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_telegram_fake"}
+
+    async def create(method, path, *, body, idempotency_key):
+        assert (method, path) == ("POST", "/v1/payins")
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    create_mock = AsyncMock(side_effect=create)
+    monkeypatch.setattr(IteroPay, "request", create_mock)
+    monkeypatch.setattr(IteroPay, "find_order", AsyncMock(side_effect=lambda _: remote.copy()))
+    owner, _ = await account("77111", "telegram")
+    await account("77112", "telegram")
+    await account("77113", "telegram")
+    key = "tg-test-checkout-001"
+    assert (await web_commerce.create_telegram_sandbox_payment(77112, "p100", key)).status == 403
+    assert (await web_commerce.create_telegram_sandbox_payment(77111, "p100", key)).status == 503
+    assert create_mock.await_count == 0
+    denied = SimpleNamespace(data="it_test_menu_p100", from_user=SimpleNamespace(id=77112),
+                             message=SimpleNamespace(chat=SimpleNamespace(type="private"),
+                                                     edit_text=AsyncMock()), answer=AsyncMock())
+    await iteropay_checkout.show_sandbox_checkout(denied)
+    assert denied.message.edit_text.await_count == 0
+    assert denied.answer.await_args.kwargs["show_alert"] is True
+
+    monkeypatch.setenv("ITEROPAY_TEST_WEBHOOK_SECRET", "whsec_fake")
+    response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key)
+    assert response.status == 200
+    order = json.loads(response.body)
+    assert order["sandbox"] is True
+    assert order["payment_url"] == remote["pay_url"]
+    repeat = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key)
+    assert json.loads(repeat.body)["order_id"] == order["order_id"]
+    assert create_mock.await_count == 1
+    assert (await web_commerce.telegram_sandbox_payment_status(77112, order["order_id"])).status == 403
+    assert (await web_commerce.telegram_sandbox_payment_status(77113, order["order_id"])).status == 404
+    assert (await web_commerce.telegram_sandbox_payment_status(77111, "web_" + "a"*32)).status == 404
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?",
+                         (order["order_id"],))
+        await db.commit()
+    remote["status"] = "succeeded"
+    status = await web_commerce.telegram_sandbox_payment_status(77111, order["order_id"])
+    assert json.loads(status.body)["status"] == "credited"
+    assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "50.0000"
+    assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"

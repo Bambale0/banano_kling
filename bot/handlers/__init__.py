@@ -82,6 +82,7 @@ from .admin_test_lab import router as admin_test_lab_router
 from .admin_user_ban import router as admin_user_ban_router
 from .batch_generation import router as batch_generation_router
 from .freekassa_payments import router as freekassa_payments_router
+from .iteropay_checkout import router as iteropay_checkout_router
 from .robokassa_payments import install_robokassa_payment_surfaces
 from .robokassa_payments import router as robokassa_payments_router
 from .image_analyzer import router as legacy_image_analyzer_router
@@ -205,6 +206,7 @@ generation_router.include_router(generation_module.router)
 # Provider-specific payment handlers run before the broad legacy payments router,
 # while generation and photo analysis keep the original UX routing.
 payments_router = Router()
+payments_router.include_router(iteropay_checkout_router)
 payments_router.include_router(lava_checkout_router)
 payments_router.include_router(robokassa_payments_router)
 payments_router.include_router(freekassa_payments_router)

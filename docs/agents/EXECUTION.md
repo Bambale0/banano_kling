@@ -1,3 +1,10 @@
+## 2026-12-07 — Telegram admin-only IteroPay sandbox
+
+- After #771, the existing `choose_pay_*` Telegram callback still used the flat Lava/reserve keyboard and had no IteroPay entry. Add a private-admin-only row directly after Lava SBP, and reject forged callbacks in the dedicated router and commerce service. No changes to ordinary methods or the legacy Telegram ledger.
+- The Telegram surface resolves the verified Telegram identity into the existing shared account and reuses the same immutable sandbox order, provider adapter, account lock, invoice cap and sandbox wallet as browser checkout. A confirmation nonce remains stable on repeat taps; the status action uses the same signed reconciliation with an eight-second per-order throttle. Only sandbox order IDs owned by the admin are accepted. No live route or referral/promo credit. Missing configuration is shown to admins without exposing values. Creation requires `WEB_ITEROPAY_MODE=test` and all three existing sandbox credentials; without the webhook signing secret it fails closed.
+- Validation at branch e42b8abe in an isolated worktree: Ruff for the new handler, commerce and IteroPay tests; 68 passing targeted Python regressions including admin/ordinary/group keyboard, missing credentials, duplicate request, ownership, manual status refresh and live-wallet isolation. Provider calls in tests are mocked. Real sandbox checkout and production Telegram click smoke remain separate from this evidence.
+- Release via PR to `tanyapi` and required CI; verify actual deployed revision and the menu with admin/non-admin actors. Disable new checkout with `WEB_ITEROPAY_MODE` if necessary; existing orders keep reconciliation.
+
 ## 2026-12-07 — Админское меню IteroPay Sandbox (#771)
 
 - База `99d5692c` (`tanyapi`), исходный PR `2e114aa0`. У существующей веб-оплаты есть браузерная сессия и отдельный кошелёк. Черновик #771 добавлял IteroPay в общий каталог. Браузерный кабинет связанного Telegram-аккаунта обходит обычную форму пополнения.
