@@ -453,7 +453,7 @@ async def payment_status(request: web.Request) -> web.Response:
     account = await _session_account(request)
     if not account:
         return _json({"ok": False, "error": "session_required"}, 401)
-    return await _payment_status_for_account(account, str(request.query.get("order_id") or ""))
+    return await _payment_status_for_account(account, str(request.query.get("order_id") or ""), refresh=True)
 
 
 async def _telegram_sandbox_account(telegram_id: int) -> str | None:

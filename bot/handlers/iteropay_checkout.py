@@ -62,13 +62,14 @@ async def show_sandbox_checkout(callback: types.CallbackQuery):
         f"Пакет: {html.escape(name)}\n"
         f"Сумма: {amount // 100}.{amount % 100:02d} ₽\n"
         f"Тестовые бананы: {html.escape(credits)}\n\n"
-        "Только sandbox. Реальный баланс не пополняется. Промокоды и партнёрские начисления не применяются."
+        "Только sandbox. Реальный баланс не пополняется. Промокоды и партнёрские начисления не применяются. "
+        "Статус проверяется напрямую через API IteroPay."
     )
     missing = missing_sandbox_settings()
     if not sandbox_checkout_enabled():
         text += "\n\nСоздание счетов отключено серверной настройкой."
     if missing:
-        labels = {"KEY_ID": "API-ключ", "SIGNING_SECRET": "секрет подписи", "WEBHOOK_SECRET": "секрет вебхука"}
+        labels = {"KEY_ID": "API-ключ", "SIGNING_SECRET": "секрет подписи"}
         text += "\n\nНе настроено: " + ", ".join(labels[item] for item in missing) + "."
     if not missing and sandbox_checkout_enabled():
         # A nonce lives in the confirmation button, so double taps and Telegram

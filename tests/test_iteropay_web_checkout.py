@@ -187,19 +187,33 @@ async def test_iteropay_checkout_and_recovery_credit_only_verified_owner(
 
 
 @pytest.mark.asyncio
-async def test_sandbox_settings_visible_with_missing_webhook_and_live_disabled(monkeypatch):
+async def test_sandbox_without_webhook_uses_polling_and_live_remains_disabled(monkeypatch):
+    from bot.services.iteropay import verify_callback
+
     monkeypatch.setattr(config, "ADMIN_IDS_STR", "77103")
     monkeypatch.setenv("WEB_AUTH_PUBLIC_ORIGIN", "https://neuromixbot.com")
     monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
     monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
     monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
     monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
-    outbound = AsyncMock()
-    monkeypatch.setattr(IteroPay, "request", outbound)
     monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
         "id": "p100", "name": "Пакет", "price_rub": "1500.01", "credits": 110,
     })
-    _, cookie = await account("77103", "telegram")
+    monkeypatch.setattr(web_commerce.preset_manager, "get_packages", lambda: [{"id": "p100"}])
+    remote = {"id": "pin_polling_only", "type": "payin", "currency": "RUB",
+              "method": "sbp", "amount": "1500.01", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_polling_only"}
+
+    async def create(method, path, *, body, idempotency_key):
+        assert (method, path) == ("POST", "/v1/payins")
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    outbound = AsyncMock(side_effect=create)
+    lookup = AsyncMock(side_effect=lambda _: remote.copy())
+    monkeypatch.setattr(IteroPay, "request", outbound)
+    monkeypatch.setattr(IteroPay, "find_order", lookup)
+    owner, cookie = await account("77103", "telegram")
     app = web.Application()
     web_auth.setup_web_auth_routes(app, "/mini-app")
     prefix = "/mini-app/api/web-auth/web-payments"
@@ -207,25 +221,52 @@ async def test_sandbox_settings_visible_with_missing_webhook_and_live_disabled(m
     async with TestClient(TestServer(app)) as client:
         assert (await client.get(sandbox + "/packages")).status == 401
         response = await client.get(sandbox + "/packages", headers=auth(cookie))
-        assert (await response.json()) == {
-            "ok": True, "enabled": True, "missing_settings": ["WEBHOOK_SECRET"], "packages": [],
-        }
+        catalog = await response.json()
+        assert catalog["enabled"] and not catalog["missing_settings"]
+        assert catalog["packages"][0]["id"] == "p100"
         payload = {"request_key": "iteropay-test-checkout-1", "package_id": "p100"}
         response = await client.post(sandbox + "/create", headers=auth(cookie), json=payload)
-        assert response.status == 503
-        assert (await client.post(prefix + "/iteropay/test", headers={"X-DP-Mode": "test"})).status == 401
+        assert response.status == 200
+        order = await response.json()
+        order_id = order["order_id"]
+        assert order["payment_url"] == remote["pay_url"]
+        assert outbound.await_count == 1
+
+        # No secret must never mean an empty HMAC key can authenticate a callback.
+        remote["status"] = "succeeded"
+        raw = json.dumps({"id": "evt_forged", "type": "payin.succeeded", "livemode": False,
+                          "data": {"id": remote["id"], "external_id": order_id}}).encode()
+        stamp = str(int(time.time()))
+        mac = hmac.new(b"", stamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
+        headers = {"X-DP-Mode": "test", "X-DP-Event-Id": "evt_forged",
+                   "X-DP-Event-Type": "payin.succeeded", "X-DP-Signature": f"t={stamp},v1={mac}"}
+        assert not verify_callback("", headers["X-DP-Signature"], raw)
+        assert (await client.post(sandbox, data=raw, headers=headers)).status == 401
+        lookup.assert_not_awaited()
+        assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "0.0000"
+
+        # A forged or mismatched provider result cannot credit even during polling.
+        remote["amount"] = "1500.00"
+        assert (await web_iteropay.reconcile_pending())[0]["action"] == "mismatch"
+        assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "0.0000"
+        remote["amount"] = "1500.01"
+        assert (await web_iteropay.reconcile_pending())[0]["action"] == "checked"
+        assert not await web_iteropay.reconcile_pending()
+        assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "110.0000"
+        assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"
         assert (await client.post(prefix + "/iteropay/live")).status == 404
+
+        # Invalid optional secret cannot enable callbacks and must not block API auth.
         monkeypatch.setenv("ITEROPAY_TEST_WEBHOOK_SECRET", "dpsk_fake")
-        assert (await client.post(sandbox + "/create", headers=auth(cookie), json=payload)).status == 503
+        assert IteroPay.configured() is not None
+        assert (await client.post(sandbox, data=raw, headers=headers)).status == 401
         monkeypatch.setenv("WEB_ITEROPAY_MODE", "live")
-        monkeypatch.setenv("ITEROPAY_TEST_WEBHOOK_SECRET", "whsec_fake")
         response = await client.get(sandbox + "/packages", headers=auth(cookie))
         assert (await response.json()) == {
             "ok": True, "enabled": False, "missing_settings": [], "packages": [],
         }
         assert (await client.post(sandbox + "/create", headers=auth(cookie), json=payload)).status == 503
-        outbound.assert_not_awaited()
-        assert not await web_commerce.has_existing_web_orders()
+        assert outbound.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -284,7 +325,6 @@ async def test_telegram_iteropay_uses_shared_sandbox_order_and_rejects_nonadmins
     await account("77113", "telegram")
     key = "tg-test-checkout-001"
     assert (await web_commerce.create_telegram_sandbox_payment(77112, "p100", key)).status == 403
-    assert (await web_commerce.create_telegram_sandbox_payment(77111, "p100", key)).status == 503
     assert create_mock.await_count == 0
     denied = SimpleNamespace(data="it_test_menu_p100", from_user=SimpleNamespace(id=77112),
                              message=SimpleNamespace(chat=SimpleNamespace(type="private"),
@@ -293,7 +333,6 @@ async def test_telegram_iteropay_uses_shared_sandbox_order_and_rejects_nonadmins
     assert denied.message.edit_text.await_count == 0
     assert denied.answer.await_args.kwargs["show_alert"] is True
 
-    monkeypatch.setenv("ITEROPAY_TEST_WEBHOOK_SECRET", "whsec_fake")
     response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key)
     assert response.status == 200
     order = json.loads(response.body)
