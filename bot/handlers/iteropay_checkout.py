@@ -98,9 +98,9 @@ async def _render_result(callback, response, *, previous_order=None, package_id=
         if status == "pending" and data.get("payment_url"):
             builder.button(text="💳 Перейти к оплате (TEST)", url=data["payment_url"])
         package_id = data.get("package_id") or package_id
-    if isinstance(order_id, str) and is_sandbox_order(order_id):
-        if data.get("status") not in {"credited", "failed"}:
-            builder.button(text="🔄 Проверить оплату", callback_data=STATUS_PREFIX + order_id)
+    if (isinstance(order_id, str) and is_sandbox_order(order_id)
+            and data.get("status") not in {"credited", "failed"}):
+        builder.button(text="🔄 Проверить оплату", callback_data=STATUS_PREFIX + order_id)
     await callback.message.edit_text(text, reply_markup=_back(builder, package_id), parse_mode="HTML")
 
 
