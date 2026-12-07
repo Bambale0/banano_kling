@@ -11,7 +11,10 @@ from urllib.parse import urlparse
 
 from bot.config import config
 from bot.services.kling_service import KlingService
-from bot.services.media_input_utils import canonicalize_local_upload_url, is_local_upload_source
+from bot.services.media_input_utils import (
+    canonicalize_local_upload_url,
+    is_local_upload_source,
+)
 
 logger = logging.getLogger(__name__)
 
