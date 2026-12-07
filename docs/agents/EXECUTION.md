@@ -1,3 +1,9 @@
+## 2026-12-07 — Compact Telegram IteroPay checkout
+
+- Admin screenshot showed old production revision 2d6492a with mandatory webhook secret, blocking invoice creation. #784 merged as 81fb177 but not yet deployed at diagnosis. This follow-up starts from current tanyapi and keeps its polling-only design.
+- Show a compact test package (name, amount, credits); remove lengthy explanation and internal order ID. Explicit TEST payment button creates the same idempotent sandbox order, and the next screen exposes the validated provider payment URL and status check. Existing admin checks, test-mode and no-webhook security are unchanged. Keep actionable configuration errors when genuinely unavailable.
+- Ruff clean; 69 focused Python regression tests passed at 6698aeb, including new Telegram callback-to-payment-URL test with mocked provider. Live sandbox click and production revision still require verification after standard protected-branch CI/deploy.
+
 ## 2026-12-07 — IteroPay Sandbox without webhook credentials
 
 - Provider does not supply a webhook secret for this environment. Checkout requires only a valid test API key, signing secret, and `WEB_ITEROPAY_MODE=test`; webhook credentials are optional and absent in the active configuration. Do not generate or reuse another secret. Callback endpoint rejects all notifications with 401 when no valid webhook key is configured; an empty-key HMAC is never accepted. Manual status in Telegram and browser and background reconciliation use signed API lookup; successful create responses also require an independent lookup before settlement. Only sandbox wallet is credited after provider order, identity, amount, method, currency and test-mode validation. No live endpoint or legacy balance change.
