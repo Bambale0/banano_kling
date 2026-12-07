@@ -353,3 +353,42 @@ async def test_telegram_iteropay_uses_shared_sandbox_order_and_rejects_nonadmins
     assert json.loads(status.body)["status"] == "credited"
     assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "50.0000"
     assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"
+
+
+@pytest.mark.asyncio
+async def test_telegram_iteropay_compact_package_and_payment_url(monkeypatch):
+    from bot.handlers import iteropay_checkout
+
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Про", "price_rub": 1000, "credits": 100,
+    })
+    callback = SimpleNamespace(data="it_test_menu_p100", from_user=SimpleNamespace(id=77111),
+                               message=SimpleNamespace(chat=SimpleNamespace(type="private"),
+                                                       edit_text=AsyncMock()), answer=AsyncMock())
+    await iteropay_checkout.show_sandbox_checkout(callback)
+    args = callback.message.edit_text.await_args
+    assert args.args[0] == "🧪 <b>Тестовый пакет</b>\\n\\nПакет: Про\\nСумма: 1000.00 ₽\\nБананы: 100".replace("\\n", "\n")
+    buttons = [button for row in args.kwargs["reply_markup"].inline_keyboard for button in row]
+    assert buttons[0].text == "💳 Оплатить (TEST)"
+    assert buttons[0].callback_data.startswith(iteropay_checkout.CREATE_PREFIX)
+    callback.data = buttons[0].callback_data
+    url = "https://pay.iteropay.com/pay/pin_example"
+    order_id = "web_it_test_" + "a" * 32
+    create = AsyncMock(return_value=web.json_response({
+        "ok": True, "status": "pending", "payment_url": url, "order_id": order_id,
+        "package_id": "p100", "amount_rub": "1000.00",
+    }))
+    monkeypatch.setattr(web_commerce, "create_telegram_sandbox_payment", create)
+    await iteropay_checkout.create_sandbox_checkout(callback)
+    args = callback.message.edit_text.await_args
+    buttons = [button for row in args.kwargs["reply_markup"].inline_keyboard for button in row]
+    assert buttons[0].text == "💳 Перейти к оплате (TEST)"
+    assert buttons[0].url == url
+    assert any(button.callback_data == iteropay_checkout.STATUS_PREFIX + order_id for button in buttons)
+    assert order_id not in args.args[0]
+    assert "Реальный баланс" not in args.args[0]
