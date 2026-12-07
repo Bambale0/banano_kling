@@ -167,7 +167,7 @@ async def callback(request: web.Request) -> web.Response:
     return web.Response(status=204)
 
 
-async def reconcile_pending(limit: int = 25) -> list[dict]:
+async def reconcile_pending(limit: int = 25, *, min_age_seconds: int = 0) -> list[dict]:
     from bot.web_commerce import has_existing_web_orders
 
     provider = IteroPay.configured()
@@ -179,21 +179,33 @@ async def reconcile_pending(limit: int = 25) -> list[dict]:
                       status,invoice_id,contract_id,payment_url,created_at_epoch
                FROM web_payment_orders
                WHERE substr(order_id,1,?)=? AND status IN ('creating','pending')
-               ORDER BY updated_at_epoch LIMIT ?""",
-            (len(ORDER_PREFIX), ORDER_PREFIX, max(1, min(100, limit))),
+               AND updated_at_epoch<=? ORDER BY updated_at_epoch LIMIT ?""",
+            (len(ORDER_PREFIX), ORDER_PREFIX, int(time.time()) - min_age_seconds, max(1, min(100, limit))),
         )).fetchall()
     outcomes = []
     for order in rows:
         if not is_sandbox_order(order[0]):
             continue
+        if min_age_seconds:
+            now = int(time.time())
+            async with db_backend.connect() as db:
+                claimed = await db.execute(
+                    """UPDATE web_payment_orders SET updated_at_epoch=? WHERE order_id=?
+                       AND status IN ('creating','pending') AND updated_at_epoch<=?""",
+                    (now, order[0], now - min_age_seconds),
+                )
+                await db.commit()
+            if not claimed.rowcount:
+                continue
         try:
-            await apply_order(order, await provider.find_order(order[0]))
+            remote = await provider.find_order(order[0])
+            await apply_order(order, remote)
+            log.info("IteroPay polling order_id=%s status=%s", order[0], remote.get("status"))
             action = "checked"
         except IteroPayError as exc:
-            if exc.status == 429:
-                break
             if exc.status != 404:
-                log.warning("IteroPay reconciliation unavailable status=%s", exc.status)
+                log.warning("IteroPay reconciliation unavailable order_id=%s status=%s", order[0], exc.status)
+                outcomes.append({"order_id": order[0], "action": "rate_limited" if exc.status == 429 else "unavailable"})
                 break
             action = "not_found"
         except (ValueError, TypeError):
