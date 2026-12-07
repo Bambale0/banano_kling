@@ -58,12 +58,10 @@ async def show_sandbox_checkout(callback: types.CallbackQuery):
         return
     builder = InlineKeyboardBuilder()
     text = (
-        "🧪 <b>IteroPay · СБП (TEST)</b>\n\n"
+        "🧪 <b>Тестовый пакет</b>\n\n"
         f"Пакет: {html.escape(name)}\n"
         f"Сумма: {amount // 100}.{amount % 100:02d} ₽\n"
-        f"Тестовые бананы: {html.escape(credits)}\n\n"
-        "Только sandbox. Реальный баланс не пополняется. Промокоды и партнёрские начисления не применяются. "
-        "Статус проверяется напрямую через API IteroPay."
+        f"Бананы: {html.escape(credits)}"
     )
     missing = missing_sandbox_settings()
     if not sandbox_checkout_enabled():
@@ -76,7 +74,7 @@ async def show_sandbox_checkout(callback: types.CallbackQuery):
         # callback re-delivery cannot create distinct provider orders.
         confirm = f"{CREATE_PREFIX}{package_id}_{secrets.token_hex(8)}"
         if len(confirm.encode()) <= 64:
-            builder.button(text="🧪 Создать тестовый счёт", callback_data=confirm)
+            builder.button(text="💳 Оплатить (TEST)", callback_data=confirm)
         else:
             text += "\n\nНеподдерживаемый идентификатор пакета."
     await callback.answer()
@@ -95,16 +93,14 @@ async def _render_result(callback, response, *, previous_order=None, package_id=
         text = (
             "🧪 <b>IteroPay · СБП (TEST)</b>\n\n"
             f"Сумма: {html.escape(str(data.get('amount_rub', '')))} ₽\n"
-            f"Статус: {html.escape(labels.get(status, 'Неизвестен'))}\n"
-            "Реальный баланс не изменяется."
+            f"Статус: {html.escape(labels.get(status, 'Неизвестен'))}"
         )
         if status == "pending" and data.get("payment_url"):
-            builder.button(text="🧪 Перейти к тестовой оплате", url=data["payment_url"])
+            builder.button(text="💳 Перейти к оплате (TEST)", url=data["payment_url"])
         package_id = data.get("package_id") or package_id
     if isinstance(order_id, str) and is_sandbox_order(order_id):
-        text += f"\n\nСчёт: <code>{order_id}</code>"
         if data.get("status") not in {"credited", "failed"}:
-            builder.button(text="🔄 Проверить тестовую оплату", callback_data=STATUS_PREFIX + order_id)
+            builder.button(text="🔄 Проверить оплату", callback_data=STATUS_PREFIX + order_id)
     await callback.message.edit_text(text, reply_markup=_back(builder, package_id), parse_mode="HTML")
 
 
