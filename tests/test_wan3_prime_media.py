@@ -114,15 +114,22 @@ async def test_video_audio_sums_and_output_cap_are_server_measured():
             probe,
         )
 
-    with pytest.raises(Wan3PrimeValidationError, match="plus output"):
+    with pytest.raises(Wan3PrimeValidationError, match="plus output") as exc_info:
         await validate_wan3_recipe(
-                {
-                    "scenario": "reference",
-                    "duration": 21,
-                    "reference_video_urls": ["https://cdn.example.com/v1.mp4"],
-                },
+            {
+                "scenario": "reference",
+                "duration": 21,
+                "reference_video_urls": ["https://cdn.example.com/v1.mp4"],
+            },
             probe,
         )
+    assert exc_info.value.code == "duration_total"
+    assert exc_info.value.details == {
+        "max_total_duration_seconds": 30,
+        "source_video_duration_seconds": 10,
+        "max_output_duration_seconds": 20,
+        "requested_output_duration_seconds": 21,
+    }
 
 
 @pytest.mark.asyncio

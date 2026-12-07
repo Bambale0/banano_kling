@@ -1,7 +1,46 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { runTrend, TrendRunRequestError } from '../trend-api'
+import { runPinterestRepeatTrend, runTrend, TrendRunRequestError } from '../trend-api'
+
+describe('runPinterestRepeatTrend', () => {
+  it('sends a fresh client request id for structured Pinterest launch correlation', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      text: async () => JSON.stringify({
+        ok: true,
+        status: 'queued',
+        task_id: 'pinterest-repeat-task',
+        task_type: 'image',
+        credits: 10,
+        cost: 5,
+        model: 'banana_pro',
+        model_label: 'Nano Banana Pro',
+        aspect_ratio: '1:1',
+        duration: null,
+        prompt_hidden: true,
+        prompt_actions_allowed: false,
+        trend_id: 42,
+      }),
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    await runPinterestRepeatTrend(
+      42,
+      ['https://example.test/reference.jpg', 'https://example.test/person.jpg'],
+      { heightCm: 165, weightKg: 55, model: 'banana_pro' },
+    )
+
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const body = JSON.parse(String(options.body))
+    expect(body.trend_id).toBe(42)
+    expect(body.client_request_id).toEqual(expect.any(String))
+    expect(body.client_request_id.length).toBeGreaterThanOrEqual(8)
+    expect(body.height_cm).toBe(165)
+    expect(body.weight_kg).toBe(55)
+    expect(body.model).toBe('banana_pro')
+  })
+})
 
 describe('runTrend', () => {
   it('sends typed image and video slots without changing their positions', async () => {

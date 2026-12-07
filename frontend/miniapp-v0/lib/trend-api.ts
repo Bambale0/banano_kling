@@ -207,6 +207,7 @@ export async function runPinterestRepeatTrend(
   payload.weight_kg = options.weightKg
   payload.model = options.model
   payload.confirmed = true
+  payload.client_request_id = createTrendRunRequestId()
 
   const response = await fetch(`${getApiBasePath()}/trends/pinterest-repeat/run`, {
     method: 'POST',

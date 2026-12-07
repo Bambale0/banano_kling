@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from functools import wraps
+from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiohttp import web
@@ -215,17 +218,59 @@ def install_miniapp_lava_payment_methods() -> None:
     current_create_payment = miniapp_module.miniapp_create_payment
 
     @wraps(current_create_payment)
-    async def create_payment_with_explicit_lava_method(
-        request: web.Request,
-    ) -> web.Response:
+    async def create_payment_with_explicit_lava_method(request: web.Request) -> web.Response:
+        request_started = perf_counter()
+        request_id = uuid4().hex
+        raw_provider = ""
+        stage = "request_parse"
+        order_ref = "-"
+        package_label = "unknown"
+        payment_method_label = "unknown"
+        validation_ms = 0.0
+        provider_ms = 0.0
+        order_persist_ms = 0.0
+
+        def log_checkout(level: str, code: str, status: int) -> None:
+            logger = getattr(miniapp_module.logger, level)
+            logger(
+                "Mini App Lava checkout request_id=%s order_ref=%s provider=lava "
+                "method=%s package_id=%s stage=%s code=%s status=%s "
+                "validation_ms=%.1f provider_ms=%.1f order_persist_ms=%.1f total_ms=%.1f",
+                request_id,
+                order_ref,
+                payment_method_label,
+                package_label,
+                stage,
+                code,
+                status,
+                validation_ms,
+                provider_ms,
+                order_persist_ms,
+                (perf_counter() - request_started) * 1000,
+            )
+
+        def error_response(message: str, code: str, status: int) -> web.Response:
+            log_checkout("warning", code, status)
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": message,
+                    "code": code,
+                    "request_id": request_id,
+                },
+                status=status,
+            )
+
         try:
             body = await request.json()
             raw_provider = str(body.get("provider") or "telegram_stars").strip().lower()
 
-            # Guard before dispatching to *any* explicit/legacy provider. This
-            # includes Lava methods which otherwise bypass the base handler.
-            _, payment_ctx = await miniapp_module._get_user_context(
-                request.app, body.get("init_data", ""), body.get("start_param_fallback"),
+            # Guard before dispatching to any explicit/legacy provider. For the
+            # Lava path, reuse this validated context instead of authenticating twice.
+            telegram_id, payment_ctx = await miniapp_module._get_user_context(
+                request.app,
+                body.get("init_data", ""),
+                body.get("start_param_fallback"),
             )
             denied = vk_payment_provider_denied(payment_ctx, raw_provider)
             if denied is not None:
@@ -245,52 +290,48 @@ def install_miniapp_lava_payment_methods() -> None:
             if not lava_method:
                 return await current_create_payment(request)
             offer_kind, payment_provider, payment_method = lava_method
+            payment_method_label = payment_method or offer_kind
 
+            stage = "package_validation"
             package_id = body.get("package_id")
             if not package_id:
-                return web.json_response(
-                    {"ok": False, "error": "package_id is required"}, status=400
-                )
-
-            init_data = body.get("init_data", "")
-            promo_code = body.get("promo_code")
-            telegram_id, ctx = await miniapp_module._get_user_context(
-                request.app,
-                init_data,
-                body.get("start_param_fallback"),
-            )
-            user = ctx["user"]
+                validation_ms = (perf_counter() - request_started) * 1000
+                return error_response("Не выбран пакет пополнения.", "package_required", 400)
 
             package = miniapp_module.preset_manager.get_package(package_id)
             if not package:
-                return web.json_response(
-                    {"ok": False, "error": "Package not found"}, status=404
-                )
+                validation_ms = (perf_counter() - request_started) * 1000
+                return error_response("Выбранный пакет недоступен.", "package_not_found", 404)
+            package_label = str(package.get("id") or package_id)[:64]
 
             if not miniapp_module.lava_service.enabled:
-                return web.json_response(
-                    {"ok": False, "error": "Lava not configured"}, status=500
+                validation_ms = (perf_counter() - request_started) * 1000
+                return error_response(
+                    "Провайдер оплаты временно недоступен.",
+                    "payment_provider_unavailable",
+                    503,
                 )
 
             if offer_kind == "foreign":
-                (
-                    offer_id,
-                    lava_currency,
-                ) = miniapp_module._miniapp_package_lava_foreign_offer_config(package)
+                offer_id, lava_currency = (
+                    miniapp_module._miniapp_package_lava_foreign_offer_config(package)
+                )
             else:
                 offer_id, lava_currency = miniapp_module._miniapp_package_lava_offer_config(
                     package
                 )
             if not offer_id:
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": "Lava offer is not configured for package",
-                    },
-                    status=500,
+                validation_ms = (perf_counter() - request_started) * 1000
+                return error_response(
+                    "Этот способ оплаты временно недоступен.",
+                    "payment_offer_not_configured",
+                    503,
                 )
 
+            user = payment_ctx["user"]
             order_id = miniapp_module._new_miniapp_order_id(telegram_id, str(package_id))
+            order_ref = hashlib.sha256(order_id.encode("utf-8")).hexdigest()[:12]
+            promo_code = body.get("promo_code")
             promo = (
                 await miniapp_module.get_promo_code_by_code(promo_code, active_only=True)
                 if promo_code
@@ -303,27 +344,21 @@ def install_miniapp_lava_payment_methods() -> None:
             )
             total_credits = miniapp_module.total_package_credits(package, promo_bonus)
 
+            stage = "email_validation"
             raw_customer_email = str(body.get("customer_email") or "").strip()
             customer_email = normalize_lava_customer_email(raw_customer_email)
             if not customer_email:
-                return web.json_response(
-                    {
-                        "ok": False,
-                        "error": "Укажите действующую почту для оплаты картой или через СБП",
-                    },
-                    status=400,
+                validation_ms = (perf_counter() - request_started) * 1000
+                code = "customer_email_required" if not raw_customer_email else "customer_email_invalid"
+                return error_response(
+                    "Укажите действующий email для получения чека.",
+                    code,
+                    400,
                 )
 
-            try:
-                from bot.handlers.miniapp_regression_safety import _save_payment_email
-
-                customer_email = await _save_payment_email(telegram_id, customer_email)
-            except Exception:
-                miniapp_module.logger.exception(
-                    "Failed to save Mini App Lava payment email user=%s",
-                    telegram_id,
-                )
-
+            validation_ms = (perf_counter() - request_started) * 1000
+            stage = "provider"
+            provider_started = perf_counter()
             result = await miniapp_module.lava_service.create_invoice(
                 email=customer_email,
                 offer_id=offer_id,
@@ -340,45 +375,99 @@ def install_miniapp_lava_payment_methods() -> None:
                     "requested_payment_method": payment_method or offer_kind,
                 },
             )
+            provider_ms = (perf_counter() - provider_started) * 1000
 
             if not result or not result.get("ok"):
                 unavailable = miniapp_module._lava_unavailable_response(result)
                 if unavailable is not None:
-                    return unavailable
-                return web.json_response(
-                    {"ok": False, "error": _payment_error_message(result)},
-                    status=500,
+                    return error_response(
+                        "Провайдер оплаты временно недоступен.",
+                        "payment_provider_unavailable",
+                        unavailable.status,
+                    )
+                provider_status = (
+                    int(result.get("status") or 0) if isinstance(result, dict) else 0
+                )
+                if provider_status in {400, 404, 422}:
+                    return error_response(
+                        "Провайдер отклонил запрос на создание счёта. "
+                        "Проверьте способ оплаты и попробуйте снова.",
+                        "payment_provider_rejected",
+                        400,
+                    )
+                return error_response(
+                    "Не удалось связаться с провайдером оплаты. Попробуйте позже.",
+                    "payment_provider_error",
+                    502,
                 )
 
             payment_id = miniapp_module.lava_service.extract_invoice_id(result)
             payment_url = miniapp_module.lava_service.extract_payment_url(result)
             if not payment_id or not payment_url:
-                return web.json_response(
-                    {"ok": False, "error": "Failed to get Lava payment link"},
-                    status=500,
+                return error_response(
+                    "Провайдер не вернул ссылку на оплату. Попробуйте позже.",
+                    "payment_provider_invalid_response",
+                    502,
                 )
 
-            created = await miniapp_module.create_transaction(
-                order_id=order_id,
-                user_id=user.id,
-                payment_id=payment_id,
-                provider="lava",
-                credits=total_credits,
-                amount_rub=float(package["price_rub"]),
-                status="pending",
-                promo_code_id=promo.id if promo and promo_bonus > 0 else None,
-                promo_code=promo.code if promo and promo_bonus > 0 else None,
-                promo_bonus_credits=promo_bonus,
-            )
+            stage = "order_persist"
+            order_persist_started = perf_counter()
+            try:
+                from bot.handlers.miniapp_regression_safety import _save_payment_email
+
+                customer_email = await _save_payment_email(telegram_id, customer_email)
+            except Exception as exc:
+                miniapp_module.logger.warning(
+                    "Mini App Lava payment email persistence failed "
+                    "request_id=%s error_class=%s",
+                    request_id,
+                    type(exc).__name__,
+                )
+
+            try:
+                created = await miniapp_module.create_transaction(
+                    order_id=order_id,
+                    user_id=user.id,
+                    payment_id=payment_id,
+                    provider="lava",
+                    credits=total_credits,
+                    amount_rub=float(package["price_rub"]),
+                    status="pending",
+                    promo_code_id=promo.id if promo and promo_bonus > 0 else None,
+                    promo_code=promo.code if promo and promo_bonus > 0 else None,
+                    promo_bonus_credits=promo_bonus,
+                )
+            except Exception as exc:
+                order_persist_ms = (perf_counter() - order_persist_started) * 1000
+                miniapp_module.logger.error(
+                    "Mini App Lava checkout order persistence raised "
+                    "request_id=%s order_ref=%s error_class=%s",
+                    request_id,
+                    order_ref,
+                    type(exc).__name__,
+                )
+                return error_response(
+                    "Не удалось подтвердить сохранение заказа. "
+                    "Не создавайте повторную оплату; попробуйте позже.",
+                    "payment_order_persist_failed",
+                    503,
+                )
+            order_persist_ms = (perf_counter() - order_persist_started) * 1000
             if not created:
                 miniapp_module.logger.error(
-                    "Mini App Lava checkout has no persisted order order_id=%s", order_id
+                    "Mini App Lava checkout order persistence returned false "
+                    "request_id=%s order_ref=%s",
+                    request_id,
+                    order_ref,
                 )
-                return web.json_response(
-                    {"ok": False, "error": "Не удалось сохранить платёж. Попробуйте ещё раз."},
-                    status=503,
+                return error_response(
+                    "Не удалось подтвердить сохранение заказа. "
+                    "Не создавайте повторную оплату; попробуйте позже.",
+                    "payment_order_persist_failed",
+                    503,
                 )
 
+            log_checkout("info", "payment_created", 200)
             return web.json_response(
                 {
                     "ok": True,
@@ -389,9 +478,26 @@ def install_miniapp_lava_payment_methods() -> None:
                     "credits": total_credits,
                     "promo_bonus_credits": promo_bonus,
                     "promo_code": promo.code if promo and promo_bonus > 0 else "",
+                    "request_id": request_id,
                 }
             )
         except Exception as exc:
+            if raw_provider in _LAVA_MINIAPP_METHODS:
+                miniapp_module.logger.error(
+                    "Mini App Lava checkout failed request_id=%s stage=%s error_class=%s",
+                    request_id,
+                    stage,
+                    type(exc).__name__,
+                )
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "Не удалось создать счёт. Попробуйте позже.",
+                        "code": "payment_checkout_failed",
+                        "request_id": request_id,
+                    },
+                    status=500,
+                )
             return miniapp_module._miniapp_error_response(
                 exc,
                 log_message="Mini App explicit payment creation failed",

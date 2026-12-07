@@ -2,7 +2,9 @@
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -188,3 +190,78 @@ async def test_pg_second_line_snapshot_zero_branch_and_concurrent_revision(monke
     assert zero["referral_bonus"]["level2_value"] == 0
     assert original["referral_bonus"]["value"] == zero["referral_bonus"]["value"] == 300
     assert (await database.complete_payment_atomic("pg-l2-zero"))["already_completed"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_payment_completion_credits_once(monkeypatch):
+    concurrency = 8
+    telegram_id = 1_000_000_000 + (uuid4().int % 900_000_000)
+    order_id = f"pg-concurrent-payment-{uuid4().hex}"
+    payment_id = f"pg-lava-invoice-{uuid4().hex}"
+    buyer = await database.get_or_create_user(telegram_id)
+    credits_before = int(buyer.credits or 0)
+
+    assert await database.create_transaction(
+        order_id=order_id,
+        user_id=buyer.id,
+        payment_id=payment_id,
+        provider="lava",
+        credits=37,
+        amount_rub=370,
+        status="pending",
+    )
+
+    barrier = asyncio.Event()
+    barrier_lock = asyncio.Lock()
+    arrived = 0
+    original_connect = db_backend.connect
+
+    class BarrierConnection:
+        def __init__(self, connection):
+            object.__setattr__(self, "_connection", connection)
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+        def __setattr__(self, name, value):
+            if name == "_connection":
+                object.__setattr__(self, name, value)
+            else:
+                setattr(self._connection, name, value)
+
+        async def execute(self, query, *args, **kwargs):
+            nonlocal arrived
+            cursor = await self._connection.execute(query, *args, **kwargs)
+            normalized = " ".join(str(query).lower().split())
+            # Reproduce the former PostgreSQL race: all callbacks read
+            # pending before any can perform the compare-and-set update.
+            if (
+                normalized.startswith("select * from transactions where order_id = ?")
+                and "for update" not in normalized
+            ):
+                async with barrier_lock:
+                    arrived += 1
+                    if arrived == concurrency:
+                        barrier.set()
+                await asyncio.wait_for(barrier.wait(), timeout=10)
+            return cursor
+
+    @asynccontextmanager
+    async def connect_with_barrier(*args, **kwargs):
+        async with original_connect(*args, **kwargs) as connection:
+            yield BarrierConnection(connection)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_backend, "connect", connect_with_barrier)
+        results = await asyncio.gather(
+            *(database.complete_payment_atomic(order_id) for _ in range(concurrency))
+        )
+
+    buyer_after = await database.get_or_create_user(telegram_id)
+    assert int(buyer_after.credits or 0) == credits_before + 37
+    assert all(result.get("ok") for result in results)
+    assert sum(
+        1
+        for result in results
+        if not result.get("already_completed") and not result.get("already_processing")
+    ) == 1

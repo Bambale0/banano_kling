@@ -263,6 +263,7 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   const [sending, setSending] = useState(false)
   const [attempted, setAttempted] = useState(false)
   const [quoteState, setQuoteState] = useState<{ snapshot: string; quote: Wan3PrimeQuoteResponse } | null>(null)
+  const [maxOutputDuration, setMaxOutputDuration] = useState(30)
   const [error, setError] = useState('')
   const [result, setResult] = useState<Wan3PrimeGenerateResponse | null>(null)
   const frozenRequest = useRef<Wan3PrimeGenerateRequest | null>(null)
@@ -284,7 +285,31 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   const isReferences = !sourceId && ['reference', 'edit', 'file', 'link'].includes(recipe.scenario)
   const [extraSource, setExtraSource] = useState<'none' | 'file' | 'link'>(() => optionalSourceFor(recipe))
   const onBusy = (delta: number) => setPending(n => Math.max(0, n + delta))
-  const patch = (value: Partial<Wan3PrimeRecipe>) => { setRecipe(old => ({ ...old, ...value })); setError('') }
+  const patch = (value: Partial<Wan3PrimeRecipe>) => {
+    if (Object.prototype.hasOwnProperty.call(value, 'reference_video_urls')) setMaxOutputDuration(30)
+    setRecipe(old => ({ ...old, ...value }))
+    setError('')
+  }
+  const applyDurationLimit = useCallback((quoteError: unknown): boolean => {
+    if (!(quoteError instanceof Wan3PrimeApiError) || quoteError.code !== 'duration_total') return false
+    const maximum = quoteError.details?.max_output_duration_seconds
+    if (typeof maximum !== 'number' || !Number.isInteger(maximum) || maximum < 2 || maximum > 30) return false
+    setMaxOutputDuration(maximum)
+    setRecipe(old => old.duration === -1 ? old : { ...old, duration: Math.min(old.duration, maximum) })
+    setQuoteState(null)
+    setError('Для выбранных исходных видео длительность результата ограничена ' + maximum
+      + ' секундами. Настройка скорректирована; стоимость пересчитывается.')
+    return true
+  }, [])
+  const applyDurationLimitFromQuote = useCallback((quote: Wan3PrimeQuoteResponse) => {
+    const sourceSeconds = quote.source_video_duration_seconds
+    if (!Number.isFinite(sourceSeconds)) return
+    const maximum = Math.max(2, Math.min(30, Math.floor(30 - sourceSeconds)))
+    setMaxOutputDuration(maximum)
+    setRecipe(old => old.duration === -1 ? old : { ...old, duration: Math.min(old.duration, maximum) })
+  }, [])
+  const videoReferencesKey = JSON.stringify(recipe.reference_video_urls || [])
+  useEffect(() => { setMaxOutputDuration(30) }, [videoReferencesKey])
 
   useEffect(() => {
     if (draftOnly || !ownerTaskId) { setRecipeLoading(false); return }
@@ -361,15 +386,22 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       void quoteWan3Prime({ recipe: JSON.parse(key), client_request_id: requestId }, abort.signal)
         .then(value => {
           if (!value.quote_hash || !Number.isFinite(value.reserve_cost) || value.reserve_cost < 0) throw new Error('Сервер не подтвердил стоимость.')
-          if (!abort.signal.aborted && currentSnapshot.current === key) setQuoteState({ snapshot: key, quote: value })
+          if (!abort.signal.aborted && currentSnapshot.current === key) {
+            applyDurationLimitFromQuote(value)
+            setQuoteState({ snapshot: key, quote: value })
+            setError('')
+          }
         })
         .catch(error => {
-          if (!abort.signal.aborted && currentSnapshot.current === key) setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+          if (!abort.signal.aborted && currentSnapshot.current === key
+            && !applyDurationLimit(error)) {
+            setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+          }
         })
         .finally(() => { if (!abort.signal.aborted) setQuoting(false) })
     }, 350)
     return () => { clearTimeout(timer); abort.abort(); setQuoting(false) }
-  }, [snapshot, requestId, attempted, pending, recipeLoading, planLoading, issue, disabledReason, draftOnly, ownerTaskId, ownerReady])
+  }, [snapshot, requestId, attempted, pending, recipeLoading, planLoading, issue, disabledReason, draftOnly, ownerTaskId, ownerReady, applyDurationLimit, applyDurationLimitFromQuote])
 
   const calculate = async () => {
     if (draftOnly || working || attempted || issue || disabledReason) return
@@ -377,8 +409,17 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
     try {
       const value = await quoteWan3Prime({ recipe, client_request_id: requestId })
       if (!value.quote_hash || !Number.isFinite(value.reserve_cost) || value.reserve_cost < 0) throw new Error('Сервер не подтвердил стоимость. Повторите расчёт.')
-      if (currentSnapshot.current === key) setQuoteState({ snapshot: key, quote: value })
-    } catch (error) { if (currentSnapshot.current === key) setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.')) }
+      if (currentSnapshot.current === key) {
+        applyDurationLimitFromQuote(value)
+        setQuoteState({ snapshot: key, quote: value })
+        setError('')
+      }
+    } catch (error) {
+      if (currentSnapshot.current === key
+        && !applyDurationLimit(error)) {
+        setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+      }
+    }
     finally { setQuoting(false) }
   }
   const launch = async () => {
@@ -474,7 +515,7 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       <fieldset disabled={locked} className="grid min-w-0 grid-cols-2 gap-3">
         <label className="space-y-1 text-xs">Качество<select aria-label="Качество Wan" className={SELECT} value={recipe.resolution} onChange={e => patch({ resolution: e.target.value as Wan3PrimeRecipe['resolution'] })}>{['480P', '720P', '1080P'].map(q => <option key={q}>{q}</option>)}</select></label>
         <label className="space-y-1 text-xs">Формат кадра<select aria-label="Формат Wan" className={SELECT} value={recipe.aspect_ratio} onChange={e => patch({ aspect_ratio: e.target.value as Wan3PrimeRecipe['aspect_ratio'] })}>{RATIOS.map(r => <option key={r} value={r}>{r === 'adaptive' ? 'Автоматически' : r}</option>)}</select></label>
-        <Wan3DurationSelect value={recipe.duration} disabled={locked} onChange={duration => patch({ duration })} />
+        <Wan3DurationSelect value={recipe.duration} max={maxOutputDuration} disabled={locked} onChange={duration => patch({ duration })} />
         <label className="space-y-1 text-xs">Вариант результата, необязательно<Input aria-label="Вариант результата Wan" type="number" min={0} max={2147483647} step={1} placeholder="Случайный" value={recipe.seed ?? ''} onChange={e => patch({ seed: e.target.value === '' ? null : Number(e.target.value) })} /></label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Аудио в результате" checked={recipe.audio} onChange={e => patch({ audio: e.target.checked })} />Аудио в результате</label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Проверка контента" checked={recipe.nsfw_checker} onChange={e => patch({ nsfw_checker: e.target.checked })} />Проверка контента</label>

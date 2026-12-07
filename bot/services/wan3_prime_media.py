@@ -49,9 +49,18 @@ DOCUMENT_EXTENSIONS = {
 
 
 class Wan3PrimeValidationError(ValueError):
-    def __init__(self, message: str, *, status: int = 400):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int = 400,
+        code: str = "validation_error",
+        details: dict[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.details = details or {}
 
 
 class MediaProbe(Protocol):
@@ -453,7 +462,17 @@ async def validate_wan3_recipe(body: dict[str, Any], probe: MediaProbe | None = 
         await add_url("reference_link_urls", url, "link")
 
     if duration != -1 and video_seconds + duration > 30:
-        raise Wan3PrimeValidationError("reference video duration plus output duration must be <= 30 seconds")
+        max_output_seconds = max(2, math.floor(30 - video_seconds))
+        raise Wan3PrimeValidationError(
+            "reference video duration plus output duration must be <= 30 seconds",
+            code="duration_total",
+            details={
+                "max_total_duration_seconds": 30,
+                "source_video_duration_seconds": round(video_seconds, 3),
+                "max_output_duration_seconds": max_output_seconds,
+                "requested_output_duration_seconds": duration,
+            },
+        )
 
     return Wan3PrimeRecipe(
         model=model,

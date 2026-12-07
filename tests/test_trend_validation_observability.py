@@ -46,8 +46,15 @@ async def test_trend_rejection_logs_validation_stage_without_sensitive_input(
     with caplog.at_level(logging.WARNING, logger="bot.trend_api"):
         response = await trend_api.miniapp_run_trend(Request())
 
+    import json
+
     assert response.status == 400
+    payload = json.loads(response.text)
+    assert payload["code"] == "trend_validation_failed"
+    assert payload["request_id"]
     records = [record.getMessage() for record in caplog.records if "Trend request rejected" in record.getMessage()]
     assert records
     assert any(f"validation_stage={expected_stage}" in record for record in records)
+    assert any(f"request_id={payload['request_id']}" in record for record in records)
     assert all("secret-initdata" not in record for record in records)
+    assert all("telegram_id" not in record for record in records)
