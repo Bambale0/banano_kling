@@ -392,3 +392,48 @@ async def test_telegram_iteropay_compact_package_and_payment_url(monkeypatch):
     assert any(button.callback_data == iteropay_checkout.STATUS_PREFIX + order_id for button in buttons)
     assert order_id not in args.args[0]
     assert "Реальный баланс" not in args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_iteropay_polling_worker_notifies_credited_owner_once(monkeypatch):
+    from bot import iteropay_worker
+
+    assert iteropay_worker.poll_interval() == 15
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Про", "price_rub": 1000, "credits": 100,
+    })
+    owner, _ = await account("77111", "telegram")
+    remote = {"id": "pin_notify_demo", "type": "payin", "currency": "RUB",
+              "method": "sbp", "amount": "1000.00", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_notify_demo"}
+
+    async def create(method, path, *, body, idempotency_key):
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    monkeypatch.setattr(IteroPay, "request", AsyncMock(side_effect=create))
+    lookup = AsyncMock(side_effect=lambda _: remote.copy())
+    monkeypatch.setattr(IteroPay, "find_order", lookup)
+    response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", "tg-iteropay-demo1234")
+    order_id = json.loads(response.body)["order_id"]
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=123)))
+    await iteropay_worker.tick(bot)
+    bot.send_message.assert_not_awaited()
+    remote["status"] = "succeeded"
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?", (order_id,))
+        await db.commit()
+    await iteropay_worker.tick(bot)
+    assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "100.0000"
+    assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"
+    assert bot.send_message.await_count == 1
+    assert bot.send_message.await_args.args[0] == 77111
+    assert "TEST" in bot.send_message.await_args.args[1]
+    await iteropay_worker.tick(bot)
+    assert bot.send_message.await_count == 1
+    assert lookup.await_count == 1
