@@ -96,6 +96,11 @@ async def start_order(order, provider: IteroPay) -> None:
         if exc.status != 409 or exc.code != "DUPLICATE_EXTERNAL_ID":
             raise
         remote = await provider.find_order(order[0])
+    # Creation can return succeeded immediately. Confirm that financial state
+    # with a separate signed lookup before any settlement.
+    if remote.get("status") == "succeeded":
+        validate_order(order, remote)
+        remote = await provider.find_order(order[0])
     await apply_order(order, remote)
 
 
@@ -103,7 +108,7 @@ async def callback(request: web.Request) -> web.Response:
     from bot.web_commerce import _get_order, has_existing_web_orders
 
     provider = IteroPay.configured()
-    if not provider or request.headers.get("X-DP-Mode") != "test":
+    if not provider or not provider.webhook_secret or request.headers.get("X-DP-Mode") != "test":
         return web.Response(status=401)
     body = bytearray()
     async for chunk in request.content.iter_chunked(8192):
