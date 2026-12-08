@@ -5,7 +5,7 @@ import pytest
 
 from bot import database
 from bot import db as db_backend
-from bot.partner_dashboard import _iso, get_partner_dashboard
+from bot.partner_dashboard import _iso, _search_pattern, get_partner_dashboard
 
 
 @pytest.mark.asyncio
@@ -60,3 +60,32 @@ async def test_dashboard_preserves_balance_and_flags_missing_history():
 def test_legacy_postgres_local_timestamp_is_converted_using_source_timezone():
     assert _iso("2026-07-01 21:30:00", ZoneInfo("Europe/London")) == "2026-07-01T20:30:00+00:00"
     assert _iso("bad legacy value", UTC) is None
+
+
+def test_search_pattern_escapes_wildcards():
+    assert _search_pattern("@A_B%!") == "%a!_b!%!!%"
+
+
+@pytest.mark.asyncio
+async def test_history_gap_is_not_added_to_earnings_or_balance():
+    owner = await database.get_or_create_user(910020)
+    payer = await database.get_or_create_user(910021)
+    async with db_backend.connect() as conn:
+        await conn.execute("UPDATE users SET referred_by=? WHERE id=?", (owner.id, payer.id))
+        await conn.execute(
+            "INSERT INTO referrals(referrer_id,referred_id,created_at) VALUES (?,?,'2026-07-01 10:00:00')",
+            (owner.id, payer.id),
+        )
+        await conn.execute(
+            """INSERT INTO transactions(order_id,user_id,payment_id,provider,credits,amount_rub,status,created_at)
+               VALUES ('historic-gap', ?, 'historic-gap', 'test', 25, 1000, 'completed', '2026-07-02 10:00:00')""",
+            (payer.id,),
+        )
+        await conn.commit()
+    data = await get_partner_dashboard(owner.id, now=datetime(2026, 12, 8, 12, tzinfo=UTC))
+    assert data["ledger_totals_match"]
+    assert data["history_coverage"]["status"] == "incomplete"
+    assert data["history_coverage"]["unmatched_direct_payments"] == 1
+    assert data["history_coverage"]["unmatched_direct_turnover_rub"] == 1000
+    assert data["periods"]["all"]["income_rub"] == 0
+    assert data["available_rub"] == 0

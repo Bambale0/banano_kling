@@ -5,6 +5,8 @@ on:
     branches: [tanyapi]
     paths:
       - 'frontend/miniapp-v0/components/partner-approval-sheet.tsx'
+      - 'frontend/miniapp-v0/components/partner-dashboard-view.tsx'
+      - 'frontend/miniapp-v0/lib/api.ts'
       - 'frontend/miniapp-v0/components/mini-app-shell.tsx'
       - 'frontend/miniapp-v0/scripts/partner-approval-browser-smoke.mjs'
       - '.github/workflows/partner-approval-browser.yml'

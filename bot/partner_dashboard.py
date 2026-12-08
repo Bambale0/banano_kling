@@ -58,6 +58,11 @@ def _normalize_query(detail, level, offset, search, period):
     )
 
 
+def _search_pattern(value: str) -> str:
+    value = value.removeprefix("@").lower()
+    return "%" + value.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
 async def _rows(db, sql, params=()):
     return await (await db.execute(sql, params)).fetchall()
 
@@ -167,6 +172,19 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                        (SELECT COUNT(*) FROM users child JOIN users parent ON child.referred_by = parent.id
                         WHERE parent.referred_by = ?) AS level2
             """, (user_id, user_id))
+            # Count only evidence gaps for the current direct attachment.
+            # A missing row does NOT establish who received the money.
+            gap = await _one(db, """
+                SELECT COUNT(*) AS payments, COALESCE(SUM(t.amount_rub), 0) AS turnover,
+                       MIN(t.created_at) AS first_at, MAX(t.created_at) AS last_at
+                FROM referrals r JOIN users u ON u.id = r.referred_id AND u.referred_by = r.referrer_id
+                JOIN transactions t ON t.user_id = u.id AND t.status = 'completed'
+                WHERE r.referrer_id = ? AND datetime(t.created_at) >= datetime(r.created_at)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM partner_commissions pc
+                      WHERE pc.transaction_id = t.id AND pc.referrer_id = r.referrer_id AND pc.level = 1
+                  )
+            """, (user_id,))
             rows = []
             if detail == "team":
                 # Never expose telegram IDs, email, phone or payment credentials.
@@ -182,9 +200,9 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                         WHERE parent.referred_by = ?
                     ), page AS (
                         SELECT * FROM team WHERE level = ?
-                          AND (LOWER(COALESCE(username, '')) LIKE ?
-                               OR LOWER(COALESCE(first_name, '')) LIKE ?
-                               OR CAST(id AS TEXT) LIKE ?)
+                          AND (LOWER(COALESCE(username, '')) LIKE ? ESCAPE '!'
+                               OR LOWER(COALESCE(first_name, '')) LIKE ? ESCAPE '!'
+                               OR CAST(id AS TEXT) LIKE ? ESCAPE '!')
                         ORDER BY id DESC LIMIT ? OFFSET ?
                     )
                     SELECT p.id, p.username, p.first_name,
@@ -200,11 +218,11 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                                     AND t.status = 'completed')
                     GROUP BY p.id, p.username, p.first_name, p.referred_by
                     ORDER BY p.id DESC
-                """, (user_id, user_id, level, f"%{search.lower()}%",
-                      f"%{search.lower()}%", f"%{search}%", PAGE_SIZE + 1, offset, user_id))
+                """, (user_id, user_id, level, _search_pattern(search),
+                      _search_pattern(search), _search_pattern(search), PAGE_SIZE + 1, offset, user_id))
                 entries = [{
-                    "id": str(row["id"]), "name": row["first_name"] or (
-                        "@" + row["username"] if row["username"] else f'Участник #{row["id"]}'),
+                    "id": str(row["id"]), "name": row["first_name"] or f'Участник #{row["id"]}',
+                    "username": row["username"] or None,
                     "joined_at": _iso(row["joined_at"], source_zone), "payments": int(row["purchases"]),
                     "turnover_rub": _number(row["turnover"]), "commission_rub": _number(row["commission"]),
                 } for row in rows[:PAGE_SIZE]]
@@ -249,6 +267,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             # Lifetime counters can include legacy paths lacking a ledger row.
             # Do not backfill by multiplying old turnover by the current rate.
             totals_match = recorded_turnover == account_turnover and recorded_repeats == account_repeats
+            coverage_complete = totals_match and int(gap["payments"]) == 0
             return {
                 "timezone": str(REPORT_TIMEZONE), "source_timezone": str(source_zone), "as_of": today.isoformat(),
                 "periods": summary, "chart": chart,
@@ -260,6 +279,15 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 "account_turnover_rub": float(account_turnover),
                 "account_repeat_total_rub": float(account_repeats),
                 "ledger_totals_match": totals_match,
+                "history_coverage": {
+                    "status": "matched" if coverage_complete else "incomplete",
+                    "unmatched_direct_payments": int(gap["payments"]),
+                    "unmatched_direct_turnover_rub": _number(gap["turnover"]),
+                    "first_invoice_at": _iso(gap["first_at"], source_zone),
+                    "last_invoice_at": _iso(gap["last_at"], source_zone),
+                    "turnover_counter_delta_rub": float(account_turnover - recorded_turnover),
+                    "repeat_counter_delta_rub": float(account_repeats - recorded_repeats),
+                },
                 "detail": detail, "level": level, "offset": offset,
                 "next_offset": offset + PAGE_SIZE if len(rows) > PAGE_SIZE else None,
                 "entries": entries,

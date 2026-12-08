@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import UTC, datetime
 
 import pytest
 
@@ -194,3 +195,58 @@ async def test_legacy_partner_is_grandfathered_on_postgres():
     assert state["application_id"] is None
     assert submit["created"] is False
     assert submit["status"] == approval.PARTNER_APPLICATION_APPROVED
+
+
+@pytest.mark.asyncio
+async def test_dashboard_projection_on_postgres():
+    import psycopg
+
+    from bot import database
+    from bot.partner_dashboard import get_partner_dashboard
+
+    await _bootstrap_production_like_partner_schema()
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS amount_rub NUMERIC(12,2)")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS partner_commissions (
+                id BIGSERIAL PRIMARY KEY, transaction_id BIGINT NOT NULL,
+                referrer_id BIGINT NOT NULL, referred_id BIGINT NOT NULL, level INT NOT NULL,
+                base_amount_rub NUMERIC(12,2) NOT NULL, percent NUMERIC(5,2) NOT NULL,
+                amount_rub NUMERIC(12,2) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS prompt_repeat_events (
+                id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL,
+                amount_rub NUMERIC(12,2) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS partner_withdrawals (
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, amount_rub NUMERIC(12,2) NOT NULL,
+                status TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await conn.commit()
+    owner = await database.get_or_create_user(98100071)
+    payer = await database.get_or_create_user(98100072)
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute("UPDATE users SET referred_by=%s,username='test_ref' WHERE id=%s", (owner.id, payer.id))
+        await conn.execute("UPDATE users SET partner_balance_rub=25,partner_total_revenue_rub=100 WHERE id=%s", (owner.id,))
+        cur = await conn.execute("INSERT INTO transactions(user_id,status,amount_rub,created_at) VALUES (%s,'completed',100,'2026-12-07 21:05:00') RETURNING id", (payer.id,))
+        txn_id = (await cur.fetchone())[0]
+        await conn.execute("""
+            INSERT INTO partner_commissions(transaction_id,referrer_id,referred_id,level,base_amount_rub,percent,amount_rub,created_at)
+            VALUES (%s,%s,%s,1,100,25,25,'2026-12-07 21:05:00')
+        """, (txn_id, owner.id, payer.id))
+        await conn.commit()
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    data = await get_partner_dashboard(owner.id, now=now, search="@test_ref")
+    assert data["periods"]["today"]["income_rub"] == 25
+    assert data["team_counts"]["level1"] == 1
+    assert data["entries"][0]["id"] == str(payer.id)
+    assert data["available_rub"] == 25
+    assert data["history_coverage"]["status"] == "matched"
+    details = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
+    assert details["entries"][0]["percent"] == 25

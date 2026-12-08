@@ -16,9 +16,12 @@ export const initialPartnerQuery: PartnerQuery = {
 const money = (value: number | undefined) => typeof value === 'number'
   ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(value)
   : '—'
-const date = (value?: string | null) => value
-  ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow' }).format(new Date(value))
-  : 'Не зафиксирована'
+const date = (value?: string | null) => {
+  const stamp = value ? new Date(value) : null
+  return stamp && Number.isFinite(stamp.getTime())
+    ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow' }).format(stamp)
+    : 'Не зафиксирована'
+}
 const statuses: Record<string, string> = { requested: 'На рассмотрении', completed: 'Выплачено', approved: 'Одобрено', cancelled: 'Отменено' }
 
 export function PartnerDashboardView({ data, query, onQuery, loading }: {
@@ -28,6 +31,7 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
   const [search, setSearch] = useState(query.search)
   const [sending, setSending] = useState(false)
   const selected = data.periods[query.period]
+  const incompleteHistory = !data.ledger_totals_match || data.history_coverage?.status === 'incomplete'
   const update = (patch: Partial<PartnerQuery>) => onQuery({ ...query, offset: 0, ...patch })
   const card = 'rounded-2xl border border-border/60 bg-secondary/20 p-4'
   const tab = (active: boolean) => 'min-h-10 rounded-xl px-3 py-2 text-sm transition-colors ' +
@@ -50,13 +54,13 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
           <div><dt className="text-muted-foreground">В обработке</dt><dd className="tabular-nums">{money(data.pending_rub)}</dd></div>
           <div><dt className="text-muted-foreground">Уже выплачено</dt><dd className="tabular-nums">{money(data.withdrawn_rub)}</dd></div>
         </dl>
-        <Button className="mt-4 w-full bg-gold text-primary-foreground hover:bg-gold/90" onClick={() => void payout()} disabled={sending || data.available_rub < data.minimum_withdrawal_rub}>Оформить вывод в Telegram</Button>
+        <Button className="mt-4 w-full bg-gold text-primary-foreground hover:bg-gold/90" onClick={() => void payout()} disabled={sending || loading || data.available_rub < data.minimum_withdrawal_rub}>Оформить вывод в Telegram</Button>
         <p className="mt-2 text-xs text-muted-foreground">Минимум для заявки: {money(data.minimum_withdrawal_rub)}. Вывод проходит по действующим правилам.</p>
       </div>
       <div className={card}>
         <h3 className="font-serif text-xl">Твоя команда</h3>
         <div className="mt-4 grid grid-cols-2 gap-2">
-          {([1, 2] as const).map(level => <button key={level} className={tab(query.detail === 'team' && query.level === level)} onClick={() => update({ detail: 'team', level })} disabled={loading}>
+          {([1, 2] as const).map(level => <button key={level} aria-pressed={query.detail === 'team' && query.level === level} className={tab(query.detail === 'team' && query.level === level)} onClick={() => update({ detail: 'team', level })} disabled={loading}>
             <span className="block text-xs">{level === 1 ? 'Первая линия' : 'Вторая линия'}</span>
             <span className="mt-1 block font-serif text-2xl tabular-nums">{level === 1 ? data.team_counts.level1 : data.team_counts.level2}</span>
           </button>)}
@@ -64,20 +68,22 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
         <div className="mt-4 flex justify-between text-sm"><span className="text-muted-foreground">Всего участников</span><strong>{data.team_counts.level1 + data.team_counts.level2}</strong></div>
       </div>
     </div>
-    {!data.ledger_totals_match && <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-foreground">
-      Исторические счётчики не совпадают с журналом. Доход и оборот ниже неполные и показаны только по сохранённым записям. Накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.
+    {incompleteHistory && <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-foreground">
+      <p>Исторические счётчики не совпадают с журналом или обнаружены покупки без записи начисления. Доход и оборот ниже показаны только по сохранённым записям. Накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.</p>
+      {!!data.history_coverage?.unmatched_direct_payments && <p className="mt-2 text-xs">Покупок без подтверждённой записи первой линии: {data.history_coverage.unmatched_direct_payments}. Сумма покупок: {money(data.history_coverage.unmatched_direct_turnover_rub)}. Это не сумма задолженности или невыплаченных комиссий.</p>}
     </div>}
     <div className={card}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-serif text-xl">Твой заработок</h3><span className="text-xs text-muted-foreground">Московское время · {data.ledger_totals_match ? "по журналу" : "неполная история"}</span></div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-serif text-xl">Твой заработок</h3><span className="text-xs text-muted-foreground">Московское время · {incompleteHistory ? "неполная история" : "по журналу"}</span></div>
       <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        {periods.map(({ key, label }) => <button key={key} className={tab(query.period === key) + ' text-left'} onClick={() => update({ period: key })} disabled={loading}>
+        {periods.map(({ key, label }) => <button key={key} aria-pressed={query.period === key} className={tab(query.period === key) + ' text-left'} onClick={() => update({ period: key })} disabled={loading}>
           <span className="block text-xs">{label}</span>
           <strong className="mt-2 block break-words text-lg tabular-nums text-foreground">{money(data.periods[key].income_rub)}</strong>
+          {incompleteHistory && key === 'all' && <span className="mt-1 block text-[11px] text-muted-foreground">По журналу, не полный итог</span>}
         </button>)}
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-sm font-medium">Динамика начислений</h4>
-        <div className="flex gap-1">{([7, 30] as const).map(days => <button key={days} className={tab(chartDays === days)} onClick={() => setChartDays(days)}>{days} дней</button>)}</div>
+        <div className="flex gap-1">{([7, 30] as const).map(days => <button key={days} aria-pressed={chartDays === days} className={tab(chartDays === days)} onClick={() => setChartDays(days)}>{days} дней</button>)}</div>
       </div>
       <div className="mt-3 h-44 min-w-0" role="img" aria-label="График начислений за выбранный период">
         <ResponsiveContainer width="100%" height="100%"><AreaChart data={data.chart.slice(-chartDays)} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
@@ -114,10 +120,10 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
     <div className={card}>
       <h3 className="font-serif text-xl">Детализация</h3>
       <div className="mt-3 flex flex-wrap gap-2" aria-label="Разделы статистики">
-        {([['team', 'Рефералы'], ['payments', 'Покупки'], ['withdrawals', 'Выплаты']] as [PartnerDetail, string][]).map(([detail, label]) => <button key={detail} className={tab(query.detail === detail)} onClick={() => update({ detail })} disabled={loading}>{label}</button>)}
+        {([['team', 'Рефералы'], ['payments', 'Покупки'], ['withdrawals', 'Выплаты']] as [PartnerDetail, string][]).map(([detail, label]) => <button key={detail} aria-pressed={query.detail === detail} className={tab(query.detail === detail)} onClick={() => update({ detail })} disabled={loading}>{label}</button>)}
       </div>
       {query.detail !== 'withdrawals' && <div className="mt-3 flex gap-2">
-        {([1, 2] as const).map(level => <button key={level} className={tab(query.level === level)} onClick={() => update({ level })} disabled={loading}>{level} линия</button>)}
+        {([1, 2] as const).map(level => <button key={level} aria-pressed={query.level === level} className={tab(query.level === level)} onClick={() => update({ level })} disabled={loading}>{level} линия</button>)}
       </div>}
       {query.detail === 'team' && <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); update({ search }) }}>
         <input aria-label="Поиск реферала" className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm" value={search} maxLength={80} onChange={event => setSearch(event.target.value)} placeholder="Имя, username или номер"/>
@@ -130,7 +136,7 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
           <div className="min-w-0">
             <p className="break-words font-medium">{query.detail === 'withdrawals' ? 'Заявка #' + entry.id : entry.name}</p>
             <p className="mt-1 text-xs text-muted-foreground">{query.detail === 'team' ? 'Привязка: ' + date(entry.joined_at) : date(entry.created_at)}</p>
-            {query.detail === 'team' && <p className="mt-1 text-xs text-muted-foreground">#{entry.id} · Покупок: {entry.payments}</p>}
+            {query.detail === 'team' && <p className="mt-1 break-all text-xs text-muted-foreground">{entry.username ? '@' + entry.username + ' · ' : ''}#{entry.id} · Покупок: {entry.payments}</p>}
             {query.detail === 'payments' && <p className="mt-1 text-xs text-muted-foreground">Ставка при начислении: {entry.percent}%</p>}
             {query.detail === 'withdrawals' && <p className="mt-1 text-xs text-muted-foreground">{statuses[entry.status || ''] || entry.status || 'Неизвестный статус'}</p>}
           </div>

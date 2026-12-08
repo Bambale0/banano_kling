@@ -2025,9 +2025,18 @@ export type PartnerDashboard = {
   available_rub: number; balance_rub: number; pending_rub: number; withdrawn_rub: number
   recorded_turnover_rub: number; account_turnover_rub: number; ledger_totals_match: boolean
   minimum_withdrawal_rub: number
+  history_coverage?: {
+    status: 'matched' | 'incomplete'
+    unmatched_direct_payments: number
+    unmatched_direct_turnover_rub: number
+    first_invoice_at: string | null
+    last_invoice_at: string | null
+    turnover_counter_delta_rub: number
+    repeat_counter_delta_rub: number
+  }
   detail: PartnerDetail; level: 1 | 2; offset: number; next_offset: number | null
   entries: {
-    id: string; name?: string; member_id?: string; joined_at?: string | null;
+    id: string; name?: string; username?: string | null; member_id?: string; joined_at?: string | null;
     created_at?: string; updated_at?: string; payments?: number; turnover_rub?: number;
     commission_rub?: number; percent?: number; level?: number; amount_rub?: number; status?: string
   }[]

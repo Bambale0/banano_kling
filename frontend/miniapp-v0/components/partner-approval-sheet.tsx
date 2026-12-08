@@ -76,14 +76,21 @@ export function PartnerApprovalSheet() {
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6">
           {partner ? (
+            <>
+            {error && <div role="alert" className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+              Не удалось обновить данные. Показаны последние успешно загруженные значения.
+              <Button variant="outline" className="mt-2" onClick={() => void loadPartnerData()} disabled={isLoading}>Повторить обновление</Button>
+            </div>}
             <PartnerCabinet
               partner={partner}
               referralLink={webReferralFromPlatformLink(partner.referral_link || '')}
               isLoading={isLoading}
+              stale={Boolean(error)}
               onRefresh={loadPartnerData}
               query={query}
               onQuery={(next) => void loadPartnerData(false, next)}
             />
+            </>
           ) : error ? (
             <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4">
               <p role="alert" className="text-sm text-muted-foreground">{error}</p>
@@ -109,6 +116,7 @@ function PartnerCabinet({
   partner,
   referralLink,
   isLoading,
+  stale,
   onRefresh,
   query,
   onQuery,
@@ -116,6 +124,7 @@ function PartnerCabinet({
   partner: PartnerOverview
   referralLink: string
   isLoading: boolean
+  stale: boolean
   onRefresh: () => Promise<void>
   query: PartnerQuery
   onQuery: (query: PartnerQuery) => void
@@ -134,7 +143,7 @@ function PartnerCabinet({
         </div>
       </div>
 
-      {partner.dashboard ? <PartnerDashboardView data={partner.dashboard} query={query} onQuery={onQuery} loading={isLoading} /> : <>
+      {partner.dashboard ? <PartnerDashboardView data={partner.dashboard} query={query} onQuery={onQuery} loading={isLoading || stale} /> : <>
       <p className="text-sm text-muted-foreground">Расширенная статистика временно недоступна.</p>
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl border border-border/50 bg-secondary/20 p-3">

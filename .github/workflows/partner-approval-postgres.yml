@@ -6,6 +6,8 @@ on:
     paths:
       - 'bot/services/partner_approval_service.py'
       - 'bot/partner_policy.py'
+      - 'bot/partner_dashboard.py'
+      - 'tests/test_partner_dashboard.py'
       - 'bot/referral_notifications.py'
       - 'tests/test_referral_notifications_postgres.py'
       - 'bot/partner_commission_settings.py'
