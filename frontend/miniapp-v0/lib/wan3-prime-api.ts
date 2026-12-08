@@ -111,7 +111,7 @@ export interface Wan3PrimeGenerateRequest extends Wan3PrimeQuoteRequest {
 
 export interface Wan3PrimeGenerateResponse {
   ok: true
-  model?: 'wan_3_prime' | 'wan_3'
+  model?: 'wan_3_prime' | 'wan_3' | 'happywan' | 'happywan_prime'
   provider_model?: string
   status: 'queued' | 'accepted' | 'unknown' | 'done' | 'failed'
   charged_cost?: number
@@ -254,6 +254,44 @@ export function quoteWan3Prime(request: Wan3PrimeQuoteRequest, signal?: AbortSig
 // Response: Wan3PrimeGenerateResponse. Duplicate idempotency_key must return the
 // existing intent/task and must not create a second provider task.
 export function generateWan3Prime(request: Wan3PrimeGenerateRequest, signal?: AbortSignal) {
+  return wan3PostJson<Wan3PrimeGenerateResponse>('generate', request as unknown as Record<string, unknown>, signal)
+}
+
+// HappyWan is deliberately a separate editor contract. The same durable
+// intent endpoints enforce the authenticated administrator role on the server.
+export type HappyWanModel = 'happywan' | 'happywan_prime'
+export type HappyWanScenario = 'reference' | 'text' | 'frames' | 'edit' | 'extend'
+export type HappyWanRatio = Wan3PrimeAspectRatio | '21:9'
+export interface HappyWanRecipe {
+  model: HappyWanModel
+  scenario: HappyWanScenario
+  prompt: string
+  duration: number
+  resolution: Wan3PrimeResolution
+  aspect_ratio: HappyWanRatio
+  audio: boolean
+  nsfw_checker: true
+  output_format: 'mp4'
+  return_last_frame: false
+  first_frame_url?: string | null
+  last_frame_url?: string | null
+  reference_image_urls: string[]
+  reference_video_urls: string[]
+  reference_audio_urls: string[]
+}
+export type HappyWanDefaults = Partial<Pick<HappyWanRecipe, 'duration' | 'resolution' | 'aspect_ratio' | 'audio'>>
+export interface HappyWanQuoteRequest {
+  recipe: HappyWanRecipe
+  client_request_id: string
+}
+export interface HappyWanGenerateRequest extends HappyWanQuoteRequest {
+  quote_hash: string
+  idempotency_key: string
+}
+export function quoteHappyWan(request: HappyWanQuoteRequest, signal?: AbortSignal) {
+  return wan3PostJson<Wan3PrimeQuoteResponse>('quote', request as unknown as Record<string, unknown>, signal)
+}
+export function generateHappyWan(request: HappyWanGenerateRequest, signal?: AbortSignal) {
   return wan3PostJson<Wan3PrimeGenerateResponse>('generate', request as unknown as Record<string, unknown>, signal)
 }
 
