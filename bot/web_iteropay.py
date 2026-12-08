@@ -16,13 +16,27 @@ from bot.shared_accounts.store import linked_telegram_id
 
 log = logging.getLogger(__name__)
 ORDER_PREFIX = "web_it_test_"
+CARD_ORDER_PREFIX = ORDER_PREFIX + "card_"
+METHODS = {"sbp", "card"}
 FAILED = {"canceled", "expired"}
 PENDING = {"pending", "processing"}
 EVENTS = {"payin.succeeded", "payin.canceled", "payin.expired", "payin.dispute"}
 
 
 def is_sandbox_order(order_id: str) -> bool:
-    return bool(re.fullmatch(ORDER_PREFIX + r"[a-f0-9]{32}", order_id))
+    return bool(re.fullmatch(ORDER_PREFIX + r"(?:card_)?[a-f0-9]{32}", order_id))
+
+
+def order_method(order_id: str) -> str:
+    if not is_sandbox_order(order_id):
+        raise ValueError("Invalid IteroPay sandbox order")
+    return "card" if order_id.startswith(CARD_ORDER_PREFIX) else "sbp"
+
+
+def order_prefix(method: str) -> str:
+    if method not in METHODS:
+        raise ValueError("Unsupported IteroPay method")
+    return CARD_ORDER_PREFIX if method == "card" else ORDER_PREFIX
 
 
 def sandbox_checkout_enabled() -> bool:
@@ -44,7 +58,7 @@ def validate_order(order, remote: dict) -> None:
         or not isinstance(identifier, str) or not re.fullmatch(r"pin_[A-Za-z0-9_-]{1,80}", identifier)
         or (order[6] and order[6] != identifier)
         or remote.get("external_id") != order[0] or remote.get("type") != "payin"
-        or remote.get("currency") != "RUB" or remote.get("method") != "sbp"
+        or remote.get("currency") != "RUB" or remote.get("method") != order_method(order[0])
         or remote.get("livemode") is not False
         or _minor(remote.get("amount")) != order[3]
         or not isinstance(status, str) or status not in PENDING | FAILED | {"succeeded", "dispute"}
@@ -88,7 +102,7 @@ async def apply_order(order, remote: dict) -> None:
 async def start_order(order, provider: IteroPay) -> None:
     amount = f"{order[3] // 100}.{order[3] % 100:02d}"
     body = json.dumps({
-        "external_id": order[0], "amount": amount, "currency": "RUB", "method": "sbp",
+        "external_id": order[0], "amount": amount, "currency": "RUB", "method": order_method(order[0]),
     }, separators=(",", ":")).encode()
     try:
         remote = await provider.request("POST", "/v1/payins", body=body, idempotency_key=order[0])
