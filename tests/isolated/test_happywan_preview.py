@@ -81,9 +81,9 @@ class HappyWanPreviewTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.services.kie_market_service.kie_market_service", market),
             patch("bot.services.media_input_utils.is_local_upload_source", return_value=True),
             patch("bot.services.kie_file_upload_service.kie_file_upload_service.upload_local_image_source", upload),
+            self.assertRaises(TimeoutError),
         ):
-            with self.assertRaises(TimeoutError):
-                await submit_happywan("happywan/video", prepared, persist_input=persist_input)
+            await submit_happywan("happywan/video", prepared, persist_input=persist_input)
         upload.assert_awaited_once()
         market._post_json.assert_awaited_once()
         self.assertEqual(prepared["first_frame_url"], source)
