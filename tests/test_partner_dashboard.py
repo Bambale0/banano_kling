@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -24,7 +24,7 @@ async def test_dashboard_scopes_two_lines_and_uses_ledger_not_current_rates():
         await conn.execute("UPDATE partner_commissions SET created_at='2026-12-07 21:05:00', amount_rub=123.45, percent=12.345 WHERE order_id='cabinet-l1' AND referrer_id=?", (owner.id,))
         await conn.execute("UPDATE partner_commissions SET created_at='2026-12-06 10:00:00' WHERE order_id='cabinet-l2' AND referrer_id=?", (owner.id,))
         await conn.commit()
-    now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
     result = await get_partner_dashboard(owner.id, now=now)
     assert result["team_counts"] == {"level1": 1, "level2": 1}
     assert result["periods"]["today"]["level1"]["commission_rub"] == 123.45
@@ -61,4 +61,4 @@ def test_legacy_postgres_local_timestamp_is_converted_using_source_timezone():
     from bot.partner_dashboard import _iso
 
     assert _iso("2026-07-01 21:30:00", ZoneInfo("Europe/London")) == "2026-07-01T20:30:00+00:00"
-    assert _iso("bad legacy value", timezone.utc) is None
+    assert _iso("bad legacy value", UTC) is None

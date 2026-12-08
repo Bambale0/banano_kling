@@ -1,5 +1,5 @@
 """Read-only partner cabinet projection; never reconstruct historical commissions."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -28,7 +28,7 @@ def _iso(value, source_zone):
         return None
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=source_zone)
-    return stamp.astimezone(timezone.utc).isoformat()
+    return stamp.astimezone(UTC).isoformat()
 
 
 def _empty_line():
@@ -77,7 +77,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
     detail, level, offset, search, period = _normalize_query(
         detail, level, offset, search, period
     )
-    today = (now or datetime.now(timezone.utc)).astimezone(REPORT_TIMEZONE).date()
+    today = (now or datetime.now(UTC)).astimezone(REPORT_TIMEZONE).date()
     starts = {key: (today - timedelta(days=days - 1)).isoformat() if days else None
               for key, days in PERIOD_DAYS.items()}
     daily = {}
@@ -90,7 +90,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
         try:
             postgres = db_backend.is_postgres()
             source_zone = (ZoneInfo(str((await _one(db, "SHOW timezone"))[0]))
-                           if postgres else timezone.utc)
+                           if postgres else UTC)
 
             def report_day(column):
                 # column names below are fixed by the server, never request input.
