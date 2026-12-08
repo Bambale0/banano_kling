@@ -80,7 +80,7 @@ def validate_route(order, remote: dict) -> None:
     # Card must be positively confirmed before displaying a hosted URL or
     # crediting. Processing responses may legitimately omit payment details.
     needs_proof = method == "card" and (
-        status == "succeeded" or (status == "pending" and bool(remote.get("pay_url")))
+        status == "succeeded" or (status == "pending" and bool(remote.get("pay_url") or order[8]))
     )
     if (detail_type is not None and detail_type != method) or (needs_proof and detail_type != method):
         raise IteroPayRouteMismatch("IteroPay payment route not confirmed")
@@ -104,9 +104,11 @@ async def apply_order(order, remote: dict) -> None:
             )
             await db.commit()
         details = remote.get("payment_details")
+        detail_type = details.get("type") if isinstance(details, dict) else None
         log.warning("IteroPay route mismatch order_id=%s requested=%s actual=%s status=%s",
                     order[0], order_method(order[0]),
-                    details.get("type") if isinstance(details, dict) else None, remote["status"])
+                    detail_type if isinstance(detail_type, str) and detail_type in METHODS else "unknown",
+                    remote["status"])
         raise
     status = remote["status"]
     payment_url = remote.get("pay_url") if status == "pending" else None
