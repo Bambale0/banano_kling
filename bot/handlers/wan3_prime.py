@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from copy import deepcopy
@@ -1385,6 +1386,13 @@ def _happywan_admin(user_id):
     return config.is_admin(user_id)
 
 
+def _happywan_available(model, user_id):
+    from bot.services.happywan_preview import can_use_happywan
+    from bot.services.preset_manager import preset_manager
+
+    return can_use_happywan(model, _happywan_admin(user_id), preset_manager.get_price_config())
+
+
 def _happywan_new(model):
     from bot.services.happywan_settings import read_model_config
     from bot.services.preset_manager import preset_manager
@@ -1441,13 +1449,13 @@ def _happywan_text(draft):
     label = "HappyWan Prime" if recipe["model"] == "happywan_prime" else "HappyWan"
     duration = "Auto" if recipe["duration"] == -1 else str(recipe["duration"]) + " с"
     lines = [
-        f"🧪 {label} · закрытый тест",
+        f"🎬 {label}",
         f"Режим: {_HAPPY_MODES[recipe['scenario']]}",
         f"{recipe['resolution']} · {recipe['aspect_ratio']} · {duration}",
         f"Фото: {len(recipe['reference_image_urls'])}/50 · Видео: {len(recipe['reference_video_urls'])} · Аудио: {len(recipe['reference_audio_urls'])}/10",
         f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}",
         "Промпт: " + (recipe["prompt"][:350] or "не задан"),
-        "Бананы не списываются. Запуск расходует кредиты KIE.",
+        "Перед запуском проверьте настройки и подтвердите стоимость.",
     ]
     if draft.get("input_kind"):
         lines.append("Отправьте: " + {
@@ -1456,7 +1464,7 @@ def _happywan_text(draft):
             "first": "первый кадр", "last": "последний кадр",
         }[draft["input_kind"]])
     elif draft["quote_hash"] and not draft["attempted"]:
-        lines.append("Материалы проверены. Подтвердите запуск.")
+        lines.append("Материалы проверены. " + str(draft.get("price_notice") or "Подтвердите запуск."))
     if draft["attempted"]:
         lines.append("Задача: " + str(draft.get("task_id") or "подтверждение ещё не получено"))
         lines.append("Статус: " + str(draft.get("status") or "не подтверждён"))
@@ -1485,7 +1493,7 @@ async def open_happywan_preview(callback: types.CallbackQuery, state: FSMContext
     from bot.services.happywan_settings import MODEL_KEYS
 
     model = str(callback.data).split(":", 1)[1]
-    if not _happywan_admin(callback.from_user.id) or model not in MODEL_KEYS:
+    if model not in MODEL_KEYS or not _happywan_available(model, callback.from_user.id):
         await callback.answer("Модель недоступна", show_alert=True)
         return
     async with _actor_lock(callback.from_user.id):
@@ -1521,9 +1529,6 @@ def _happywan_change_mode(draft, mode):
 
 @router.callback_query(StateFilter(HappyWanPreviewStates.editing), F.data.startswith("hw:"))
 async def happywan_preview_action(callback: types.CallbackQuery, state: FSMContext):
-    if not _happywan_admin(callback.from_user.id):
-        await callback.answer("Модель недоступна", show_alert=True)
-        return
     _, revision, action = str(callback.data).split(":", 2)
     async with _actor_lock(callback.from_user.id):
         data = await state.get_data()
@@ -1533,6 +1538,9 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
             return
         recipe = draft["recipe"]
         attempted = draft["attempted"]
+        if not _happywan_available(recipe["model"], callback.from_user.id) and not (attempted and action == "launch"):
+            await callback.answer("Модель недоступна", show_alert=True)
+            return
         if attempted and action not in {"launch", "new"}:
             await callback.answer("Сначала проверьте текущий запуск.", show_alert=True)
             return
@@ -1559,8 +1567,12 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                 quote = await runtime.quote_telegram_wan3_prime(
                     telegram_id=callback.from_user.id, client_request_id=draft["id"], recipe=recipe,
                 )
-                if not quote.get("admin_free") or quote.get("reserve_cost") != 0:
-                    raise ValueError("Не подтверждён бесплатный админский запуск.")
+                reserve = float(quote["reserve_cost"])
+                if not math.isfinite(reserve) or reserve < 0 or (not quote.get("admin_free") and reserve <= 0):
+                    raise ValueError("Не получена действительная стоимость.")
+                draft["price_notice"] = ("Без списания бананов (админ)." if quote.get("admin_free") else
+                    f"{'Максимальный резерв' if quote.get('auto_duration') else 'Стоимость'}: {reserve:g} 🍌. " +
+                    ("Остаток возвращается после результата." if quote.get("auto_duration") else "При ошибке — возврат."))
                 draft["quote_hash"] = quote["quote_hash"]
                 draft["input_kind"] = None
             else:
@@ -1592,7 +1604,7 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                 else:
                     raise ValueError("Настройка недоступна.")
         except Wan3PrimeLifecycleError as exc:
-            if action == "launch" and exc.code in {"stale_quote", "missing_quote"}:
+            if action == "launch" and exc.code in {"stale_quote", "missing_quote", "insufficient_credits", "missing_rate"}:
                 draft["attempted"] = False
                 draft["quote_hash"] = None
                 await _happywan_show(callback.message, state, draft, edit=True)
@@ -1617,9 +1629,6 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
 @router.message(StateFilter(HappyWanPreviewStates.editing),
                 F.photo | F.video | F.document | F.audio | F.voice | (F.text & ~F.text.startswith("/")))
 async def receive_happywan_preview(message: types.Message, state: FSMContext):
-    if not _happywan_admin(message.from_user.id):
-        await message.answer("Модель недоступна.", parse_mode=None)
-        return
     entry_id = ((await state.get_data()).get("happywan_preview") or {}).get("id")
     async with _actor_lock(message.from_user.id):
         draft = deepcopy((await state.get_data()).get("happywan_preview") or {})
@@ -1629,6 +1638,9 @@ async def receive_happywan_preview(message: types.Message, state: FSMContext):
             await message.answer("Сначала проверьте текущий запуск.", parse_mode=None)
             return
         recipe = draft["recipe"]
+        if not _happywan_available(recipe["model"], message.from_user.id):
+            await message.answer("Модель недоступна.", parse_mode=None)
+            return
         text = str(getattr(message, "text", "") or "").strip()
         kind = draft.get("input_kind")
         try:

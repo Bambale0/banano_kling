@@ -46,12 +46,14 @@ function issueFor(recipe: HappyWanRecipe) {
 
 interface Props {
   model: HappyWanModel
+  credits: number
+  isAdmin?: boolean
   defaults?: HappyWanDefaults
   modelSelector: ReactNode
   onQueued?: (result: Wan3PrimeGenerateResponse) => void | Promise<void>
 }
 
-export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props) {
+export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits, isAdmin }: Props) {
   const [recipe, setRecipe] = useState(() => initialHappyWanRecipe(model, defaults))
   const [pro, setPro] = useState(false)
   const [pending, setPending] = useState(0)
@@ -110,7 +112,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
     try {
       const value = await quoteHappyWan({ recipe, client_request_id: crypto.randomUUID() })
       if (currentSnapshot.current === sentSnapshot) {
-        if (!value.admin_free || value.reserve_cost !== 0) throw new Error('Invalid admin quote')
+        if (!Number.isFinite(value.reserve_cost) || value.reserve_cost < 0 || (!value.admin_free && value.reserve_cost <= 0)) throw new Error('Invalid quote')
         setApproved({ snapshot: sentSnapshot, quote: value })
       }
     } catch (reason) {
@@ -132,7 +134,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
       setResult(response)
       await onQueued?.(response)
     } catch (reason) {
-      if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote'].includes(reason.code)) {
+      if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote', 'insufficient_credits', 'missing_rate'].includes(reason.code)) {
         frozen.current = null
         setAttempted(false)
         setApproved(null)
@@ -152,7 +154,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
       <div className="flex items-start justify-between gap-2">
         <div><h3 className="font-serif text-lg font-semibold">{model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
           <p className="mt-1 text-xs text-muted-foreground">Видео из ваших материалов · KIE</p></div>
-        <span className="rounded-full border border-cyan/30 px-2 py-1 text-[10px] text-cyan">Тест админа</span>
+        {isAdmin ? <span className="rounded-full border border-cyan/30 px-2 py-1 text-[10px] text-cyan">Админ</span> : null}
       </div>
       <div className="grid grid-cols-2 gap-2" aria-label="Сложность редактора">
         <Button type="button" size="sm" variant={!pro ? 'default' : 'outline'} disabled={locked} onClick={() => setPro(false)}>Быстрый старт</Button>
@@ -166,8 +168,8 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
     </section>
     {mediaMode ? <>
       <MediaField {...mediaProps} title="Фото" label="Добавить фото" prefix="Image" kind="image" limit={50} values={recipe.reference_image_urls} onChange={values => patch({ reference_image_urls: values })} hint="Указывайте Image1, Image2 в промпте." />
-      <MediaField {...mediaProps} title={sourceMode ? 'Исходное видео' : 'Видео'} label="Добавить видео" prefix="Video" kind="video" limit={sourceMode ? 1 : 10} values={recipe.reference_video_urls} onChange={values => patch({ reference_video_urls: values })} hint="Для закрытого теста загрузка ограничена 15 секундами на файл, суммарно до 45 секунд." />
-      <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. До 15 секунд на файл в закрытом тесте." />
+      <MediaField {...mediaProps} title={sourceMode ? 'Исходное видео' : 'Видео'} label="Добавить видео" prefix="Video" kind="video" limit={sourceMode ? 1 : 10} values={recipe.reference_video_urls} onChange={values => patch({ reference_video_urls: values })} hint="До 15 секунд на файл, суммарно до 45 секунд." />
+      <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. До 15 секунд на файл." />
     </> : null}
     {recipe.scenario === 'frames' ? <>
       <MediaField {...mediaProps} title="Начальный кадр" label="Загрузить первый кадр" prefix="Кадр " kind="image" limit={1} values={recipe.first_frame_url ? [recipe.first_frame_url] : []} onChange={values => patch({ first_frame_url: values[0] || null })} />
@@ -189,13 +191,13 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
         </select>
       </label>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.audio} disabled={locked} onChange={event => patch({ audio: event.target.checked })} /> Генерировать звук</label>
-      {pro ? <p className="text-xs text-muted-foreground">Закрытый тест: MP4. Сохранение отдельного последнего кадра и MOV пока не открыты.</p> : null}
+      {pro ? <p className="text-xs text-muted-foreground">Формат MP4.</p> : null}
     </section>
     <section className={CARD}>
-      <p className="text-sm font-medium">Администратор · без списания бананов</p>
-      <p className="text-xs text-muted-foreground">Запуск расходует кредиты KIE. Сначала сервер проверит материалы и параметры.</p>
+      <p className="text-sm font-medium">{isAdmin ? "Администратор · без списания бананов" : "Баланс: " + credits + " 🍌"}</p>
+      <p className="text-xs text-muted-foreground">Сначала сервер проверит материалы и рассчитает стоимость.</p>
       {!attempted && issue ? <p role="status" className="text-xs text-muted-foreground">{issue}</p> : null}
-      {quote ? <p className="text-xs text-muted-foreground">Материалы проверены. Можно запускать.</p> : null}
+      {quote ? <><p className="text-sm font-medium">{quote.auto_duration ? "Максимальный резерв" : "Стоимость"}: {quote.reserve_cost} 🍌</p><p className="text-xs text-muted-foreground">{quote.settlement_notice}</p>{!quote.admin_free && credits < quote.reserve_cost ? <p role="alert" className="text-sm text-destructive">Недостаточно бананов.</p> : null}</> : null}
       {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
       {result ? <div role="status" className="space-y-1 rounded-lg border border-border p-3 text-sm">
         <p>{result.status === 'failed' ? 'Генерация завершилась ошибкой.' : result.status === 'unknown' ? 'Провайдер ещё не подтвердил запуск.' : result.status === 'done' ? 'Видео готово.' : 'Видео принято в работу.'}</p>
@@ -203,7 +205,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
         <p className="text-xs text-muted-foreground">Результат появится в истории и будет доставлен в Telegram.</p>
       </div> : null}
       {!attempted && !quote ? <Button type="button" className="w-full" disabled={working || Boolean(issue)} onClick={() => void calculate()}>{quoting ? 'Проверяю…' : 'Проверить настройки'}</Button> : null}
-      {(quote || unknown) && (!attempted || unknown) ? <Button type="button" className="w-full" disabled={working || (!unknown && Boolean(issue))} onClick={() => void launch()}>{sending ? 'Отправляю…' : unknown ? 'Проверить запуск' : 'Создать видео'}</Button> : null}
+      {(quote || unknown) && (!attempted || unknown) ? <Button type="button" className="w-full" disabled={working || (!unknown && (Boolean(issue) || Boolean(quote && !quote.admin_free && credits < quote.reserve_cost)))} onClick={() => void launch()}>{sending ? 'Отправляю…' : unknown ? 'Проверить запуск' : 'Создать видео'}</Button> : null}
       {attempted && !unknown ? <Button type="button" variant="outline" className="w-full" disabled={working} onClick={() => {
         frozen.current = null; setAttempted(false); setResult(null); setApproved(null); setError('')
       }}>Новая генерация</Button> : null}

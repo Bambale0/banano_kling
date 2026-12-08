@@ -28,6 +28,16 @@ class HappyWanBillingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             quote.settle_success(46)
 
+    def test_durable_auto_settlement_uses_frozen_input_and_output_rates(self):
+        from bot.services.wan3_billing import settlement_amounts
+
+        quote = {"billing_mode": "auto_reserve", "input_video_seconds": 4,
+                 "reserved_output_seconds": 45, "happywan_input_rate": "1",
+                 "happywan_output_rate": "3"}
+        self.assertEqual(settlement_amounts(quote, 139, 5.1), (19.5, 119.5))
+        self.assertEqual(settlement_amounts(quote, 139, 46), (139, 0))
+        self.assertEqual(settlement_amounts(quote, 0, 5.1), (0, 0))
+
     def test_fixed_quote_unchanged_after_rate_edit(self):
         quote = self.quote()
         self.rates["happywan/video"]["720P"]["output"] = "900"

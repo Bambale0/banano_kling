@@ -295,3 +295,70 @@ async def test_happywan_signed_admin_preview_owned_reference_and_no_wallet_debit
         assert outcome["status"] == "failed"
         assert outcome["charged_credits"] == outcome["refunded_credits"] == 0
     assert await balance(admin.user_id) == await balance(ordinary.user_id) == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,provider_model", [
+    ("happywan", "happywan/video"),
+    ("happywan_prime", "happywan/video-prime"),
+])
+async def test_happywan_public_quote_changes_and_atomic_failure_refund(model, provider_model, monkeypatch, tmp_path):
+    from PIL import Image
+
+    from bot.services.wan3_prime_storage import wan3_prime_storage
+
+    monkeypatch.chdir(tmp_path)
+    actor = await user_actor(100, telegram_id=971284193)
+    monkeypatch.setattr(config, "STATIC_BASE_URL", "https://owned.test")
+    path = tmp_path / "source.jpg"
+    Image.new("RGB", (640, 480), (20, 40, 60)).save(path)
+    uploaded = await wan3_prime_storage.save_owned_file(
+        actor, kind="image", filename="source.jpg", path=path, content_type="image/jpeg",
+    )
+    rates = {quality: ({"input": 1, "output": 3} if model == "happywan_prime" else {"output": 3})
+             for quality in ("480P", "720P", "1080P")}
+    row = {"public_enabled": True, "billing_rates": rates}
+    price = {"costs_reference": {"video_models": {model: row}}}
+    prices = type("PublicPrices", (), {"get_price_config": lambda self: price})()
+    provider = Provider()
+    lifecycle = Wan3PrimeLifecycle(preset_manager=prices, transport=provider)
+    app = web.Application()
+    app["wan3_prime_lifecycle"] = lifecycle
+    for route, handler in [("quote", api._quote_route), ("generate", api._launch_route)]:
+        app.router.add_post("/" + route, api._http_boundary(handler))
+    recipe = {"model": model, "reference_image_urls": [uploaded["url"]],
+              "prompt": "Animate Image1", "resolution": "480P", "duration": 2}
+    auth = {"init_data": signed_user(actor.telegram_id)}
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/quote", json={**auth, "recipe": recipe})
+        assert response.status == 200, await response.text()
+        quote = await response.json()
+        assert not quote["admin_free"] and quote["reserve_cost"] == 6
+        payload = {**auth, "recipe": recipe, "quote_hash": quote["quote_hash"],
+                   "idempotency_key": "happywan-paid"}
+        rates["480P"]["output"] = 4
+        stale = await client.post("/generate", json=payload)
+        assert stale.status == 409, await stale.text()
+        assert await balance(actor.user_id) == 100 and provider.creates == 0
+        updated = await (await client.post("/quote", json={**auth, "recipe": recipe})).json()
+        assert updated["reserve_cost"] == 8
+        payload["quote_hash"] = updated["quote_hash"]
+        first = await client.post("/generate", json=payload)
+        assert first.status == 200, await first.text()
+        accepted = await first.json()
+        assert accepted["status"] == "accepted"
+        assert await balance(actor.user_id) == 92
+        row["public_enabled"] = False
+        denied = await client.post("/quote", json={**auth, "recipe": recipe})
+        assert denied.status == 403
+        replay = await client.post("/generate", json=payload)
+        assert replay.status == 200, await replay.text()
+        assert (await replay.json())["task_id"] == accepted["task_id"]
+        assert provider.creates == 1
+        provider.statuses["provider_1"] = {"taskId": "provider_1", "model": provider_model,
+                                         "state": "fail", "failCode": "synthetic"}
+        assert await lifecycle.reconcile_once(provider_task_id="provider_1") == 1
+        assert await lifecycle.reconcile_once(provider_task_id="provider_1") == 0
+        outcome = await lifecycle.status(actor, accepted["task_id"])
+        assert outcome["refunded_credits"] == 8 and outcome["charged_credits"] == 0
+    assert await balance(actor.user_id) == 100

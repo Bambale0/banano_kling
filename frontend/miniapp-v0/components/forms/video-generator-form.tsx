@@ -6,7 +6,7 @@ import { normalizeRepeatPrompt } from '@/lib/repeat-prompt'
 import { normalizeVideoRepeatSlots } from '@/lib/video-repeat-references'
 import { getPendingVideoRepeat, isVideoStatusPending, VIDEO_REPEAT_PENDING_CHANGED, type PendingVideoRepeat } from '@/lib/video-repeat-pending'
 
-import { useState, useMemo, useEffect, useRef } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import type { VideoModel, UploadedFile, ScenarioType, TrendUserField, VideoPromptPreset, VideoRepeatReferenceSlots } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -144,7 +144,8 @@ export function VideoGeneratorForm({
   onCheckPendingVideo,
 }: VideoGeneratorFormProps) {
   const formatPerSecondCost = (raw: number) => Number(raw.toFixed(2)).toString()
-  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id) && (isAdmin || !isHappyWanModel(item.id)))?.id || models.find(item => isAdmin || !isHappyWanModel(item.id))?.id || '')
+  const happywanVisible = useCallback((item: VideoModel) => !isHappyWanModel(item.id) || isAdmin || item.happywan_public_enabled === true, [isAdmin])
+  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id) && happywanVisible(item))?.id || models.find(happywanVisible)?.id || '')
   const [selectedScenario, setSelectedScenario] = useState<ScenarioType>('text')
   const [selectedRatio, setSelectedRatio] = useState('16:9')
   const [selectedDuration, setSelectedDuration] = useState(5)
@@ -208,15 +209,15 @@ export function VideoGeneratorForm({
   const [audioReference, setAudioReference] = useState<UploadedFile[]>([])
 
   const regularVideoModels = useMemo(
-    () => models.filter((item) => !HIDDEN_FROM_COMMON_VIDEO_LIST.has(item.id) && (isAdmin || !isHappyWanModel(item.id))),
-    [models, isAdmin]
+    () => models.filter((item) => !HIDDEN_FROM_COMMON_VIDEO_LIST.has(item.id) && happywanVisible(item)),
+    [models, happywanVisible]
   )
   const requestedServiceModel = useMemo(
     () =>
       HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel)
-        ? models.filter((item) => item.id === selectedModel && (isAdmin || !isHappyWanModel(item.id)))
+        ? models.filter((item) => item.id === selectedModel && happywanVisible(item))
         : [],
-    [models, selectedModel, isAdmin]
+    [models, selectedModel, happywanVisible]
   )
   const visibleModels = useMemo(
     () =>
@@ -391,13 +392,13 @@ export function VideoGeneratorForm({
   useEffect(() => {
     const requestedModel = getStorageItem('miniapp_requested_video_model')
     const requestedScenario = getStorageItem('miniapp_requested_video_scenario')
-    if (requestedModel && (isAdmin || !isHappyWanModel(requestedModel)) && models.some((item) => item.id === requestedModel)) {
+    if (requestedModel && models.some((item) => item.id === requestedModel && happywanVisible(item))) {
       setSelectedModel(requestedModel)
       if (requestedScenario) setSelectedScenario(requestedScenario as ScenarioType)
       removeStorageItem('miniapp_requested_video_model')
       removeStorageItem('miniapp_requested_video_scenario')
     }
-  }, [models, isAdmin])
+  }, [models, happywanVisible])
 
   useEffect(() => {
     if (!promptPreset || appliedPromptPresetRef.current === promptPreset) return
@@ -424,7 +425,7 @@ export function VideoGeneratorForm({
     setVideoQuoteError('')
     setApprovedVideoQuote(null)
     setRepeatPending(getPendingVideoRepeat(promptPreset.sourceFeedGenId))
-    if (promptPreset.model && (isAdmin || !isHappyWanModel(promptPreset.model)) && models.some((item) => item.id === promptPreset.model)) {
+    if (promptPreset.model && models.some((item) => item.id === promptPreset.model && happywanVisible(item))) {
       setSelectedModel(promptPreset.model)
     }
     if (promptPreset.scenario) {
@@ -461,7 +462,7 @@ export function VideoGeneratorForm({
     setVideoReferences(slots ? [] : promptPreset.initialVideoReferences || [])
     setAudioReference([])
     onPromptPresetConsumed?.()
-  }, [models, onPromptPresetConsumed, promptPreset, isAdmin])
+  }, [models, onPromptPresetConsumed, promptPreset, happywanVisible])
 
   useEffect(() => {
     const syncPending = () => setRepeatPending(getPendingVideoRepeat(sourceFeedGenId))
@@ -472,11 +473,11 @@ export function VideoGeneratorForm({
 
   // selected model is hidden motion: switch to first visible video model
   useEffect(() => {
-    if (HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel) || (isHappyWanModel(selectedModel) && !isAdmin)) {
+    if (HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel) || (isHappyWanModel(selectedModel) && !models.some(item => item.id === selectedModel && happywanVisible(item)))) {
       const nextModel = visibleModels[0]
       if (nextModel) setSelectedModel(nextModel.id)
     }
-  }, [selectedModel, visibleModels, isAdmin])
+  }, [selectedModel, visibleModels, models, happywanVisible])
 
   // Reset scenario if not supported
   useEffect(() => {
@@ -531,7 +532,7 @@ export function VideoGeneratorForm({
   }, [model, grokMode, grokResolution, veoGenerationType, veoResolution, omniResolution, omniBaseVoice])
 
   const handleModelChange = (modelId: string) => {
-    if (isHappyWanModel(modelId) && !isAdmin) return
+    if (isHappyWanModel(modelId) && !models.some(item => item.id === modelId && happywanVisible(item))) return
     if (modelId !== selectedModel) {
       setWanOwnerTaskId(undefined)
       setWanRecipe(undefined)
@@ -709,8 +710,8 @@ export function VideoGeneratorForm({
   }
 
   if (isHappyWanModel(selectedModel)) {
-    if (!isAdmin || !visibleModels.some(item => item.id === selectedModel)) return null
-    return <HappyWanForm key={selectedModel} model={selectedModel} defaults={model?.happywan_defaults} onQueued={onWanQueued}
+    if (!visibleModels.some(item => item.id === selectedModel)) return null
+    return <HappyWanForm key={selectedModel} model={selectedModel} defaults={model?.happywan_defaults} onQueued={onWanQueued} credits={credits} isAdmin={isAdmin}
       modelSelector={<ModelSelect models={visibleModels.map(item => ({ id: item.id, label: item.label, description: item.description }))} value={selectedModel} onChange={handleModelChange}/>} />
   }
 

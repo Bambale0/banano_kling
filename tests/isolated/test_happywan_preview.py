@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 from bot.services.happywan_preview import (
     admin_catalog_entries,
+    can_use_happywan,
+    happywan_catalog_entries,
     require_preview_admin,
     validate_preview_recipe,
 )
@@ -18,6 +20,18 @@ class HappyWanPreviewTests(unittest.IsolatedAsyncioTestCase):
                 require_preview_admin(value, False)
             require_preview_admin(value, True)
         require_preview_admin("wan_3", False)
+
+    def test_live_public_flag_requires_complete_rates(self):
+        row = {"public_enabled": True, "billing_rates": {quality: {"output": 2} for quality in ("480P", "720P", "1080P")}}
+        config = {"costs_reference": {"video_models": {"happywan": row}}}
+        self.assertTrue(can_use_happywan("happywan/video", False, config))
+        self.assertFalse(can_use_happywan("happywan_prime", False, config))
+        self.assertEqual([x["id"] for x in happywan_catalog_entries(config, is_admin=False)], ["happywan"])
+        row["public_enabled"] = False
+        self.assertFalse(can_use_happywan("happywan", False, config))
+        row["public_enabled"] = True
+        del row["billing_rates"]["1080P"]
+        self.assertFalse(can_use_happywan("happywan", False, config))
 
     def test_catalog_entries_and_provider_identity(self):
         entries = admin_catalog_entries({})

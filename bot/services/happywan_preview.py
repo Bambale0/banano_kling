@@ -1,7 +1,7 @@
-"""Closed administrator preview over the existing durable video lifecycle.
+"""HappyWan over the existing durable video lifecycle.
 
 HappyWan uses independent provider identities, request validation and tariffs.
-Public rollout is deliberately fenced until the full paid lifecycle is approved.
+Public rollout requires a complete, explicitly enabled tariff.
 Only owned, server-probed media enters the provider compiler.
 """
 from __future__ import annotations
@@ -10,7 +10,11 @@ from dataclasses import dataclass, field
 
 from bot.services.happywan_billing import measured_seconds
 from bot.services.happywan_contract import build_request
-from bot.services.happywan_settings import MODEL_KEYS, read_model_config
+from bot.services.happywan_settings import (
+    MODEL_KEYS,
+    is_public_enabled,
+    read_model_config,
+)
 from bot.services.wan3_prime_media import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
@@ -38,14 +42,33 @@ def model_key(model):
     raise ValueError("Unknown HappyWan model")
 
 
-def admin_catalog_entries(price_config):
+def can_use_happywan(model, is_admin, price_config):
+    try:
+        key = model_key(model)
+    except ValueError:
+        return False
+    return bool(is_admin or is_public_enabled(price_config, key))
+
+
+def require_happywan_access(model, is_admin, price_config):
+    if is_happywan_model(model) and not can_use_happywan(model, is_admin, price_config):
+        raise PermissionError("HappyWan is not available")
+
+
+def happywan_catalog_entries(price_config, *, is_admin):
     entries = []
     for key in MODEL_KEYS:
-        settings = read_model_config(price_config, key)
+        if not can_use_happywan(key, is_admin, price_config):
+            continue
+        try:
+            settings = read_model_config(price_config, key)
+        except (TypeError, ValueError, AttributeError):
+            continue
         entries.append({
             "id": key,
             "label": "HappyWan Prime" if key == "happywan_prime" else "HappyWan",
-            "description": "Закрытый тест · видео по референсам",
+            "description": "Видео по референсам" if settings["public_enabled"] else "Закрытый тест · видео по референсам",
+            "happywan_public_enabled": settings["public_enabled"],
             "durations": list(range(2, 46)),
             "ratios": ["adaptive", "9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
             "supports": ["video", "text", "imgtxt", "first_last", "edit"],
@@ -57,6 +80,10 @@ def admin_catalog_entries(price_config):
             "happywan_defaults": settings["defaults"],
         })
     return entries
+
+
+def admin_catalog_entries(price_config):
+    return happywan_catalog_entries(price_config, is_admin=True)
 
 
 @dataclass(frozen=True)
