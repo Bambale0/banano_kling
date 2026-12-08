@@ -66,10 +66,50 @@ def validate_order(order, remote: dict) -> None:
         raise ValueError("IteroPay order binding or amount mismatch")
 
 
+class IteroPayRouteMismatch(ValueError):
+    """Provider's actual payment route is not the selected checkout method."""
+
+
+def validate_route(order, remote: dict) -> None:
+    method = order_method(order[0])
+    details = remote.get("payment_details")
+    detail_type = details.get("type") if isinstance(details, dict) else None
+    status = remote["status"]
+    if status in FAILED or status == "dispute":
+        return
+    # Card must be positively confirmed before displaying a hosted URL or
+    # crediting. Processing responses may legitimately omit payment details.
+    needs_proof = method == "card" and (
+        status == "succeeded" or (status == "pending" and bool(remote.get("pay_url") or order[8]))
+    )
+    if (detail_type is not None and detail_type != method) or (needs_proof and detail_type != method):
+        raise IteroPayRouteMismatch("IteroPay payment route not confirmed")
+
+
 async def apply_order(order, remote: dict) -> None:
     from bot.web_commerce import _settle
 
     validate_order(order, remote)
+    try:
+        validate_route(order, remote)
+    except IteroPayRouteMismatch:
+        # Never offer mismatched requisites, even if a previous response
+        # contained a URL. Keep the invoice bound for reconciliation/review.
+        async with db_backend.connect() as db:
+            await db.execute(
+                """UPDATE web_payment_orders SET invoice_id=?, payment_url=NULL,
+                   status='pending',updated_at_epoch=? WHERE order_id=?
+                   AND status IN ('creating','pending') AND (invoice_id IS NULL OR invoice_id=?)""",
+                (remote["id"], int(time.time()), order[0], remote["id"]),
+            )
+            await db.commit()
+        details = remote.get("payment_details")
+        detail_type = details.get("type") if isinstance(details, dict) else None
+        log.warning("IteroPay route mismatch order_id=%s requested=%s actual=%s status=%s",
+                    order[0], order_method(order[0]),
+                    detail_type if isinstance(detail_type, str) and detail_type in METHODS else "unknown",
+                    remote["status"])
+        raise
     status = remote["status"]
     payment_url = remote.get("pay_url") if status == "pending" else None
     if payment_url and not isinstance(payment_url, str):
