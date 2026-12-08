@@ -6,7 +6,7 @@ from copy import deepcopy
 from bot.services.happywan_contract import MODELS
 
 
-async def submit_happywan(model, prepared_input, *, callback_url=None):
+async def submit_happywan(model, prepared_input, *, callback_url=None, persist_input=None):
     if model not in MODELS:
         raise ValueError("Unknown HappyWan provider model")
 
@@ -40,6 +40,8 @@ async def submit_happywan(model, prepared_input, *, callback_url=None):
             wire["reference_image_urls"] = [await stage_image(url) for url in wire["reference_image_urls"]]
     except ValueError:
         return {"success": False, "error": "api_error", "message": "Reference staging failed"}
+    if persist_input is not None:
+        await persist_input(wire)
     payload = {"model": model, "input": wire}
     if callback_url:
         payload["callBackUrl"] = callback_url

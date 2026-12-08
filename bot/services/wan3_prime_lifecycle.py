@@ -117,7 +117,9 @@ class LazyWan3PrimeTransport:
             self._service = wan3_prime_service
         return self._service
 
-    async def create_task(self, recipe: Wan3PrimeRecipe, *, callback_url: str | None) -> dict[str, Any]:
+    async def create_task(
+        self, recipe: Wan3PrimeRecipe, *, callback_url: str | None, persist_input=None,
+    ) -> dict[str, Any]:
         from bot.services.happywan_preview import is_happywan_model
 
         if is_happywan_model(recipe.model):
@@ -125,7 +127,9 @@ class LazyWan3PrimeTransport:
 
             if not recipe.prepared_input:
                 raise Wan3PrimeValidationError("Provider input was not validated")
-            return await submit_happywan(recipe.provider_model, recipe.prepared_input, callback_url=callback_url)
+            return await submit_happywan(
+                recipe.provider_model, recipe.prepared_input, callback_url=callback_url, persist_input=persist_input,
+            )
         if recipe.model == WAN3_MODEL_KEY:
             service = self._get_service()
         else:
@@ -741,8 +745,23 @@ class Wan3PrimeLifecycle:
 
         callback_url = self._callback_url(internal_task_id, nonce)
         logger.info('Wan3 submit: task_id=%s model=%s scenario=%s reserve=%s', internal_task_id, recipe.model, recipe.scenario, server_quote.reserve_credits)
+        async def persist_input(wire: dict[str, Any]) -> None:
+            summary = {**server_quote.safe_request, "prepared_input": wire}
+            async with db_backend.connect(_database_path()) as db:
+                updated = await db.execute(
+                    "UPDATE wan3_prime_intents SET request_summary = ? "
+                    "WHERE internal_task_id = ? AND status = 'submitting' AND lease_until > CURRENT_TIMESTAMP",
+                    (_json_dumps(summary), internal_task_id),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("Submission lease expired before the provider request")
+                await db.commit()
+
         try:
-            result = await self.transport.create_task(recipe, callback_url=callback_url)
+            if type(self.transport) is LazyWan3PrimeTransport:
+                result = await self.transport.create_task(recipe, callback_url=callback_url, persist_input=persist_input)
+            else:
+                result = await self.transport.create_task(recipe, callback_url=callback_url)
         except asyncio.CancelledError:
             await asyncio.shield(self._mark_unknown(internal_task_id, 'submission_interrupted', 'Submission interrupted'))
             raise

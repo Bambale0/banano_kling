@@ -1599,6 +1599,10 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
             await callback.answer("Не удалось подтвердить операцию. Проверьте настройки или повторите этот запуск.", show_alert=True)
             return
         except (ValueError, PermissionError) as exc:
+            if action == "launch" and isinstance(exc, Wan3PrimeValidationError):
+                draft["attempted"] = False
+                draft["quote_hash"] = None
+                await _happywan_show(callback.message, state, draft, edit=True)
             logger.info("HappyWan Telegram rejected: action=%s type=%s", action.split(":")[0], type(exc).__name__)
             await callback.answer("Проверьте материалы и настройки. Запуск не подтверждён.", show_alert=True)
             return

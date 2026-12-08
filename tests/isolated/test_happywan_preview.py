@@ -1,7 +1,7 @@
 """Admin preview contract and ownership boundary without provider calls."""
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from bot.services.happywan_preview import (
     admin_catalog_entries,
@@ -60,6 +60,33 @@ class HappyWanPreviewTests(unittest.IsolatedAsyncioTestCase):
                 {"model": "happywan", "source_feed_gen_id": 1},
                 probe=probe, price_config={},
             )
+
+    async def test_staged_input_is_persisted_before_submission(self):
+        from bot.services.happywan_transport import submit_happywan
+
+        source = "https://example.com/owned.jpg"
+        staged = "https://example.com/provider.jpg"
+        prepared = {"first_frame_url": source, "reference_image_urls": [source]}
+        expected = {"first_frame_url": staged, "reference_image_urls": [staged]}
+        persist_input = AsyncMock()
+
+        async def submit(_url, payload):
+            persist_input.assert_awaited_once_with(expected)
+            self.assertEqual(payload["input"], expected)
+            raise TimeoutError
+
+        market = SimpleNamespace(api_key="test", _post_json=AsyncMock(side_effect=submit))
+        upload = AsyncMock(return_value=staged)
+        with (
+            patch("bot.services.kie_market_service.kie_market_service", market),
+            patch("bot.services.media_input_utils.is_local_upload_source", return_value=True),
+            patch("bot.services.kie_file_upload_service.kie_file_upload_service.upload_local_image_source", upload),
+        ):
+            with self.assertRaises(TimeoutError):
+                await submit_happywan("happywan/video", prepared, persist_input=persist_input)
+        upload.assert_awaited_once()
+        market._post_json.assert_awaited_once()
+        self.assertEqual(prepared["first_frame_url"], source)
 
 
 if __name__ == "__main__":
