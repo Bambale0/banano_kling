@@ -97,3 +97,18 @@ test.each(['happywan', 'happywan_prime'])('administrator selects %s and opens re
   expect(form.getByRole('button', { name: 'По референсам' })).toHaveAttribute('aria-pressed', 'true')
   expect(form.getByRole('button', { name: 'Продолжить видео' })).toBeInTheDocument()
 })
+
+
+test('ordinary user sees enabled HappyWan promotion and can open the same editor', () => {
+  const preview: VideoModel = {
+    ...models[0], id: 'happywan', label: 'HappyWan', happywan_public_enabled: true,
+  }
+  render(<VideoGeneratorForm models={[...models, preview]} credits={100} isSubmitting={false} onSubmit={jest.fn()} />)
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  const menu = within(screen.getByTestId('model-select-menu'))
+  fireEvent.click(menu.getByRole('button', { name: /^HappyWan 🔥 NEW/ }))
+  const form = within(screen.getByTestId('happywan-form'))
+  expect(form.getByText(/Задача: По референсам/)).toBeInTheDocument()
+  expect(form.getByText('Баланс: 100 🍌')).toBeInTheDocument()
+  expect(form.queryByText('Администратор · без списания бананов')).not.toBeInTheDocument()
+})

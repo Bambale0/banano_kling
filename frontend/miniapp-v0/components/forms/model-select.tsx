@@ -18,7 +18,8 @@ interface ModelSelectProps {
   onChange: (value: string) => void
 }
 
-const NEW_MODEL_IDS = new Set(['wan_3_prime', 'seedance_2_5'])
+const HAPPYWAN_MODEL_IDS = new Set(['happywan', 'happywan_prime'])
+const NEW_MODEL_IDS = new Set(['wan_3_prime', 'seedance_2_5', ...HAPPYWAN_MODEL_IDS])
 const WAN_MODEL_IDS = new Set(['wan_3', 'wan_3_prime'])
 const PAGE_SIZE = 8
 
@@ -61,7 +62,10 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
   const selectedIsNew = selected ? NEW_MODEL_IDS.has(selected.id) : false
   const groups = useMemo(() => orderedGroupIds(models), [models])
   const orderedModels = useMemo(() => [...models].sort((left, right) => {
-    // Keep both WAN variants together on the first page, regardless of NEW badges.
+    // Launch promotion: both HappyWan models lead the first page, without removing any model.
+    const happywanDelta = Number(HAPPYWAN_MODEL_IDS.has(right.id)) - Number(HAPPYWAN_MODEL_IDS.has(left.id))
+    if (happywanDelta) return happywanDelta
+    // Keep both existing WAN variants together after the promoted models.
     const wanDelta = Number(WAN_MODEL_IDS.has(right.id)) - Number(WAN_MODEL_IDS.has(left.id))
     if (wanDelta) return wanDelta
     const newDelta = Number(NEW_MODEL_IDS.has(right.id)) - Number(NEW_MODEL_IDS.has(left.id))
@@ -108,7 +112,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
             <p className="truncate text-sm font-medium text-foreground">{selected?.label}</p>
             {selectedIsNew && (
               <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                NEW
+                {selected && HAPPYWAN_MODEL_IDS.has(selected.id) ? '🔥 NEW' : 'NEW'}
               </span>
             )}
           </div>
@@ -203,7 +207,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
                           <p className="truncate text-sm font-medium text-foreground">{model.label}</p>
                           {isNew && (
                             <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                              NEW
+                              {HAPPYWAN_MODEL_IDS.has(model.id) ? '🔥 NEW' : 'NEW'}
                             </span>
                           )}
                         </div>

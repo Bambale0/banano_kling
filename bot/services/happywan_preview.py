@@ -1,7 +1,7 @@
-"""Closed administrator preview over the existing durable video lifecycle.
+"""HappyWan over the existing durable video lifecycle.
 
 HappyWan uses independent provider identities, request validation and tariffs.
-Public rollout is deliberately fenced until the full paid lifecycle is approved.
+Public rollout requires a complete, explicitly enabled tariff.
 Only owned, server-probed media enters the provider compiler.
 """
 from __future__ import annotations
@@ -10,7 +10,11 @@ from dataclasses import dataclass, field
 
 from bot.services.happywan_billing import measured_seconds
 from bot.services.happywan_contract import build_request
-from bot.services.happywan_settings import MODEL_KEYS, is_public_enabled, read_model_config
+from bot.services.happywan_settings import (
+    MODEL_KEYS,
+    is_public_enabled,
+    read_model_config,
+)
 from bot.services.wan3_prime_media import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,

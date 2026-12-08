@@ -104,7 +104,7 @@ def _advanced_video_models_keyboard(
         if model_key in {"happywan", "happywan_prime"}:
             label = "HappyWan Prime" if model_key == "happywan_prime" else "HappyWan"
             builder.row(types.InlineKeyboardButton(
-                text=f"🎬 {label}", callback_data=f"happywan_open:{model_key}",
+                text=f"{label} · 🔥 NEW", callback_data=f"happywan_open:{model_key}",
             ))
             continue
         if model_key == "kling_4":
