@@ -71,8 +71,12 @@ def _video_model_page(family: str = "all", page: int = 0, *, is_admin: bool = Fa
     if family not in groups:
         family = "all"
     models = tuple(key for key in groups[family] if key in VIDEO_MODEL_CAPABILITIES)
-    if is_admin and family in {"all", "wan"}:
-        models = (*models, "happywan", "happywan_prime") if family == "wan" else ("happywan", "happywan_prime", *models)
+    if family in {"all", "wan"}:
+        from bot.services.happywan_preview import happywan_catalog_entries
+        from bot.services.preset_manager import preset_manager
+
+        enabled = tuple(row["id"] for row in happywan_catalog_entries(preset_manager.get_price_config(), is_admin=is_admin))
+        models = (*models, *enabled) if family == "wan" else (*enabled, *models)
     if (is_admin or kling4_public_enabled()) and family in {"all", "kling"}:
         models = ("kling_4", *models)
     pages = max(1, (len(models) + VIDEO_MODEL_PAGE_SIZE - 1) // VIDEO_MODEL_PAGE_SIZE)
@@ -100,7 +104,7 @@ def _advanced_video_models_keyboard(
         if model_key in {"happywan", "happywan_prime"}:
             label = "HappyWan Prime" if model_key == "happywan_prime" else "HappyWan"
             builder.row(types.InlineKeyboardButton(
-                text=f"🧪 {label}", callback_data=f"happywan_open:{model_key}",
+                text=f"🎬 {label}", callback_data=f"happywan_open:{model_key}",
             ))
             continue
         if model_key == "kling_4":

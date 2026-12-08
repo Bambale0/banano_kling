@@ -91,6 +91,7 @@ export interface VideoModel {
   veo_resolutions?: string[]
   wan_resolutions?: string[]
   happywan_defaults?: HappyWanDefaults
+  happywan_public_enabled?: boolean
   supports_translation?: boolean
   supports_seed?: boolean
   supports_watermark?: boolean

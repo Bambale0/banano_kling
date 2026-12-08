@@ -146,7 +146,7 @@ def test_shared_native_catalog_remains_byte_for_byte_equal_to_prior_model_metada
 
 
 
-def test_happywan_preview_not_in_public_catalog_even_with_enabled_prices(monkeypatch):
+def test_happywan_public_catalog_follows_complete_enabled_prices(monkeypatch):
     qualities = ("480P", "720P", "1080P")
     from copy import deepcopy
 
@@ -162,6 +162,6 @@ def test_happywan_preview_not_in_public_catalog_even_with_enabled_prices(monkeyp
     public = native_model_metadata(tariff="standard", is_admin=False)
     admin = native_model_metadata(tariff="standard", is_admin=True)
     browser = public_browser_catalog()
-    assert not models.intersection(row["id"] for row in public["video_models"])
-    assert not models.intersection(row["id"] for row in browser["video_models"])
+    assert models.issubset(row["id"] for row in public["video_models"])
+    assert models.issubset(row["id"] for row in browser["video_models"])
     assert models.issubset(row["id"] for row in admin["video_models"])
