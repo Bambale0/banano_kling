@@ -375,6 +375,8 @@ async def _create_payment_order(account, key, package_id, amount, credits, *, sa
         if row[5] == "creating" and stamp - int(row[9]) < 86400:
             try:
                 await web_iteropay.start_order(row, iteropay)
+            except web_iteropay.IteroPayRouteMismatch:
+                return _iteropay_route_error(row[0])
             except (IteroPayError, ValueError, TypeError) as exc:
                 logger.warning("IteroPay checkout unconfirmed order_id=%s status=%s",
                                row[0], getattr(exc, "status", None))
@@ -509,6 +511,15 @@ async def telegram_sandbox_payment_status(telegram_id: int, order_id: str) -> we
     return await _payment_status_for_account(account, order_id, refresh=True)
 
 
+def _iteropay_route_error(order_id: str) -> web.Response:
+    from bot.web_auth import _json
+
+    label = "картой" if web_iteropay.order_method(order_id) == "card" else "через СБП"
+    return _json({"ok": False, "order_id": order_id, "status": "pending",
+                  "code": "ITEROPAY_ROUTE_MISMATCH",
+                  "error": f"IteroPay не подтвердил оплату {label}. Ссылка недоступна."}, 409)
+
+
 async def _payment_status_for_account(account: str, order_id: str, *, refresh: bool = False) -> web.Response:
     from bot.web_auth import _json
 
@@ -534,6 +545,8 @@ async def _payment_status_for_account(account: str, order_id: str, *, refresh: b
         if claimed.rowcount:
             try:
                 await web_iteropay.apply_order(order, await provider.find_order(order[0]))
+            except web_iteropay.IteroPayRouteMismatch:
+                return _iteropay_route_error(order[0])
             except (IteroPayError, ValueError, TypeError):
                 logger.info("IteroPay checkout awaiting reconciliation order_id=%s", order[0])
             else:

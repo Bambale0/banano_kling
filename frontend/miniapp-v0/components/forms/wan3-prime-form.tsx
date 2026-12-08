@@ -76,7 +76,7 @@ interface MediaFieldProps {
   onUploadIssue: (fieldId: string, blocked: boolean) => void
   onChange: (values: string[]) => void; onBusy: (delta: number) => void; onError: (message: string) => void
 }
-function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
+export function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
   const fieldId = useId()
   const [external, setExternal] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})

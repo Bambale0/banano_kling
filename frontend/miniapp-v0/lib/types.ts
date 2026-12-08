@@ -1,4 +1,4 @@
-import type { Wan3PrimeRecipe } from './wan3-prime-api'
+import type { HappyWanDefaults, Wan3PrimeRecipe } from './wan3-prime-api'
 
 export type TaskStatus = 'pending' | 'completed' | 'failed'
 export type TaskType = 'image' | 'video' | 'audio' | 'character'
@@ -90,6 +90,8 @@ export interface VideoModel {
   veo_generation_types?: string[]
   veo_resolutions?: string[]
   wan_resolutions?: string[]
+  happywan_defaults?: HappyWanDefaults
+  happywan_public_enabled?: boolean
   supports_translation?: boolean
   supports_seed?: boolean
   supports_watermark?: boolean

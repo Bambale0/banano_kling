@@ -185,6 +185,15 @@ def _validate_tariff_config(config: dict[str, Any]) -> None:
         except (TypeError, ValueError) as exc:
             raise CommandValidationError(str(exc)) from exc
 
+    from bot.services.happywan_settings import MODEL_KEYS, validate_model_config
+
+    for key in MODEL_KEYS:
+        if key in video_models:
+            try:
+                validate_model_config(key, video_models[key])
+            except (TypeError, ValueError) as exc:
+                raise CommandValidationError(str(exc)) from exc
+
     # Optional catalog prices remain validated even while Astro billing is disabled.
     try:
         validate_astro_service_prices(config)

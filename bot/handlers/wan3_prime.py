@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from copy import deepcopy
@@ -1361,3 +1362,328 @@ async def open_wan3_curated_trend(callback: types.CallbackQuery, state: FSMConte
     except (ValueError, RuntimeError):
         await callback.answer("Тренд больше недоступен", show_alert=True)
 
+
+
+
+# Closed HappyWan preview shares storage and durable lifecycle, not WAN3 modes.
+class HappyWanPreviewStates(StatesGroup):
+    editing = State()
+
+
+_HAPPY_MODES = {
+    "reference": "По референсам", "text": "По тексту", "frames": "По кадрам",
+    "edit": "Правка видео", "extend": "Продолжить видео",
+}
+_HAPPY_FIELDS = {
+    "image": "reference_image_urls", "video": "reference_video_urls",
+    "audio": "reference_audio_urls", "first": "first_frame_url", "last": "last_frame_url",
+}
+
+
+def _happywan_admin(user_id):
+    from bot.config import config
+
+    return config.is_admin(user_id)
+
+
+def _happywan_available(model, user_id):
+    from bot.services.happywan_preview import can_use_happywan
+    from bot.services.preset_manager import preset_manager
+
+    return can_use_happywan(model, _happywan_admin(user_id), preset_manager.get_price_config())
+
+
+def _happywan_new(model):
+    from bot.services.happywan_settings import read_model_config
+    from bot.services.preset_manager import preset_manager
+
+    defaults = read_model_config(preset_manager.get_price_config(), model)["defaults"]
+    return {
+        "id": uuid.uuid4().hex, "revision": uuid.uuid4().hex[:12], "recipe": {
+            "model": model, **defaults, "output_format": "mp4", "return_last_frame": False,
+            "nsfw_checker": True, "prompt": "", "reference_image_urls": [],
+            "reference_video_urls": [], "reference_audio_urls": [],
+            "first_frame_url": None, "last_frame_url": None,
+        }, "pro": False, "quote_hash": None, "attempted": False, "status": None,
+        "input_kind": None, "media_order": {},
+    }
+
+
+def _happywan_actions(draft):
+    recipe = draft["recipe"]
+    mode = recipe["scenario"]
+    prefix = f'hw:{draft["revision"]}:'
+
+    def row(*items):
+        return [(label, prefix + action) for label, action in items]
+
+    if draft["attempted"]:
+        if draft["status"] in {None, "unknown"}:
+            return _keyboard([row(("Проверить этот запуск", "launch"))])
+        return _keyboard([row(("Новая генерация", "new")), [("🔙 К моделям", "video_change_model")]])
+    rows = [row(("Быстрый старт" if draft["pro"] else "⚙️ PRO", "pro"), ("✏️ Промпт", "prompt"))]
+    if draft["pro"]:
+        rows.extend(row(*[(label, "mode:" + key) for key, label in list(_HAPPY_MODES.items())[i:i+2]])
+                    for i in range(0, len(_HAPPY_MODES), 2))
+    if mode in {"reference", "edit", "extend"}:
+        rows.append(row(("Фото", "media:image"), ("Видео", "media:video"), ("Аудио", "media:audio")))
+    elif mode == "frames":
+        rows.append(row(("Первый кадр", "media:first"), ("Последний кадр", "media:last")))
+    if any(recipe.get(field) for field in _HAPPY_FIELDS.values()):
+        rows.append(row(("Удалить материалы", "clear")))
+    rows.append(row(*[(quality, "quality:" + quality) for quality in RESOLUTIONS]))
+    if mode != "edit":
+        rows.append(row(("Длительность", "duration"), ("Auto", "auto")))
+    rows.append(row(("Звук вкл" if recipe["audio"] else "Звук выкл", "audio")))
+    if draft["pro"] and mode not in {"edit", "extend"}:
+        ratios = (*RATIOS, "21:9")
+        rows.extend(row(*[(ratio, "ratio:" + ratio) for ratio in ratios[i:i+3]])
+                    for i in range(0, len(ratios), 3))
+    rows.append(row(("▶️ Создать видео", "launch")) if draft["quote_hash"] else row(("Проверить настройки", "quote")))
+    rows.append([("🔙 К моделям", "video_change_model")])
+    return _keyboard(rows)
+
+
+def _happywan_text(draft):
+    recipe = draft["recipe"]
+    label = "HappyWan Prime" if recipe["model"] == "happywan_prime" else "HappyWan"
+    duration = "Auto" if recipe["duration"] == -1 else str(recipe["duration"]) + " с"
+    lines = [
+        f"🎬 {label}",
+        f"Режим: {_HAPPY_MODES[recipe['scenario']]}",
+        f"{recipe['resolution']} · {recipe['aspect_ratio']} · {duration}",
+        f"Фото: {len(recipe['reference_image_urls'])}/50 · Видео: {len(recipe['reference_video_urls'])} · Аудио: {len(recipe['reference_audio_urls'])}/10",
+        f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}",
+        "Промпт: " + (recipe["prompt"][:350] or "не задан"),
+        "Перед запуском проверьте настройки и подтвердите стоимость.",
+    ]
+    if draft.get("input_kind"):
+        lines.append("Отправьте: " + {
+            "prompt": "текст инструкции", "duration": "целое число 2–45",
+            "image": "фото или ссылку", "video": "видео или ссылку", "audio": "аудио или ссылку",
+            "first": "первый кадр", "last": "последний кадр",
+        }[draft["input_kind"]])
+    elif draft["quote_hash"] and not draft["attempted"]:
+        lines.append("Материалы проверены. " + str(draft.get("price_notice") or "Подтвердите запуск."))
+    if draft["attempted"]:
+        lines.append("Задача: " + str(draft.get("task_id") or "подтверждение ещё не получено"))
+        lines.append("Статус: " + str(draft.get("status") or "не подтверждён"))
+    return "\n".join(lines)
+
+
+async def _happywan_show(target, state, draft, *, edit=False):
+    from aiogram.exceptions import TelegramBadRequest
+
+    # Rotate callback version on every render: stale confirmations cannot launch a new draft.
+    draft["revision"] = uuid.uuid4().hex[:12]
+    await state.set_state(HappyWanPreviewStates.editing)
+    await state.update_data(happywan_preview=draft, v_model=draft["recipe"]["model"])
+    kwargs = {"reply_markup": _happywan_actions(draft), "parse_mode": None}
+    if edit:
+        try:
+            await target.edit_text(_happywan_text(draft), **kwargs)
+            return
+        except TelegramBadRequest:
+            pass
+    await target.answer(_happywan_text(draft), **kwargs)
+
+
+@router.callback_query(F.data.startswith("happywan_open:"))
+async def open_happywan_preview(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.happywan_settings import MODEL_KEYS
+
+    model = str(callback.data).split(":", 1)[1]
+    if model not in MODEL_KEYS or not _happywan_available(model, callback.from_user.id):
+        await callback.answer("Модель недоступна", show_alert=True)
+        return
+    async with _actor_lock(callback.from_user.id):
+        previous = (await state.get_data()).get("happywan_preview") or {}
+        if previous.get("attempted") and previous.get("status") in {None, "unknown"}:
+            await _happywan_show(callback.message, state, previous, edit=True)
+        else:
+            await _happywan_show(callback.message, state, _happywan_new(model), edit=True)
+    await callback.answer()
+
+
+def _happywan_media_allowed(recipe, kind):
+    mode = recipe["scenario"]
+    if mode == "frames":
+        return kind in {"first", "last"}
+    return mode in {"reference", "edit", "extend"} and kind in {"image", "video", "audio"}
+
+
+def _happywan_change_mode(draft, mode):
+    recipe = draft["recipe"]
+    if mode == recipe["scenario"]:
+        return
+    for media_field in _HAPPY_FIELDS.values():
+        recipe[media_field] = None if media_field.endswith("_url") else []
+    recipe["scenario"] = mode
+    if mode in {"edit", "extend"}:
+        recipe["aspect_ratio"] = "adaptive"
+    if mode == "edit":
+        recipe["duration"] = -1
+    draft["media_order"] = {}
+    draft["input_kind"] = None
+
+
+@router.callback_query(StateFilter(HappyWanPreviewStates.editing), F.data.startswith("hw:"))
+async def happywan_preview_action(callback: types.CallbackQuery, state: FSMContext):
+    _, revision, action = str(callback.data).split(":", 2)
+    async with _actor_lock(callback.from_user.id):
+        data = await state.get_data()
+        draft = deepcopy(data.get("happywan_preview") or {})
+        if await state.get_state() != HappyWanPreviewStates.editing.state or draft.get("revision") != revision:
+            await callback.answer("Экран устарел. Используйте последнее сообщение.", show_alert=True)
+            return
+        recipe = draft["recipe"]
+        attempted = draft["attempted"]
+        if not _happywan_available(recipe["model"], callback.from_user.id) and not (attempted and action == "launch"):
+            await callback.answer("Модель недоступна", show_alert=True)
+            return
+        if attempted and action not in {"launch", "new"}:
+            await callback.answer("Сначала проверьте текущий запуск.", show_alert=True)
+            return
+        try:
+            if action == "new":
+                if not attempted or draft["status"] in {None, "unknown"}:
+                    raise ValueError("Сначала подтвердите статус текущей задачи.")
+                draft = _happywan_new(recipe["model"])
+            elif action == "launch":
+                if not draft["quote_hash"] or (attempted and draft["status"] not in {None, "unknown"}):
+                    raise ValueError("Сначала проверьте настройки.")
+                draft["attempted"] = True
+                # Persist the frozen request before the external call. Reuse its ID after timeout.
+                await state.update_data(happywan_preview=draft)
+                runtime = await _runtime()
+                result = await runtime.launch_telegram_wan3_prime(
+                    telegram_id=callback.from_user.id, client_request_id=draft["id"],
+                    idempotency_key=draft["id"], quote_hash=draft["quote_hash"], recipe=recipe,
+                )
+                draft["status"] = result["status"]
+                draft["task_id"] = result["internal_task_id"]
+            elif action == "quote":
+                runtime = await _runtime()
+                quote = await runtime.quote_telegram_wan3_prime(
+                    telegram_id=callback.from_user.id, client_request_id=draft["id"], recipe=recipe,
+                )
+                reserve = float(quote["reserve_cost"])
+                if not math.isfinite(reserve) or reserve < 0 or (not quote.get("admin_free") and reserve <= 0):
+                    raise ValueError("Не получена действительная стоимость.")
+                draft["price_notice"] = ("Без списания бананов (админ)." if quote.get("admin_free") else
+                    f"{'Максимальный резерв' if quote.get('auto_duration') else 'Стоимость'}: {reserve:g} 🍌. " +
+                    ("Остаток возвращается после результата." if quote.get("auto_duration") else "При ошибке — возврат."))
+                draft["quote_hash"] = quote["quote_hash"]
+                draft["input_kind"] = None
+            else:
+                draft["quote_hash"] = None
+                draft["input_kind"] = None
+                if action == "pro":
+                    draft["pro"] = not draft["pro"]
+                elif action == "prompt":
+                    draft["input_kind"] = "prompt"
+                elif action == "duration" and recipe["scenario"] != "edit":
+                    draft["input_kind"] = "duration"
+                elif action == "auto" and recipe["scenario"] != "edit":
+                    recipe["duration"] = -1
+                elif action == "audio":
+                    recipe["audio"] = not recipe["audio"]
+                elif action == "clear":
+                    for media_field in _HAPPY_FIELDS.values():
+                        recipe[media_field] = None if media_field.endswith("_url") else []
+                    draft["media_order"] = {}
+                elif action.startswith("media:") and _happywan_media_allowed(recipe, action.split(":", 1)[1]):
+                    draft["input_kind"] = action.split(":", 1)[1]
+                elif action.startswith("mode:") and action.split(":", 1)[1] in _HAPPY_MODES:
+                    _happywan_change_mode(draft, action.split(":", 1)[1])
+                elif action.startswith("quality:") and action.split(":", 1)[1] in RESOLUTIONS:
+                    recipe["resolution"] = action.split(":", 1)[1]
+                elif (action.startswith("ratio:") and action.split(":", 1)[1] in (*RATIOS, "21:9")
+                      and recipe["scenario"] not in {"edit", "extend"}):
+                    recipe["aspect_ratio"] = action.split(":", 1)[1]
+                else:
+                    raise ValueError("Настройка недоступна.")
+        except Wan3PrimeLifecycleError as exc:
+            if action == "launch" and exc.code in {"stale_quote", "missing_quote", "insufficient_credits", "missing_rate"}:
+                draft["attempted"] = False
+                draft["quote_hash"] = None
+                await _happywan_show(callback.message, state, draft, edit=True)
+            await callback.answer("Не удалось подтвердить операцию. Проверьте настройки или повторите этот запуск.", show_alert=True)
+            return
+        except (ValueError, PermissionError) as exc:
+            if action == "launch" and isinstance(exc, Wan3PrimeValidationError):
+                draft["attempted"] = False
+                draft["quote_hash"] = None
+                await _happywan_show(callback.message, state, draft, edit=True)
+            logger.info("HappyWan Telegram rejected: action=%s type=%s", action.split(":")[0], type(exc).__name__)
+            await callback.answer("Проверьте материалы и настройки. Запуск не подтверждён.", show_alert=True)
+            return
+        except Exception as exc:  # noqa: BLE001 - ambiguous submissions retain the frozen idempotency key
+            logger.warning("HappyWan Telegram deferred: action=%s type=%s", action.split(":")[0], type(exc).__name__)
+            await callback.answer("Операция не подтверждена. Используйте тот же запрос.", show_alert=True)
+            return
+        await _happywan_show(callback.message, state, draft, edit=True)
+    await callback.answer()
+
+
+@router.message(StateFilter(HappyWanPreviewStates.editing),
+                F.photo | F.video | F.document | F.audio | F.voice | (F.text & ~F.text.startswith("/")))
+async def receive_happywan_preview(message: types.Message, state: FSMContext):
+    entry_id = ((await state.get_data()).get("happywan_preview") or {}).get("id")
+    async with _actor_lock(message.from_user.id):
+        draft = deepcopy((await state.get_data()).get("happywan_preview") or {})
+        if await state.get_state() != HappyWanPreviewStates.editing.state or draft.get("id") != entry_id or not draft:
+            return
+        if draft["attempted"]:
+            await message.answer("Сначала проверьте текущий запуск.", parse_mode=None)
+            return
+        recipe = draft["recipe"]
+        if not _happywan_available(recipe["model"], message.from_user.id):
+            await message.answer("Модель недоступна.", parse_mode=None)
+            return
+        text = str(getattr(message, "text", "") or "").strip()
+        kind = draft.get("input_kind")
+        try:
+            if kind == "duration":
+                if not re.fullmatch(r"\d+", text) or not 2 <= int(text) <= 45 or recipe["scenario"] == "edit":
+                    raise ValueError("Длительность: целое число 2–45 секунд.")
+                recipe["duration"] = int(text)
+            elif _message_file(message) or _looks_url(text):
+                if kind not in _HAPPY_FIELDS:
+                    if _looks_url(text):
+                        raise ValueError("Выберите тип материала перед отправкой ссылки.")
+                    kind = _detected_input_kind(message)
+                if not _happywan_media_allowed(recipe, kind):
+                    raise ValueError("Этот материал не поддерживается выбранным режимом.")
+                field = _HAPPY_FIELDS[kind]
+                limit = {"image": 50, "video": 1 if recipe["scenario"] in {"edit", "extend"} else 10, "audio": 10}.get(kind, 1)
+                if field.endswith("_urls") and len(recipe[field]) >= limit:
+                    raise ValueError(f"Достигнут лимит {limit}. Удалите материалы перед добавлением.")
+                url = await _store_or_import_media(message, Wan3PrimeDraft(), kind)
+                latest = (await state.get_data()).get("happywan_preview") or {}
+                if await state.get_state() != HappyWanPreviewStates.editing.state or latest.get("id") != entry_id:
+                    return
+                if field.endswith("_urls"):
+                    if url not in recipe[field]:
+                        recipe[field].append(url)
+                    draft["media_order"][url] = getattr(message, "message_id", 0) or 0
+                    recipe[field].sort(key=lambda value: draft["media_order"].get(value, 0))
+                else:
+                    recipe[field] = url
+                caption = str(getattr(message, "caption", "") or "").strip()
+                if caption and len(caption) <= 20000:
+                    recipe["prompt"] = caption
+            else:
+                if not text or len(text) > 20000:
+                    raise ValueError("Введите промпт до 20 000 символов.")
+                recipe["prompt"] = "" if text == "-" else text
+        except ValueError as exc:
+            await message.answer(str(exc), parse_mode=None)
+            return
+        except Exception as exc:  # noqa: BLE001 - preserve draft on storage failure
+            logger.warning("HappyWan Telegram upload failed: type=%s", type(exc).__name__)
+            await message.answer("Не удалось сохранить материал. Черновик сохранён.", parse_mode=None)
+            return
+        draft["quote_hash"] = None
+        draft["input_kind"] = None
+        await _happywan_show(message, state, draft)

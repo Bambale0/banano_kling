@@ -18,7 +18,8 @@ interface ModelSelectProps {
   onChange: (value: string) => void
 }
 
-const NEW_MODEL_IDS = new Set(['wan_3_prime', 'seedance_2_5'])
+const HAPPYWAN_MODEL_IDS = new Set(['happywan', 'happywan_prime'])
+const NEW_MODEL_IDS = new Set(['wan_3_prime', 'seedance_2_5', ...HAPPYWAN_MODEL_IDS])
 const WAN_MODEL_IDS = new Set(['wan_3', 'wan_3_prime'])
 const PAGE_SIZE = 8
 
@@ -28,15 +29,16 @@ const GROUP_LABELS: Record<string, string> = {
   seedance: 'Seedance',
   kling: 'Kling',
   grok: 'Grok',
-  veo: 'Veo',
+  happywan: '🔥 HappyWan',
   gemini: 'Gemini',
   other: 'Другое',
 }
 
-type ModelGroup = 'wan' | 'seedance' | 'kling' | 'grok' | 'veo' | 'gemini' | 'other'
+type ModelGroup = 'wan' | 'happywan' | 'seedance' | 'kling' | 'grok' | 'veo' | 'gemini' | 'other'
 
 function modelGroup(model: Model): ModelGroup {
   const id = model.id.toLowerCase()
+  if (HAPPYWAN_MODEL_IDS.has(id)) return 'happywan'
   if (id === 'wan_3_prime' || id.includes('wan')) return 'wan'
   if (id.startsWith('seedance')) return 'seedance'
   if (id.startsWith('veo3')) return 'veo'
@@ -48,7 +50,7 @@ function modelGroup(model: Model): ModelGroup {
 
 function orderedGroupIds(models: Model[]) {
   const present = new Set(models.map(modelGroup))
-  const order: Array<ModelGroup | 'all'> = ['all', 'wan', 'seedance', 'kling', 'grok', 'veo', 'gemini', 'other']
+  const order: Array<ModelGroup | 'all'> = ['all', 'wan', 'seedance', 'kling', 'grok', 'happywan', 'gemini', 'other']
   return order.filter((id) => id === 'all' || present.has(id))
 }
 
@@ -61,7 +63,10 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
   const selectedIsNew = selected ? NEW_MODEL_IDS.has(selected.id) : false
   const groups = useMemo(() => orderedGroupIds(models), [models])
   const orderedModels = useMemo(() => [...models].sort((left, right) => {
-    // Keep both WAN variants together on the first page, regardless of NEW badges.
+    // Launch promotion: both HappyWan models lead the first page, without removing any model.
+    const happywanDelta = Number(HAPPYWAN_MODEL_IDS.has(right.id)) - Number(HAPPYWAN_MODEL_IDS.has(left.id))
+    if (happywanDelta) return happywanDelta
+    // Keep both existing WAN variants together after the promoted models.
     const wanDelta = Number(WAN_MODEL_IDS.has(right.id)) - Number(WAN_MODEL_IDS.has(left.id))
     if (wanDelta) return wanDelta
     const newDelta = Number(NEW_MODEL_IDS.has(right.id)) - Number(NEW_MODEL_IDS.has(left.id))
@@ -70,7 +75,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
   }), [models])
   const normalizedSearch = search.trim().toLowerCase()
   const filteredModels = useMemo(() => {
-    const groupFiltered = activeGroup === 'all'
+    const groupFiltered = activeGroup === 'all' || !groups.includes(activeGroup as ModelGroup | 'all')
       ? orderedModels
       : orderedModels.filter((model) => modelGroup(model) === activeGroup)
     return normalizedSearch
@@ -78,7 +83,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
         `${model.label} ${model.id} ${model.description}`.toLowerCase().includes(normalizedSearch)
       )
       : groupFiltered
-  }, [activeGroup, normalizedSearch, orderedModels])
+  }, [activeGroup, groups, normalizedSearch, orderedModels])
   const maxPage = Math.max(0, Math.ceil(filteredModels.length / PAGE_SIZE) - 1)
   const safePage = Math.min(page, maxPage)
   const pageModels = filteredModels.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE)
@@ -108,7 +113,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
             <p className="truncate text-sm font-medium text-foreground">{selected?.label}</p>
             {selectedIsNew && (
               <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                NEW
+                {selected && HAPPYWAN_MODEL_IDS.has(selected.id) ? '🔥 NEW' : 'NEW'}
               </span>
             )}
           </div>
@@ -203,7 +208,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
                           <p className="truncate text-sm font-medium text-foreground">{model.label}</p>
                           {isNew && (
                             <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                              NEW
+                              {HAPPYWAN_MODEL_IDS.has(model.id) ? '🔥 NEW' : 'NEW'}
                             </span>
                           )}
                         </div>

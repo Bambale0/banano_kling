@@ -58,3 +58,36 @@ test('paginates long groups instead of rendering one uninterrupted list', () => 
   fireEvent.click(screen.getByRole('button', { name: 'Дальше' }))
   expect(screen.getByText('Seedance Extra 9')).toBeInTheDocument()
 })
+
+
+test('HappyWan promotion appears first with fire badges and has its own family, hides the Veo tab and preserves Veo search', () => {
+  const promoted = [
+    { id: 'happywan', label: 'HappyWan', description: 'Video' },
+    { id: 'happywan_prime', label: 'HappyWan Prime', description: 'Video' },
+    { id: 'veo3', label: 'Veo 3.1', description: 'Video' },
+  ]
+  const onChange = jest.fn()
+  render(<ModelSelect models={[...models, ...promoted]} value="wan_3_prime" onChange={onChange} />)
+  fireEvent.click(screen.getByRole('button', { name: /Wan 3\.0 Video Prime/i }))
+  const menu = within(screen.getByTestId('model-select-menu'))
+  const first = menu.getByRole('button', { name: /^HappyWan 🔥 NEW/ })
+  const prime = menu.getByRole('button', { name: /^HappyWan Prime 🔥 NEW/ })
+  const wan = menu.getByRole('button', { name: /^Wan 3\.0 Video Prime/ })
+  expect(first.compareDocumentPosition(wan) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(prime.compareDocumentPosition(wan) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(menu.getAllByText('🔥 NEW')).toHaveLength(2)
+  fireEvent.click(menu.getByRole('button', { name: 'Kling' }))
+  expect(menu.getByText('Kling Pro')).toBeInTheDocument()
+  expect(menu.queryByRole('button', { name: 'Veo' })).not.toBeInTheDocument()
+  fireEvent.click(menu.getByRole('button', { name: 'Все' }))
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: 'Veo' } })
+  expect(menu.getByText('Veo 3.1')).toBeInTheDocument()
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: '' } })
+  fireEvent.click(menu.getByRole('button', { name: 'Wan' }))
+  expect(menu.queryByText('HappyWan')).not.toBeInTheDocument()
+  fireEvent.click(menu.getByRole('button', { name: '🔥 HappyWan' }))
+  expect(menu.getByText('HappyWan')).toBeInTheDocument()
+  expect(menu.queryByText('Wan 3.0 Video Prime')).not.toBeInTheDocument()
+  fireEvent.click(menu.getByRole('button', { name: /^HappyWan Prime/ }))
+  expect(onChange).toHaveBeenCalledWith('happywan_prime')
+})

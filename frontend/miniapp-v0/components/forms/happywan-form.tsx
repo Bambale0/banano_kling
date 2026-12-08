@@ -1,0 +1,214 @@
+'use client'
+
+import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { MediaField } from './wan3-prime-form'
+import {
+  generateHappyWan, quoteHappyWan, Wan3PrimeApiError, wan3SafeError,
+  type HappyWanDefaults, type HappyWanGenerateRequest, type HappyWanModel,
+  type HappyWanRatio, type HappyWanRecipe, type HappyWanScenario,
+  type Wan3PrimeGenerateResponse, type Wan3PrimeQuoteResponse, type Wan3PrimeResolution,
+} from '@/lib/wan3-prime-api'
+
+export function isHappyWanModel(value?: string | null): value is HappyWanModel {
+  return value === 'happywan' || value === 'happywan_prime'
+}
+
+const MODES: Array<[HappyWanScenario, string]> = [
+  ['reference', 'По референсам'], ['text', 'По тексту'], ['frames', 'По кадрам'],
+  ['edit', 'Редактировать видео'], ['extend', 'Продолжить видео'],
+]
+const RATIOS: HappyWanRatio[] = ['adaptive', '9:16', '16:9', '1:1', '4:3', '3:4', '21:9']
+const RESOLUTIONS: Wan3PrimeResolution[] = ['480P', '720P', '1080P']
+const CARD = 'min-w-0 space-y-3 rounded-2xl border border-border/50 bg-secondary/20 p-3 sm:p-4'
+
+export function initialHappyWanRecipe(model: HappyWanModel, defaults: HappyWanDefaults = {}): HappyWanRecipe {
+  return {
+    model, scenario: 'reference', prompt: '',
+    resolution: defaults.resolution && RESOLUTIONS.includes(defaults.resolution) ? defaults.resolution : '720P',
+    aspect_ratio: defaults.aspect_ratio && RATIOS.includes(defaults.aspect_ratio) ? defaults.aspect_ratio : 'adaptive',
+    duration: Number.isInteger(defaults.duration) && (defaults.duration === -1 || (defaults.duration! >= 2 && defaults.duration! <= 45)) ? defaults.duration! : 5,
+    audio: defaults.audio !== false, output_format: 'mp4', return_last_frame: false, nsfw_checker: true,
+    first_frame_url: null, last_frame_url: null,
+    reference_image_urls: [], reference_video_urls: [], reference_audio_urls: [],
+  }
+}
+
+function issueFor(recipe: HappyWanRecipe) {
+  if (recipe.prompt.length > 20000) return 'Промпт — не более 20 000 символов.'
+  if (['text', 'edit', 'extend'].includes(recipe.scenario) && !recipe.prompt.trim()) return 'Опишите желаемый результат.'
+  if (recipe.scenario === 'reference' && !recipe.reference_image_urls.length && !recipe.reference_video_urls.length && !recipe.reference_audio_urls.length) return 'Добавьте хотя бы один референс.'
+  if (recipe.scenario === 'frames' && !recipe.first_frame_url && !recipe.last_frame_url) return 'Добавьте начальный или конечный кадр.'
+  if (['edit', 'extend'].includes(recipe.scenario) && recipe.reference_video_urls.length !== 1) return 'Добавьте одно исходное видео.'
+  return ''
+}
+
+interface Props {
+  model: HappyWanModel
+  credits: number
+  isAdmin?: boolean
+  defaults?: HappyWanDefaults
+  modelSelector: ReactNode
+  onQueued?: (result: Wan3PrimeGenerateResponse) => void | Promise<void>
+}
+
+export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits, isAdmin }: Props) {
+  const [recipe, setRecipe] = useState(() => initialHappyWanRecipe(model, defaults))
+  const [pro, setPro] = useState(false)
+  const [pending, setPending] = useState(0)
+  const [uploadIssues, setUploadIssues] = useState<Record<string, boolean>>({})
+  const [quoting, setQuoting] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [approved, setApproved] = useState<{ snapshot: string; quote: Wan3PrimeQuoteResponse } | null>(null)
+  const [result, setResult] = useState<Wan3PrimeGenerateResponse | null>(null)
+  const [attempted, setAttempted] = useState(false)
+  const frozen = useRef<HappyWanGenerateRequest | null>(null)
+  const lock = useRef(false)
+  const drafts = useRef<Partial<Record<HappyWanScenario, HappyWanRecipe>>>({})
+  const snapshot = JSON.stringify(recipe)
+  const currentSnapshot = useRef(snapshot)
+  currentSnapshot.current = snapshot
+  const quote = approved?.snapshot === snapshot ? approved.quote : null
+  const unknown = attempted && (!result || result.status === 'unknown')
+  const working = pending > 0 || quoting || sending
+  const locked = working || attempted
+  const issue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : issueFor(recipe)
+  const mediaMode = ['reference', 'edit', 'extend'].includes(recipe.scenario)
+  const sourceMode = ['edit', 'extend'].includes(recipe.scenario)
+  const onBusy = useCallback((delta: number) => setPending(n => Math.max(0, n + delta)), [])
+  const onUploadIssue = useCallback((fieldId: string, blocked: boolean) => setUploadIssues(old => {
+    if (Boolean(old[fieldId]) === blocked) return old
+    const next = { ...old }
+    if (blocked) next[fieldId] = true
+    else delete next[fieldId]
+    return next
+  }), [])
+  const patch = (change: Partial<HappyWanRecipe>) => {
+    setRecipe(old => ({ ...old, ...change }))
+    setError('')
+  }
+  const selectMode = (mode: HappyWanScenario) => {
+    if (locked || mode === recipe.scenario) return
+    drafts.current[recipe.scenario] = recipe
+    const next = drafts.current[mode] || {
+      ...initialHappyWanRecipe(model, defaults), scenario: mode,
+      prompt: recipe.prompt, resolution: recipe.resolution, audio: recipe.audio,
+      aspect_ratio: mode === 'edit' || mode === 'extend' ? 'adaptive' as const : recipe.aspect_ratio,
+      duration: mode === 'edit' ? -1 : recipe.duration,
+    }
+    setRecipe(next)
+    setUploadIssues({})
+    setApproved(null)
+    setError('')
+  }
+  const calculate = async () => {
+    if (issue || working || attempted || lock.current) return
+    lock.current = true
+    setQuoting(true)
+    setError('')
+    const sentSnapshot = snapshot
+    try {
+      const value = await quoteHappyWan({ recipe, client_request_id: crypto.randomUUID() })
+      if (currentSnapshot.current === sentSnapshot) {
+        if (!Number.isFinite(value.reserve_cost) || value.reserve_cost < 0 || (!value.admin_free && value.reserve_cost <= 0)) throw new Error('Invalid quote')
+        setApproved({ snapshot: sentSnapshot, quote: value })
+      }
+    } catch (reason) {
+      setError(wan3SafeError(reason, 'Не удалось проверить материалы и настройки HappyWan.'))
+    } finally { setQuoting(false); lock.current = false }
+  }
+  const launch = async () => {
+    if (lock.current || working || (!unknown && (!quote || issue || attempted))) return
+    lock.current = true
+    setSending(true)
+    setError('')
+    if (!frozen.current) {
+      if (!quote) { lock.current = false; setSending(false); return }
+      frozen.current = { recipe, quote_hash: quote.quote_hash, client_request_id: crypto.randomUUID(), idempotency_key: crypto.randomUUID() }
+    }
+    setAttempted(true)
+    try {
+      const response = await generateHappyWan(frozen.current)
+      setResult(response)
+      await onQueued?.(response)
+    } catch (reason) {
+      if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote', 'insufficient_credits', 'missing_rate'].includes(reason.code)) {
+        frozen.current = null
+        setAttempted(false)
+        setApproved(null)
+        setError('Настройки изменились. Выполните проверку заново.')
+      } else {
+        setError('Запуск пока не подтверждён. Проверьте этот же запрос — новая задача не создаётся.')
+      }
+    } finally { setSending(false); lock.current = false }
+  }
+  const mediaProps = {
+    disabled: locked, resetKey: recipe.scenario, blockFailedUploads: true,
+    onBusy, onUploadIssue, onError: setError,
+  }
+  return <div className="min-w-0 space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))]" data-testid="happywan-form">
+    <fieldset className={CARD} disabled={working || unknown}><legend className="text-sm font-medium">Модель</legend>{modelSelector}</fieldset>
+    <section className={CARD}>
+      <div className="flex items-start justify-between gap-2">
+        <div><h3 className="font-serif text-lg font-semibold">{model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">Видео из ваших материалов · KIE</p></div>
+        {isAdmin ? <span className="rounded-full border border-cyan/30 px-2 py-1 text-[10px] text-cyan">Админ</span> : null}
+      </div>
+      <div className="grid grid-cols-2 gap-2" aria-label="Сложность редактора">
+        <Button type="button" size="sm" variant={!pro ? 'default' : 'outline'} disabled={locked} onClick={() => setPro(false)}>Быстрый старт</Button>
+        <Button type="button" size="sm" variant={pro ? 'default' : 'outline'} disabled={locked} onClick={() => setPro(true)}>PRO</Button>
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">Задача: {MODES.find(([mode]) => mode === recipe.scenario)?.[1]}. Добавьте материалы, опишите движение или изменения.</p>
+      {pro ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Режим HappyWan">
+        {MODES.map(([mode, label]) => <button key={mode} type="button" disabled={locked} aria-pressed={recipe.scenario === mode} onClick={() => selectMode(mode)}
+          className={`rounded-xl border px-3 py-2.5 text-left text-xs transition disabled:opacity-50 ${recipe.scenario === mode ? 'border-cyan/60 bg-cyan/10 text-foreground' : 'border-border/50 text-muted-foreground hover:bg-secondary'}`}>{label}</button>)}
+      </div> : null}
+    </section>
+    {mediaMode ? <>
+      <MediaField {...mediaProps} title="Фото" label="Добавить фото" prefix="Image" kind="image" limit={50} values={recipe.reference_image_urls} onChange={values => patch({ reference_image_urls: values })} hint="Указывайте Image1, Image2 в промпте." />
+      <MediaField {...mediaProps} title={sourceMode ? 'Исходное видео' : 'Видео'} label="Добавить видео" prefix="Video" kind="video" limit={sourceMode ? 1 : 10} values={recipe.reference_video_urls} onChange={values => patch({ reference_video_urls: values })} hint="До 15 секунд на файл, суммарно до 45 секунд." />
+      <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. До 15 секунд на файл." />
+    </> : null}
+    {recipe.scenario === 'frames' ? <>
+      <MediaField {...mediaProps} title="Начальный кадр" label="Загрузить первый кадр" prefix="Кадр " kind="image" limit={1} values={recipe.first_frame_url ? [recipe.first_frame_url] : []} onChange={values => patch({ first_frame_url: values[0] || null })} />
+      <MediaField {...mediaProps} title="Конечный кадр" label="Загрузить последний кадр" prefix="Кадр " kind="image" limit={1} values={recipe.last_frame_url ? [recipe.last_frame_url] : []} onChange={values => patch({ last_frame_url: values[0] || null })} />
+    </> : null}
+    <section className={CARD}>
+      <label className="text-sm font-semibold" htmlFor="happywan-prompt">Что должно происходить?</label>
+      <Textarea id="happywan-prompt" value={recipe.prompt} disabled={locked} maxLength={20000} onChange={event => patch({ prompt: event.target.value })} placeholder="Например: Image1 — плавно поверни камеру, сохрани лицо и одежду…" rows={4} />
+      <div className="grid grid-cols-3 gap-2" aria-label="Разрешение">
+        {RESOLUTIONS.map(value => <Button key={value} type="button" size="sm" disabled={locked} variant={recipe.resolution === value ? 'default' : 'outline'} onClick={() => patch({ resolution: value })}>{value}</Button>)}
+      </div>
+      <label className="block space-y-1 text-sm">Длительность: {recipe.duration === -1 ? 'Auto' : recipe.duration + ' сек.'}
+        <input aria-label="Длительность HappyWan" className="w-full" type="range" min={2} max={45} value={recipe.duration === -1 ? 5 : recipe.duration} disabled={locked || recipe.duration === -1} onChange={event => patch({ duration: Number(event.target.value) })} />
+      </label>
+      {pro || recipe.duration === -1 ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.duration === -1} disabled={locked || recipe.scenario === 'edit'} onChange={event => patch({ duration: event.target.checked ? -1 : 5 })} /> Автоматическая длительность</label> : null}
+      <label className="block text-sm">Формат кадра
+        <select className="mt-1 w-full rounded-lg border border-border bg-background p-2" value={recipe.aspect_ratio} disabled={locked || sourceMode} onChange={event => patch({ aspect_ratio: event.target.value as HappyWanRatio })}>
+          {RATIOS.map(value => <option key={value} value={value}>{value === 'adaptive' ? 'Автоматически' : value}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.audio} disabled={locked} onChange={event => patch({ audio: event.target.checked })} /> Генерировать звук</label>
+      {pro ? <p className="text-xs text-muted-foreground">Формат MP4.</p> : null}
+    </section>
+    <section className={CARD}>
+      <p className="text-sm font-medium">{isAdmin ? "Администратор · без списания бананов" : "Баланс: " + credits + " 🍌"}</p>
+      <p className="text-xs text-muted-foreground">Сначала сервер проверит материалы и рассчитает стоимость.</p>
+      {!attempted && issue ? <p role="status" className="text-xs text-muted-foreground">{issue}</p> : null}
+      {quote ? <><p className="text-sm font-medium">{quote.auto_duration ? "Максимальный резерв" : "Стоимость"}: {quote.reserve_cost} 🍌</p><p className="text-xs text-muted-foreground">{quote.settlement_notice}</p>{!quote.admin_free && credits < quote.reserve_cost ? <p role="alert" className="text-sm text-destructive">Недостаточно бананов.</p> : null}</> : null}
+      {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
+      {result ? <div role="status" className="space-y-1 rounded-lg border border-border p-3 text-sm">
+        <p>{result.status === 'failed' ? 'Генерация завершилась ошибкой.' : result.status === 'unknown' ? 'Провайдер ещё не подтвердил запуск.' : result.status === 'done' ? 'Видео готово.' : 'Видео принято в работу.'}</p>
+        <code className="block break-all text-xs">{result.internal_task_id}</code>
+        <p className="text-xs text-muted-foreground">Результат появится в истории и будет доставлен в Telegram.</p>
+      </div> : null}
+      {!attempted && !quote ? <Button type="button" className="w-full" disabled={working || Boolean(issue)} onClick={() => void calculate()}>{quoting ? 'Проверяю…' : 'Проверить настройки'}</Button> : null}
+      {(quote || unknown) && (!attempted || unknown) ? <Button type="button" className="w-full" disabled={working || (!unknown && (Boolean(issue) || Boolean(quote && !quote.admin_free && credits < quote.reserve_cost)))} onClick={() => void launch()}>{sending ? 'Отправляю…' : unknown ? 'Проверить запуск' : 'Создать видео'}</Button> : null}
+      {attempted && !unknown ? <Button type="button" variant="outline" className="w-full" disabled={working} onClick={() => {
+        frozen.current = null; setAttempted(false); setResult(null); setApproved(null); setError('')
+      }}>Новая генерация</Button> : null}
+    </section>
+  </div>
+}
