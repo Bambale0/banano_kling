@@ -455,7 +455,7 @@ async def test_iteropay_card_hosted_checkout_binding_and_receipt(monkeypatch):
     owner, _ = await account("77111", "telegram")
     remote = {"id": "pin_card_demo", "type": "payin", "currency": "RUB",
               "method": "card", "amount": "1000.00", "status": "pending", "livemode": False,
-              "pay_url": "https://pay.iteropay.com/pay/pin_card_demo"}
+              "pay_url": "https://pay.iteropay.com/pay/pin_card_demo", "payment_details": {"type": "card"}}
 
     async def create(method, path, *, body, idempotency_key):
         assert (method, path) == ("POST", "/v1/payins")
@@ -501,3 +501,85 @@ async def test_iteropay_card_hosted_checkout_binding_and_receipt(monkeypatch):
     assert bot.send_message.await_count == 1
     await iteropay_worker.tick(bot)
     assert bot.send_message.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_iteropay_rejects_sbp_details_in_card_invoice_and_settlement(monkeypatch):
+    from bot import iteropay_worker
+
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Про", "price_rub": 1000, "credits": 100,
+    })
+    owner, _ = await account("77111", "telegram")
+    remote = {"id": "pin_wrong_route", "type": "payin", "currency": "RUB",
+              "method": "card", "amount": "1000.00", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_wrong_route",
+              "payment_details": {"type": "sbp"}}
+
+    async def create(method, path, *, body, idempotency_key):
+        assert json.loads(body)["method"] == "card"
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    monkeypatch.setattr(IteroPay, "request", AsyncMock(side_effect=create))
+    monkeypatch.setattr(IteroPay, "find_order", AsyncMock(side_effect=lambda _: remote.copy()))
+    key = "tg-iteropay-route1234"
+    response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key, method="card")
+    assert response.status == 409
+    data = json.loads(response.body)
+    assert data["code"] == "ITEROPAY_ROUTE_MISMATCH"
+    assert not data.get("payment_url")
+    order_id = data["order_id"]
+    assert not (await web_commerce._get_order(order_id))[8]
+    bot = SimpleNamespace(send_message=AsyncMock())
+    remote["status"] = "succeeded"
+    for details in ({"type": "sbp"}, None):
+        remote["payment_details"] = details
+        async with db_backend.connect() as db:
+            await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?", (order_id,))
+            await db.commit()
+        await iteropay_worker.tick(bot)
+        assert (await web_commerce._get_order(order_id))[5] != "credited"
+        assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "0.0000"
+        assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"
+        bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_iteropay_card_route_drift_clears_previous_url(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Про", "price_rub": 1000, "credits": 100,
+    })
+    await account("77111", "telegram")
+    remote = {"id": "pin_route_drift", "type": "payin", "currency": "RUB",
+              "method": "card", "amount": "1000.00", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_route_drift",
+              "payment_details": {"type": "card"}}
+
+    async def create(method, path, *, body, idempotency_key):
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    monkeypatch.setattr(IteroPay, "request", AsyncMock(side_effect=create))
+    monkeypatch.setattr(IteroPay, "find_order", AsyncMock(side_effect=lambda _: remote.copy()))
+    response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", "tg-iteropay-drift1234", method="card")
+    data = json.loads(response.body)
+    assert data["payment_url"] == remote["pay_url"]
+    order_id = data["order_id"]
+    remote["payment_details"] = {"type": "sbp"}
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?", (order_id,))
+        await db.commit()
+    status = await web_commerce.telegram_sandbox_payment_status(77111, order_id)
+    assert status.status == 409
+    assert not json.loads(status.body).get("payment_url")
+    assert not (await web_commerce._get_order(order_id))[8]
