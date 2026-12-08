@@ -264,6 +264,10 @@ export type HappyWanScenario = 'reference' | 'text' | 'frames' | 'edit' | 'exten
 export type HappyWanRatio = Wan3PrimeAspectRatio | '21:9'
 export interface HappyWanRecipe {
   model: HappyWanModel
+  source_feed_gen_id?: number
+  trend_id?: number
+  repeat_plan_hash?: string
+  repeat_replacements?: Record<string, string>
   scenario: HappyWanScenario
   prompt: string
   duration: number
@@ -768,20 +772,21 @@ export interface Wan3PrimeRepeatSlot {
   index: number
   binding: 'fixed' | 'upload' | 'choice'
 }
-export interface Wan3PrimeRepeatPlan {
+export type WanTrendRecipe = Wan3PrimeRecipe | HappyWanRecipe
+export interface Wan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3PrimeRecipe> {
   ok: true
   source_feed_gen_id?: number
   trend_id?: number
   repeat_plan_hash: string
-  recipe: Wan3PrimeRecipe
+  recipe: T
   slots: Wan3PrimeRepeatSlot[]
   repeat_user_fields?: TrendUserField[]
 }
-export async function fetchWan3PrimeRepeatPlan(sourceId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan> {
+export async function fetchWan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3PrimeRecipe>(sourceId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan<T>> {
   return wan3PostJson('repeat-plan', { source_feed_gen_id: sourceId }, signal)
 }
 
-export async function fetchWan3PrimeTrendPlan(trendId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan> {
+export async function fetchWan3PrimeTrendPlan<T extends WanTrendRecipe = Wan3PrimeRecipe>(trendId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan<T>> {
   return wan3PostJson('repeat-plan', { trend_id: trendId }, signal)
 }
 export async function fetchWan3PrimeTrendRecipe(taskId: string): Promise<{ ok: true; recipe: Wan3PrimeRecipe; slots: Array<Wan3PrimeRepeatSlot & { url: string }> }> {

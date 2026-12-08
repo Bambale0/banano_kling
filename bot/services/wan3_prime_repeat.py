@@ -161,7 +161,9 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
     plan = build_repeat_plan(source)
     ensure_repeat_model_available(actor, plan["recipe"]["model"])
     from bot.repeat_personalization import get_repeat_fields, personalization_allowed
-    if personalization_allowed(getattr(actor, "telegram_id", 0)):
+    from bot.services.happywan_preview import is_happywan_model
+
+    if not is_happywan_model(plan["recipe"]["model"]) and personalization_allowed(getattr(actor, "telegram_id", 0)):
         fields = await get_repeat_fields(source_id)
         if fields:
             from bot.repeat_personalization import assign_catalog_image_slots

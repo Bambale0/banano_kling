@@ -448,6 +448,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const applyFeedRemix = useCallback(async (item: FeedItem, isCurrent: () => boolean) => {
     if (item.gen_type === 'video') {
       const modelExists = state.videoModels.some((model) => model.id === item.model)
+      if (item.model === 'happywan' || item.model === 'happywan_prime') {
+        if (!isCurrent()) return
+        if (!modelExists) throw new Error('Модель этой публикации сейчас недоступна.')
+        setVideoPromptPreset({
+          title: 'Повторить HappyWan из ссылки', prompt: '', model: item.model,
+          scenario: 'video', ratio: item.aspect_ratio || '16:9', sourceFeedGenId: item.id,
+        })
+        setActiveTabState(2)
+        return
+      }
       const imageReferences = item.references_hidden ? [] : (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
       const videoReferences = item.references_hidden ? [] : (item.reference_videos || []).map((url, index) => feedReferenceToUploadedFile(url, index, 'video'))
       const scenario = imageReferences.length

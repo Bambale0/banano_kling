@@ -37,9 +37,14 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-/** Public WAN cards retain only this safe version marker; admin cards may carry a model. */
+export function isHappyWanTrendItem(trend: PromptItem): boolean {
+  return trend.generation_settings?.happywan_recipe === true
+    || trend.model === 'happywan' || trend.model === 'happywan_prime'
+}
+
+/** Public Wan cards retain only safe routing markers; admin cards may carry a model. */
 export function isWanTrendItem(trend: PromptItem): boolean {
-  return trend.generation_settings?.wan3_recipe_version === 1
+  return isHappyWanTrendItem(trend) || trend.generation_settings?.wan3_recipe_version === 1
     || trend.model === 'wan_3' || trend.model === 'wan_3_prime'
 }
 

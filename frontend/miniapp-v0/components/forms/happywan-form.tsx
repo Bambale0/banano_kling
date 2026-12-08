@@ -1,14 +1,14 @@
 'use client'
 
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { MediaField } from './wan3-prime-form'
 import {
-  generateHappyWan, quoteHappyWan, Wan3PrimeApiError, wan3SafeError,
+  fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateHappyWan, quoteHappyWan, Wan3PrimeApiError, wan3SafeError,
   type HappyWanDefaults, type HappyWanGenerateRequest, type HappyWanModel,
   type HappyWanRatio, type HappyWanRecipe, type HappyWanScenario,
-  type Wan3PrimeGenerateResponse, type Wan3PrimeQuoteResponse, type Wan3PrimeResolution,
+  type Wan3PrimeGenerateResponse, type Wan3PrimeQuoteResponse, type Wan3PrimeResolution, type Wan3PrimeRepeatPlan,
 } from '@/lib/wan3-prime-api'
 
 export function isHappyWanModel(value?: string | null): value is HappyWanModel {
@@ -45,16 +45,25 @@ function issueFor(recipe: HappyWanRecipe) {
 }
 
 interface Props {
-  model: HappyWanModel
+  model?: HappyWanModel
   credits: number
+  draftOnly?: boolean
+  disabled?: boolean
+  trendId?: number
+  publicationSourceId?: number
+  onDraftChange?: (draft: { recipe: HappyWanRecipe; issue: string | null; busy: boolean }) => void
   isAdmin?: boolean
   defaults?: HappyWanDefaults
-  modelSelector: ReactNode
+  modelSelector?: ReactNode
   onQueued?: (result: Wan3PrimeGenerateResponse) => void | Promise<void>
 }
 
-export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits, isAdmin }: Props) {
-  const [recipe, setRecipe] = useState(() => initialHappyWanRecipe(model, defaults))
+export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits, isAdmin, draftOnly, disabled, trendId, publicationSourceId, onDraftChange }: Props) {
+  const repeat = !draftOnly && Boolean(trendId || publicationSourceId)
+  const [recipe, setRecipe] = useState(() => initialHappyWanRecipe(model || 'happywan', defaults))
+  const [plan, setPlan] = useState<Wan3PrimeRepeatPlan<HappyWanRecipe> | null>(null)
+  const [planError, setPlanError] = useState('')
+  const [planRetry, setPlanRetry] = useState(0)
   const [pro, setPro] = useState(false)
   const [pending, setPending] = useState(0)
   const [uploadIssues, setUploadIssues] = useState<Record<string, boolean>>({})
@@ -73,9 +82,48 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   const quote = approved?.snapshot === snapshot ? approved.quote : null
   const unknown = attempted && (!result || result.status === 'unknown')
   const working = pending > 0 || quoting || sending
-  const locked = working || attempted
-  const issue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : issueFor(recipe)
-  const mediaMode = ['reference', 'edit', 'extend'].includes(recipe.scenario)
+  const locked = working || attempted || Boolean(disabled)
+  const uploadIssue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : ''
+  const issue = uploadIssue || (repeat
+    ? !plan || plan.slots.some(slot => slot.binding === 'upload' && !recipe.repeat_replacements?.[slot.key])
+      ? 'Загрузите файлы для всех заменяемых мест.' : ''
+    : issueFor(recipe))
+  const mediaMode = !repeat && ['reference', 'edit', 'extend'].includes(recipe.scenario)
+  useEffect(() => {
+    if (draftOnly) onDraftChange?.({ recipe, issue: issue || null, busy: working })
+  }, [draftOnly, issue, onDraftChange, recipe, working])
+  useEffect(() => {
+    if (!repeat) return
+    const controller = new AbortController()
+    setPlan(null)
+    setPlanError('')
+    const request = trendId ? fetchWan3PrimeTrendPlan<HappyWanRecipe>(trendId, controller.signal)
+      : fetchWan3PrimeRepeatPlan<HappyWanRecipe>(publicationSourceId!, controller.signal)
+    void request.then(value => {
+      if (controller.signal.aborted) return
+      const saved = value.recipe
+      if ((trendId ? value.trend_id !== trendId : value.source_feed_gen_id !== publicationSourceId)
+        || !isHappyWanModel(saved.model) || (model && saved.model !== model)
+        || !MODES.some(([mode]) => mode === saved.scenario) || !value.repeat_plan_hash
+        || value.slots.some(slot => slot.binding === 'choice' || slot.kind === 'link' || slot.kind === 'file')) {
+        setPlanError('Рецепт недоступен. Откройте исходную публикацию заново.')
+        return
+      }
+      // Only public output settings are read here. Fixed media and author
+      // instructions are compiled on the server after explicit confirmation.
+      setRecipe({
+        ...initialHappyWanRecipe(saved.model), scenario: saved.scenario,
+        resolution: saved.resolution, aspect_ratio: saved.aspect_ratio,
+        duration: saved.duration, audio: saved.audio,
+        ...(trendId ? { trend_id: trendId } : { source_feed_gen_id: publicationSourceId! }),
+        repeat_plan_hash: value.repeat_plan_hash, repeat_replacements: {},
+      })
+      setPlan(value)
+    }).catch(reason => {
+      if (!controller.signal.aborted) setPlanError(wan3SafeError(reason, 'Повтор недоступен. Попробуйте снова или попросите автора перепубликовать тренд.'))
+    })
+    return () => controller.abort()
+  }, [model, planRetry, publicationSourceId, repeat, trendId])
   const sourceMode = ['edit', 'extend'].includes(recipe.scenario)
   const onBusy = useCallback((delta: number) => setPending(n => Math.max(0, n + delta)), [])
   const onUploadIssue = useCallback((fieldId: string, blocked: boolean) => setUploadIssues(old => {
@@ -90,10 +138,10 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     setError('')
   }
   const selectMode = (mode: HappyWanScenario) => {
-    if (locked || mode === recipe.scenario) return
+    if (repeat || locked || mode === recipe.scenario) return
     drafts.current[recipe.scenario] = recipe
     const next = drafts.current[mode] || {
-      ...initialHappyWanRecipe(model, defaults), scenario: mode,
+      ...initialHappyWanRecipe(recipe.model, defaults), scenario: mode,
       prompt: recipe.prompt, resolution: recipe.resolution, audio: recipe.audio,
       aspect_ratio: mode === 'edit' || mode === 'extend' ? 'adaptive' as const : recipe.aspect_ratio,
       duration: mode === 'edit' ? -1 : recipe.duration,
@@ -104,7 +152,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     setError('')
   }
   const calculate = async () => {
-    if (issue || working || attempted || lock.current) return
+    if (draftOnly || disabled || issue || working || attempted || lock.current) return
     lock.current = true
     setQuoting(true)
     setError('')
@@ -120,7 +168,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     } finally { setQuoting(false); lock.current = false }
   }
   const launch = async () => {
-    if (lock.current || working || (!unknown && (!quote || issue || attempted))) return
+    if (draftOnly || disabled || lock.current || working || (!unknown && (!quote || issue || attempted))) return
     lock.current = true
     setSending(true)
     setError('')
@@ -145,21 +193,25 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     } finally { setSending(false); lock.current = false }
   }
   const mediaProps = {
-    disabled: locked, resetKey: recipe.scenario, blockFailedUploads: true,
+    disabled: locked, resetKey: recipe.scenario, blockFailedUploads: true, allowImport: !draftOnly && !repeat,
     onBusy, onUploadIssue, onError: setError,
   }
-  return <div className="min-w-0 space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))]" data-testid="happywan-form">
-    <fieldset className={CARD} disabled={working || unknown}><legend className="text-sm font-medium">Модель</legend>{modelSelector}</fieldset>
+  if (repeat && !plan) return <section className={CARD}>
+    {planError ? <><p role="alert">{planError}</p><Button type="button" onClick={() => setPlanRetry(n => n + 1)}>Повторить загрузку настроек</Button></>
+      : <p role="status">Загружаю настройки повтора HappyWan…</p>}
+  </section>
+  return <div className={`min-w-0 space-y-4 ${!draftOnly && !repeat ? 'pb-[calc(6rem+env(safe-area-inset-bottom))]' : ''}`} data-testid="happywan-form">
+    {modelSelector ? <fieldset className={CARD} disabled={working || unknown}><legend className="text-sm font-medium">Модель</legend>{modelSelector}</fieldset> : null}
     <section className={CARD}>
       <div className="flex items-start justify-between gap-2">
-        <div><h3 className="font-serif text-lg font-semibold">{model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
+        <div><h3 className="font-serif text-lg font-semibold">{recipe.model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
           <p className="mt-1 text-xs text-muted-foreground">Видео из ваших материалов · KIE</p></div>
         {isAdmin ? <span className="rounded-full border border-cyan/30 px-2 py-1 text-[10px] text-cyan">Админ</span> : null}
       </div>
-      <div className="grid grid-cols-2 gap-2" aria-label="Сложность редактора">
+      {!repeat ? <div className="grid grid-cols-2 gap-2" aria-label="Сложность редактора">
         <Button type="button" size="sm" variant={!pro ? 'default' : 'outline'} disabled={locked} onClick={() => setPro(false)}>Быстрый старт</Button>
         <Button type="button" size="sm" variant={pro ? 'default' : 'outline'} disabled={locked} onClick={() => setPro(true)}>PRO</Button>
-      </div>
+      </div> : null}
       <p className="text-xs leading-relaxed text-muted-foreground">Задача: {MODES.find(([mode]) => mode === recipe.scenario)?.[1]}. Добавьте материалы, опишите движение или изменения.</p>
       {pro ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="Режим HappyWan">
         {MODES.map(([mode, label]) => <button key={mode} type="button" disabled={locked} aria-pressed={recipe.scenario === mode} onClick={() => selectMode(mode)}
@@ -171,20 +223,37 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       <MediaField {...mediaProps} title={sourceMode ? 'Исходное видео' : 'Видео'} label="Добавить видео" prefix="Video" kind="video" limit={sourceMode ? 1 : 10} values={recipe.reference_video_urls} onChange={values => patch({ reference_video_urls: values })} hint="До 15 секунд на файл, суммарно до 45 секунд." />
       <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. До 15 секунд на файл." />
     </> : null}
-    {recipe.scenario === 'frames' ? <>
+    {!repeat && recipe.scenario === 'frames' ? <>
       <MediaField {...mediaProps} title="Начальный кадр" label="Загрузить первый кадр" prefix="Кадр " kind="image" limit={1} values={recipe.first_frame_url ? [recipe.first_frame_url] : []} onChange={values => patch({ first_frame_url: values[0] || null })} />
       <MediaField {...mediaProps} title="Конечный кадр" label="Загрузить последний кадр" prefix="Кадр " kind="image" limit={1} values={recipe.last_frame_url ? [recipe.last_frame_url] : []} onChange={values => patch({ last_frame_url: values[0] || null })} />
     </> : null}
+    {plan?.slots.map(slot => {
+      const label = slot.role === 'first_frame' ? 'Первый кадр' : slot.role === 'last_frame' ? 'Последний кадр'
+        : slot.role === 'source_video' ? 'Исходное видео' : `${{ image: 'Фото', video: 'Видео', audio: 'Аудио', file: 'Файл', link: 'Ссылка' }[slot.kind]} ${slot.index + 1}`
+      if (slot.binding === 'fixed') return <p key={slot.key} className={CARD}>{label}: материал автора</p>
+      if (slot.kind !== 'image' && slot.kind !== 'video' && slot.kind !== 'audio') return null
+      const url = recipe.repeat_replacements?.[slot.key]
+      return <MediaField {...mediaProps} key={slot.key} title={label} label={`Загрузить: ${label}`} prefix={label + ' '}
+        kind={slot.kind} limit={1} values={url ? [url] : []} onChange={values => {
+          setRecipe(old => {
+            const replacements = { ...old.repeat_replacements }
+            if (values[0]) replacements[slot.key] = values[0]
+            else delete replacements[slot.key]
+            return { ...old, repeat_replacements: replacements }
+          })
+          setError('')
+        }} />
+    })}
     <section className={CARD}>
-      <label className="text-sm font-semibold" htmlFor="happywan-prompt">Что должно происходить?</label>
-      <Textarea id="happywan-prompt" value={recipe.prompt} disabled={locked} maxLength={20000} onChange={event => patch({ prompt: event.target.value })} placeholder="Например: Image1 — плавно поверни камеру, сохрани лицо и одежду…" rows={4} />
+      <label className="text-sm font-semibold" htmlFor="happywan-prompt">{repeat ? 'Дополнительные изменения (необязательно)' : 'Что должно происходить?'}</label>
+      <Textarea id="happywan-prompt" value={recipe.prompt} disabled={locked} maxLength={20000} onChange={event => patch({ prompt: event.target.value })} placeholder={repeat ? 'Инструкция автора уже сохранена' : 'Например: Image1 — плавно поверни камеру, сохрани лицо и одежду…'} rows={4} />
       <div className="grid grid-cols-3 gap-2" aria-label="Разрешение">
         {RESOLUTIONS.map(value => <Button key={value} type="button" size="sm" disabled={locked} variant={recipe.resolution === value ? 'default' : 'outline'} onClick={() => patch({ resolution: value })}>{value}</Button>)}
       </div>
       <label className="block space-y-1 text-sm">Длительность: {recipe.duration === -1 ? 'Auto' : recipe.duration + ' сек.'}
         <input aria-label="Длительность HappyWan" className="w-full" type="range" min={2} max={45} value={recipe.duration === -1 ? 5 : recipe.duration} disabled={locked || recipe.duration === -1} onChange={event => patch({ duration: Number(event.target.value) })} />
       </label>
-      {pro || recipe.duration === -1 ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.duration === -1} disabled={locked || recipe.scenario === 'edit'} onChange={event => patch({ duration: event.target.checked ? -1 : 5 })} /> Автоматическая длительность</label> : null}
+      {pro || repeat || recipe.duration === -1 ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.duration === -1} disabled={locked || recipe.scenario === 'edit'} onChange={event => patch({ duration: event.target.checked ? -1 : 5 })} /> Автоматическая длительность</label> : null}
       <label className="block text-sm">Формат кадра
         <select className="mt-1 w-full rounded-lg border border-border bg-background p-2" value={recipe.aspect_ratio} disabled={locked || sourceMode} onChange={event => patch({ aspect_ratio: event.target.value as HappyWanRatio })}>
           {RATIOS.map(value => <option key={value} value={value}>{value === 'adaptive' ? 'Автоматически' : value}</option>)}
@@ -193,7 +262,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={recipe.audio} disabled={locked} onChange={event => patch({ audio: event.target.checked })} /> Генерировать звук</label>
       {pro ? <p className="text-xs text-muted-foreground">Формат MP4.</p> : null}
     </section>
-    <section className={CARD}>
+    {!draftOnly ? <section className={CARD}>
       <p className="text-sm font-medium">{isAdmin ? "Администратор · без списания бананов" : "Баланс: " + credits + " 🍌"}</p>
       <p className="text-xs text-muted-foreground">Сначала сервер проверит материалы и рассчитает стоимость.</p>
       {!attempted && issue ? <p role="status" className="text-xs text-muted-foreground">{issue}</p> : null}
@@ -209,6 +278,6 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       {attempted && !unknown ? <Button type="button" variant="outline" className="w-full" disabled={working} onClick={() => {
         frozen.current = null; setAttempted(false); setResult(null); setApproved(null); setError('')
       }}>Новая генерация</Button> : null}
-    </section>
+    </section> : error ? <p role="alert">{error}</p> : null}
   </div>
 }

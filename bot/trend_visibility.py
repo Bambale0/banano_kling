@@ -44,9 +44,13 @@ def public_trend_settings(prompt: Mapping[str, Any]) -> dict[str, Any]:
 
     public_settings: dict[str, Any] = {"kind": kind, "ratio": ratio}
     # Public routing discriminator only: model and executable recipe stay private.
+    model = str(prompt.get("model") or "").strip()
+    if kind == "video" and model in {"happywan", "happywan_prime"}:
+        # Even old incomplete cards use the locked, fail-closed repeat route.
+        public_settings["happywan_recipe"] = True
     if (
         kind == "video"
-        and str(prompt.get("model") or "").strip() in {"wan_3", "wan_3_prime"}
+        and model in {"wan_3", "wan_3_prime", "happywan", "happywan_prime"}
         and type(settings.get("wan3_recipe_version")) is int
         and settings["wan3_recipe_version"] == 1
     ):

@@ -403,7 +403,7 @@ export function VideoGeneratorForm({
   useEffect(() => {
     if (!promptPreset || appliedPromptPresetRef.current === promptPreset) return
     appliedPromptPresetRef.current = promptPreset
-    if ((promptPreset.model === 'wan_3_prime' || promptPreset.model === 'wan_3')) {
+    if (promptPreset.model === 'wan_3_prime' || promptPreset.model === 'wan_3' || isHappyWanModel(promptPreset.model)) {
       setWanOwnerTaskId(promptPreset.wan3OwnerTaskId)
       setWanRecipe(promptPreset.wan3Recipe)
       setWanPublicationSource(promptPreset.wan3OwnerTaskId ? null : promptPreset.sourceFeedGenId || null)
@@ -711,7 +711,7 @@ export function VideoGeneratorForm({
 
   if (isHappyWanModel(selectedModel)) {
     if (!visibleModels.some(item => item.id === selectedModel)) return null
-    return <HappyWanForm key={selectedModel} model={selectedModel} defaults={model?.happywan_defaults} onQueued={onWanQueued} credits={credits} isAdmin={isAdmin}
+    return <HappyWanForm key={selectedModel + ':' + (wanPublicationSource ?? 'composer')} model={selectedModel} publicationSourceId={wanPublicationSource || undefined} defaults={model?.happywan_defaults} onQueued={onWanQueued} credits={credits} isAdmin={isAdmin}
       modelSelector={<ModelSelect models={visibleModels.map(item => ({ id: item.id, label: item.label, description: item.description }))} value={selectedModel} onChange={handleModelChange}/>} />
   }
 
