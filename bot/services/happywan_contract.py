@@ -6,6 +6,8 @@ authenticated caller before a production submission.
 """
 from __future__ import annotations
 
+import re
+
 MODELS = frozenset({"happywan/video", "happywan/video-prime"})
 DEFAULT_SCENARIO = "reference"
 RATIOS = frozenset({"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"})
@@ -64,6 +66,12 @@ def build_request(*, model, scenario=DEFAULT_SCENARIO, prompt="", images=None,
             raise ValueError("Edit/extend requires one video and adaptive aspect ratio")
         if scenario == "edit" and duration != -1:
             raise ValueError("Edit requires automatic duration")
+    if scenario in {"edit", "extend"} and not prompt.strip():
+        raise ValueError("Edit/extend requires an instruction")
+    for match in re.finditer(r"\b(Image|Video|Audio)([0-9]+)\b", prompt, re.IGNORECASE):
+        field = f"reference_{match.group(1).lower()}_urls"
+        if not 1 <= int(match.group(2)) <= len(refs[field]):
+            raise ValueError("Prompt refers to missing reference media")
     wire = {
         "prompt": prompt.strip(),
         "reference_task_type": "auto" if scenario in {"text", "frames"} else scenario,

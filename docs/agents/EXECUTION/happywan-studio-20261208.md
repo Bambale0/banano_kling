@@ -24,3 +24,6 @@ Default on fresh entry/reset for both models: reference mode, quick presentation
 6. Admin-only provider smoke for both tiers, actual supplier usage reconciliation, review screenshots, all required CI gates, protected merge to tanyapi and exact SHA production smoke. No public activation or claims until these are complete.
 
 Status: initial contract slice only, no provider submissions, no admin UI/consumer UI wired yet.
+
+## 2026-12-08 — contract and pricing preflight
+CI on 80ccf6c failed Ruff I001 and C408; corrected both. Reproduced missing role and empty edit instruction as two failing offline tests; corrected request validation. Added pure immutable standard/Prime quote policy, separate rates, measured duration limits, Auto reservation and refund math, and fail-closed tariff handling. The half-credit rounding and fixed-duration settlement follow the existing WAN3 retail convention; explicit business approval/real provider reconciliation are required before wiring. Offline isolated unittest on SentinelX temporary directory passed 15 tests, no paid requests or production mutations. Runtime lifecycle, media ownership, admin publishing and consumer UI remain release blockers. No claim of production readiness.
