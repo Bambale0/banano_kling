@@ -1,4 +1,5 @@
-import { chromium } from 'playwright'
+import { mkdir } from 'node:fs/promises'
+import { chromium, webkit } from 'playwright'
 
 const baseUrl = process.env.PARTNER_BROWSER_URL || 'http://127.0.0.1:4173/mini-app/'
 const referralLink = 'https://t.me/example_bot?start=ref_BROWSERTEST'
@@ -37,7 +38,10 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
-const browser = await chromium.launch({ headless: true })
+const engine = process.env.PARTNER_BROWSER_ENGINE === 'webkit' ? 'webkit' : 'chromium'
+const browser = await (engine === 'webkit' ? webkit : chromium).launch({ headless: true })
+const screenshotDir = process.env.PARTNER_BROWSER_SCREENSHOTS
+if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
 const page = await browser.newPage({ viewport: { width: 430, height: 900 } })
 
 try {
@@ -185,7 +189,8 @@ try {
   await page.getByRole('button', { name: 'Покупки', exact: true }).click()
   await page.getByText('Покупатель второго уровня', { exact: true }).waitFor()
   await page.getByRole('button', { name: '2 линия', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('button[aria-pressed="true"]') !== null)
+  await page.getByRole('button', { name: '2 линия', exact: true, pressed: true }).waitFor()
+  assert(lastQuery.level === 2, 'Second-line filter was not requested')
   await page.getByRole('button', { name: 'Выплаты', exact: true }).click()
   await page.getByText('Заявка #W1', { exact: true }).waitFor()
   for (const width of [320, 390, 430, 1440]) {
@@ -194,6 +199,11 @@ try {
       const cabinet = document.querySelector('[data-slot="sheet-content"]')
       return cabinet && cabinet.scrollWidth <= cabinet.clientWidth + 2 && document.documentElement.scrollWidth <= window.innerWidth
     }), `Expanded cabinet overflows at ${width}px`)
+    if (screenshotDir) {
+      const cabinet = page.locator('[data-slot="sheet-content"]')
+      await cabinet.locator('[class*="overflow-y-auto"]').first().evaluate(node => { node.scrollTop = 0 })
+      await cabinet.screenshot({ path: screenshotDir + '/' + engine + '-' + width + '.png', animations: 'disabled' })
+    }
   }
   assert(applyCalls === 0, `Unexpected partner_apply calls: ${applyCalls}`)
   assert(overviewCalls >= 4, `Expected initial overview and refreshes, got ${overviewCalls}`)
