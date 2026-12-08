@@ -15,8 +15,7 @@ CREDIT_UNIT = Decimal("0.5")
 
 
 def _number(value, *, minimum, maximum):
-    if isinstance(value, bool):
-        raise ValueError("Boolean is not a numeric tariff or duration")
+    # Convert via string so booleans are rejected by Decimal as invalid numbers.
     try:
         number = Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
