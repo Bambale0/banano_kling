@@ -1,10 +1,11 @@
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from bot import database
 from bot import db as db_backend
-from bot.partner_dashboard import get_partner_dashboard
+from bot.partner_dashboard import _iso, get_partner_dashboard
 
 
 @pytest.mark.asyncio
@@ -57,8 +58,5 @@ async def test_dashboard_preserves_balance_and_flags_missing_history():
 
 
 def test_legacy_postgres_local_timestamp_is_converted_using_source_timezone():
-    from zoneinfo import ZoneInfo
-    from bot.partner_dashboard import _iso
-
     assert _iso("2026-07-01 21:30:00", ZoneInfo("Europe/London")) == "2026-07-01T20:30:00+00:00"
     assert _iso("bad legacy value", UTC) is None
