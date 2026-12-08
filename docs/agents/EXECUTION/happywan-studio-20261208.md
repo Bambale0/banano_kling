@@ -36,3 +36,6 @@ User requested visible only to admins. Both HappyWan models are advertised only 
 
 ## Mini App admin editor
 Separate HappyWan form uses existing NEUROMIX components, reference-first quick mode, PRO scenario disclosure, upload progress and role numbering, supported quality/ratio/duration/audio controls, explicit server preflight and frozen idempotency key on uncertain launch. Defensive frontend admin filter and backend independent authorization. Both models hidden from ordinary users. Mini App-only closed preview; full text Telegram composer, MOV, last-frame artifact and retail rollout remain deferred. Existing Telegram delivery is reused without public repeat/publish buttons.
+
+## Telegram text menu parity
+Added both models to authenticated admin Wan and All family menus with separate reference-first FSM, quick/PRO controls, trusted media storage, explicit quote/confirm, frozen idempotency key on uncertain launch and stale-callback fencing. Public menu unchanged. Corrected the failed full regression fixture: overlay HappyWan tariffs into a copy of the real tariff configuration rather than removing unrelated Seedream prices. Added Telegram admin/nonadmin and launch retry tests. Full CI and production verification still required.
