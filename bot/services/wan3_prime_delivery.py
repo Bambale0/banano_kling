@@ -124,9 +124,8 @@ async def _send_download_link(
 
 
 async def deliver_wan_result(bot: Any, record: dict[str, Any]) -> DeliveryOutcome:
-    from bot.services.wan3_models import wan3_model_spec
-
     from bot.services.happywan_preview import is_happywan_model
+    from bot.services.wan3_models import wan3_model_spec
 
     preview = is_happywan_model(record.get("provider_model"))
     label = wan3_model_spec(record.get("provider_model")).label

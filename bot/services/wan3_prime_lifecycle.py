@@ -391,7 +391,10 @@ class Wan3PrimeLifecycle:
         return rate, revision or f"{recipe.model}:{key}:{rate}", True
 
     def _quote_from_recipe(self, actor: Wan3PrimeActor, recipe: Wan3PrimeRecipe, *, tariff: str = "standard") -> Wan3PrimeQuote:
-        from bot.services.happywan_preview import is_happywan_model, require_preview_admin
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_preview_admin,
+        )
 
         if is_happywan_model(recipe.model):
             require_preview_admin(recipe.model, actor.is_admin)
@@ -464,10 +467,14 @@ class Wan3PrimeLifecycle:
         )
 
     async def _validated_recipe(self, actor: Wan3PrimeActor, body: dict[str, Any]) -> Wan3PrimeRecipe:
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_preview_admin,
+            validate_preview_recipe,
+        )
         from bot.services.wan3_prime_repeat import client_recipe, compile_repeat
 
         request = client_recipe(body)
-        from bot.services.happywan_preview import is_happywan_model, require_preview_admin, validate_preview_recipe
 
         if is_happywan_model(request.get("model")):
             require_preview_admin(request["model"], actor.is_admin)
@@ -476,6 +483,8 @@ class Wan3PrimeLifecycle:
                     request, probe=self.probe.for_actor(actor),
                     price_config=self.preset_manager.get_price_config(),
                 )
+            except Wan3PrimeValidationError:
+                raise
             except ValueError as exc:
                 raise Wan3PrimeValidationError(str(exc)) from exc
         if "repeat_user_values" in request:

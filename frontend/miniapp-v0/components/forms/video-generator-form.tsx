@@ -144,7 +144,7 @@ export function VideoGeneratorForm({
   onCheckPendingVideo,
 }: VideoGeneratorFormProps) {
   const formatPerSecondCost = (raw: number) => Number(raw.toFixed(2)).toString()
-  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id) && (isAdmin || !isHappyWanModel(item.id)))?.id || '')
+  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id) && (isAdmin || !isHappyWanModel(item.id)))?.id || models.find(item => isAdmin || !isHappyWanModel(item.id))?.id || '')
   const [selectedScenario, setSelectedScenario] = useState<ScenarioType>('text')
   const [selectedRatio, setSelectedRatio] = useState('16:9')
   const [selectedDuration, setSelectedDuration] = useState(5)
@@ -391,13 +391,13 @@ export function VideoGeneratorForm({
   useEffect(() => {
     const requestedModel = getStorageItem('miniapp_requested_video_model')
     const requestedScenario = getStorageItem('miniapp_requested_video_scenario')
-    if (requestedModel && models.some((item) => item.id === requestedModel)) {
+    if (requestedModel && (isAdmin || !isHappyWanModel(requestedModel)) && models.some((item) => item.id === requestedModel)) {
       setSelectedModel(requestedModel)
       if (requestedScenario) setSelectedScenario(requestedScenario as ScenarioType)
       removeStorageItem('miniapp_requested_video_model')
       removeStorageItem('miniapp_requested_video_scenario')
     }
-  }, [models])
+  }, [models, isAdmin])
 
   useEffect(() => {
     if (!promptPreset || appliedPromptPresetRef.current === promptPreset) return
@@ -424,7 +424,7 @@ export function VideoGeneratorForm({
     setVideoQuoteError('')
     setApprovedVideoQuote(null)
     setRepeatPending(getPendingVideoRepeat(promptPreset.sourceFeedGenId))
-    if (promptPreset.model && models.some((item) => item.id === promptPreset.model)) {
+    if (promptPreset.model && (isAdmin || !isHappyWanModel(promptPreset.model)) && models.some((item) => item.id === promptPreset.model)) {
       setSelectedModel(promptPreset.model)
     }
     if (promptPreset.scenario) {
@@ -461,7 +461,7 @@ export function VideoGeneratorForm({
     setVideoReferences(slots ? [] : promptPreset.initialVideoReferences || [])
     setAudioReference([])
     onPromptPresetConsumed?.()
-  }, [models, onPromptPresetConsumed, promptPreset])
+  }, [models, onPromptPresetConsumed, promptPreset, isAdmin])
 
   useEffect(() => {
     const syncPending = () => setRepeatPending(getPendingVideoRepeat(sourceFeedGenId))

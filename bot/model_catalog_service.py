@@ -41,7 +41,11 @@ def native_model_metadata(
     if is_admin:
         from bot.services.happywan_preview import admin_catalog_entries
 
-        happywan_entries = admin_catalog_entries(preset_manager.get_price_config())
+        # A malformed optional preview configuration must not break the existing catalogue.
+        try:
+            happywan_entries = admin_catalog_entries(preset_manager.get_price_config())
+        except (TypeError, ValueError):
+            happywan_entries = []
     return {
             "image_models": [
                 creator_tariff_display.price_image_model_metadata(

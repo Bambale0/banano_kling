@@ -147,7 +147,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued }: Props
     onBusy, onUploadIssue, onError: setError,
   }
   return <div className="min-w-0 space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))]" data-testid="happywan-form">
-    <section className={CARD}><h3 className="text-sm font-medium">Модель</h3>{modelSelector}</section>
+    <fieldset className={CARD} disabled={working || unknown}><legend className="text-sm font-medium">Модель</legend>{modelSelector}</fieldset>
     <section className={CARD}>
       <div className="flex items-start justify-between gap-2">
         <div><h3 className="font-serif text-lg font-semibold">{model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
