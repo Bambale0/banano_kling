@@ -293,6 +293,7 @@ async def test_telegram_iteropay_menu_is_admin_only(monkeypatch):
         markup = callback.message.edit_text.await_args.kwargs["reply_markup"]
         buttons = [button.callback_data for row in markup.inline_keyboard for button in row]
         assert ("it_test_menu_p100" in buttons) is expected
+        assert ("it_test_card_menu_p100" in buttons) is expected
         assert "buy_stars_p100" in buttons
 
 
@@ -437,3 +438,66 @@ async def test_iteropay_polling_worker_notifies_credited_owner_once(monkeypatch)
     await iteropay_worker.tick(bot)
     assert bot.send_message.await_count == 1
     assert lookup.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_iteropay_card_hosted_checkout_binding_and_receipt(monkeypatch):
+    from bot import iteropay_worker
+
+    monkeypatch.setattr(config, "ADMIN_IDS_STR", "77111")
+    monkeypatch.setenv("WEB_ITEROPAY_MODE", "test")
+    monkeypatch.setenv("ITEROPAY_TEST_KEY_ID", "dp_test_fake")
+    monkeypatch.setenv("ITEROPAY_TEST_SIGNING_SECRET", "dpsk_fake")
+    monkeypatch.delenv("ITEROPAY_TEST_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setattr(web_commerce.preset_manager, "get_package", lambda _: {
+        "id": "p100", "name": "Про", "price_rub": 1000, "credits": 100,
+    })
+    owner, _ = await account("77111", "telegram")
+    remote = {"id": "pin_card_demo", "type": "payin", "currency": "RUB",
+              "method": "card", "amount": "1000.00", "status": "pending", "livemode": False,
+              "pay_url": "https://pay.iteropay.com/pay/pin_card_demo"}
+
+    async def create(method, path, *, body, idempotency_key):
+        assert (method, path) == ("POST", "/v1/payins")
+        assert json.loads(body) == {
+            "external_id": idempotency_key, "amount": "1000.00", "currency": "RUB", "method": "card",
+        }
+        remote["external_id"] = idempotency_key
+        return remote.copy()
+
+    create_mock = AsyncMock(side_effect=create)
+    monkeypatch.setattr(IteroPay, "request", create_mock)
+    monkeypatch.setattr(IteroPay, "find_order", AsyncMock(side_effect=lambda _: remote.copy()))
+    key = "tg-iteropay-card1234"
+    assert (await web_commerce.create_telegram_sandbox_payment(77112, "p100", key, method="card")).status == 403
+    response = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key, method="card")
+    assert response.status == 200
+    data = json.loads(response.body)
+    assert data["method"] == "card"
+    assert data["payment_url"] == remote["pay_url"]
+    order_id = data["order_id"]
+    assert web_iteropay.is_sandbox_order(order_id)
+    assert len(("it_test_status_" + order_id).encode()) <= 64
+    assert (await web_commerce.create_telegram_sandbox_payment(77111, "p100", key, method="sbp")).status == 409
+    repeat = await web_commerce.create_telegram_sandbox_payment(77111, "p100", key, method="card")
+    assert json.loads(repeat.body)["order_id"] == order_id
+    assert create_mock.await_count == 1
+    assert (await web_commerce.create_telegram_sandbox_payment(77111, "p100", key, method="wallet")).status == 400
+    remote["status"] = "succeeded"
+    remote["method"] = "sbp"
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?", (order_id,))
+        await db.commit()
+    assert (await web_iteropay.reconcile_pending())[0]["action"] == "mismatch"
+    assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "0.0000"
+    remote["method"] = "card"
+    async with db_backend.connect() as db:
+        await db.execute("UPDATE web_payment_orders SET updated_at_epoch=0 WHERE order_id=?", (order_id,))
+        await db.commit()
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=321)))
+    await iteropay_worker.tick(bot)
+    assert (await WalletService("sandbox").snapshot(owner))["balance"]["available"] == "100.0000"
+    assert (await WalletService("live").snapshot(owner))["balance"]["available"] == "0.0000"
+    assert bot.send_message.await_count == 1
+    await iteropay_worker.tick(bot)
+    assert bot.send_message.await_count == 1
