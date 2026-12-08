@@ -430,7 +430,7 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
     from bot.services.preset_manager import preset_manager
 
     monkeypatch.setattr(wan3_prime, "_happywan_admin", lambda user_id: user_id == 101)
-    monkeypatch.setattr(preset_manager, "get_price_config", lambda: {})
+    monkeypatch.setattr(preset_manager, "get_price_config", dict)
     admin_menu = _advanced_video_models_keyboard(family="wan", is_admin=True)
     user_menu = _advanced_video_models_keyboard(family="wan", is_admin=False)
     assert f"happywan_open:{model}" in {button.callback_data for row in admin_menu.inline_keyboard for button in row}

@@ -1508,8 +1508,8 @@ def _happywan_change_mode(draft, mode):
     recipe = draft["recipe"]
     if mode == recipe["scenario"]:
         return
-    for field in _HAPPY_FIELDS.values():
-        recipe[field] = None if field.endswith("_url") else []
+    for media_field in _HAPPY_FIELDS.values():
+        recipe[media_field] = None if media_field.endswith("_url") else []
     recipe["scenario"] = mode
     if mode in {"edit", "extend"}:
         recipe["aspect_ratio"] = "adaptive"
@@ -1577,8 +1577,8 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                 elif action == "audio":
                     recipe["audio"] = not recipe["audio"]
                 elif action == "clear":
-                    for field in _HAPPY_FIELDS.values():
-                        recipe[field] = None if field.endswith("_url") else []
+                    for media_field in _HAPPY_FIELDS.values():
+                        recipe[media_field] = None if media_field.endswith("_url") else []
                     draft["media_order"] = {}
                 elif action.startswith("media:") and _happywan_media_allowed(recipe, action.split(":", 1)[1]):
                     draft["input_kind"] = action.split(":", 1)[1]
