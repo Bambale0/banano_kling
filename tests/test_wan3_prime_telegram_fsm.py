@@ -473,7 +473,10 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
 
 
 def test_happywan_family_replaces_veo_tab_but_preserves_existing_video_models(monkeypatch):
-    from bot.handlers.video_generation_compat import _advanced_video_models_keyboard, _video_model_page
+    from bot.handlers.video_generation_compat import (
+        _advanced_video_models_keyboard,
+        _video_model_page,
+    )
     from bot.services.preset_manager import preset_manager
 
     price = {"costs_reference": {"video_models": {
