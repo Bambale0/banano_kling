@@ -18,6 +18,7 @@ from bot import database
 from bot import db as db_backend
 from bot.services import preset_manager as preset_module
 from bot.services.generation_origin import generation_origin_from_context
+from bot.services.happywan_billing import HappyWanQuote
 from bot.services.wan3_billing import settlement_amounts
 from bot.services.wan3_models import wan3_model_spec, wan3_service_for_model
 from bot.services.wan3_prime_media import (
@@ -82,6 +83,7 @@ class Wan3PrimeQuote:
     admin_free: bool
     price_configured: bool
     safe_request: dict[str, Any]
+    happywan_quote: HappyWanQuote | None = None
 
     def as_response(self) -> dict[str, Any]:
         return {
@@ -102,6 +104,12 @@ class Wan3PrimeQuote:
             "reserve_credits": self.reserve_credits,
             "admin_free": self.admin_free,
             "price_configured": self.price_configured,
+            **({"happywan_tariff": {
+                "resolution": self.happywan_quote.resolution,
+                "input": str(self.happywan_quote.input_rate),
+                "input_seconds": str(self.happywan_quote.input_seconds),
+                "output": str(self.happywan_quote.output_rate),
+            }} if self.happywan_quote is not None else {}),
         }
 
 
@@ -395,30 +403,33 @@ class Wan3PrimeLifecycle:
         return rate, revision or f"{recipe.model}:{key}:{rate}", True
 
     def _quote_from_recipe(self, actor: Wan3PrimeActor, recipe: Wan3PrimeRecipe, *, tariff: str = "standard") -> Wan3PrimeQuote:
-        from bot.services.happywan_preview import (
-            is_happywan_model,
-            require_preview_admin,
-        )
+        from bot.services.happywan_preview import is_happywan_model
 
         if is_happywan_model(recipe.model):
-            require_preview_admin(recipe.model, actor.is_admin)
-            # This preview is admin-only and never mutates the retail wallet.
-            from bot.services.happywan_settings import quote_from_config
+            from bot.services.happywan_settings import is_public_enabled, quote_from_config
 
+            price_config = self.preset_manager.get_price_config()
+            if not actor.is_admin and not is_public_enabled(price_config, recipe.model):
+                raise PermissionError("HappyWan preview is restricted to administrators")
+            nominal = None
             try:
                 nominal = quote_from_config(
-                    self.preset_manager.get_price_config(), key=recipe.model,
+                    price_config, key=recipe.model,
                     resolution=recipe.resolution, duration=recipe.duration,
                     video_durations=[item.duration_seconds for item in recipe.media.get("reference_video_urls", [])],
                 )
                 rate, revision, configured = float(nominal.output_rate), nominal.revision, True
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                if not actor.is_admin:
+                    raise Wan3PrimeLifecycleError(
+                        "HappyWan rate is not configured", status=503, code="missing_rate",
+                    ) from exc
                 rate, revision, configured = 0.0, "happywan-admin-preview", False
             output = 45 if recipe.duration == -1 else recipe.duration
             fingerprint = recipe.fingerprint()
             quote_hash = uuid.uuid5(uuid.NAMESPACE_URL, _json_dumps({
                 "fingerprint": fingerprint, "input": recipe.prepared_input,
-                "revision": revision, "admin_preview": True,
+                "revision": revision, "admin_preview": actor.is_admin,
             })).hex
             return Wan3PrimeQuote(
                 quote_hash=quote_hash, recipe_fingerprint=fingerprint,
@@ -427,8 +438,10 @@ class Wan3PrimeLifecycle:
                 requested_output_seconds=None if recipe.duration == -1 else recipe.duration,
                 reserved_output_seconds=float(output),
                 billable_seconds_reserved=recipe.input_video_seconds + output,
-                reserve_credits=0.0, admin_free=True, price_configured=configured,
+                reserve_credits=float(nominal.reserve) if nominal is not None and not actor.is_admin else 0.0,
+                admin_free=actor.is_admin, price_configured=configured,
                 safe_request=recipe.safe_summary(),
+                happywan_quote=nominal if not actor.is_admin else None,
             )
         rate, revision, configured = self._rate_snapshot(recipe, actor, tariff=tariff)
         requested = None if recipe.duration == -1 else recipe.duration
@@ -1273,7 +1286,11 @@ class Wan3PrimeLifecycle:
         input_seconds = float(quote["input_video_seconds"])
         actual_billable = input_seconds + float(result_seconds)
         reserve = float(row["reserve_credits"] or 0)
-        charge, refund = settlement_amounts(quote, reserve, float(result_seconds))
+        try:
+            charge, refund = settlement_amounts(quote, reserve, float(result_seconds))
+        except ValueError:
+            await reject_invalid_result(row["internal_task_id"], local_path)
+            return False
         async with db_backend.connect(_database_path()) as db:
             db.row_factory = db_backend.Row
             await db.execute("BEGIN IMMEDIATE" if not _is_postgres() else "BEGIN")

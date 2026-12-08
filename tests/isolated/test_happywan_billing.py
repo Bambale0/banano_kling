@@ -3,6 +3,7 @@ import unittest
 from decimal import Decimal
 
 from bot.services.happywan_billing import build_quote, measured_seconds
+from bot.services.wan3_billing import settlement_amounts
 
 
 class HappyWanBillingTests(unittest.TestCase):
@@ -32,6 +33,22 @@ class HappyWanBillingTests(unittest.TestCase):
         quote = self.quote()
         self.rates["happywan/video"]["720P"]["output"] = "900"
         self.assertEqual(quote.settle_success("4.1"), (Decimal(18), Decimal(0)))
+
+    def test_paid_settlement_uses_stored_prime_tariff(self):
+        quote = {
+            "provider_model": "happywan/video-prime",
+            "requested_output_seconds": None,
+            "input_video_seconds": 4,
+            "rate_revision": "r1",
+            "happywan_tariff": {"resolution": "720P", "input": "1", "input_seconds": "4", "output": "3"},
+        }
+        self.assertEqual(settlement_amounts(quote, 139, 5.1), (19.5, 119.5))
+        with self.assertRaises(ValueError):
+            settlement_amounts(quote, 140, 5.1)
+        with self.assertRaises(ValueError):
+            settlement_amounts(quote, 139, 46)
+        quote["requested_output_seconds"] = 5
+        self.assertEqual(settlement_amounts(quote, 19, 4.1), (19, 0))
 
     def test_missing_rate_fails_closed(self):
         del self.rates["happywan/video-prime"]["720P"]["input"]
