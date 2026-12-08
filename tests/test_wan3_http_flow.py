@@ -362,3 +362,84 @@ async def test_happywan_public_quote_changes_and_atomic_failure_refund(model, pr
         outcome = await lifecycle.status(actor, accepted["task_id"])
         assert outcome["refunded_credits"] == 8 and outcome["charged_credits"] == 0
     assert await balance(actor.user_id) == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,creator_rate,ordinary_rate", [
+    ("happywan", 2, 5),
+    ("happywan_prime", 3, 6),
+])
+async def test_happywan_signed_creator_membership_and_stale_quote(model, creator_rate, ordinary_rate, monkeypatch, tmp_path):
+    from copy import deepcopy
+
+    from PIL import Image
+
+    from bot.creator_tariff import creator_tariff_status
+    from bot.creator_tariff_membership import set_creator_tariff_membership
+    from bot.services.preset_manager import preset_manager
+    from bot.services.wan3_prime_storage import wan3_prime_storage
+
+    monkeypatch.chdir(tmp_path)
+    actor = await user_actor(500, telegram_id=971284194)
+    admin = 999999999
+    monkeypatch.setattr(config, "is_admin", lambda uid: uid == admin)
+    monkeypatch.setattr(config, "STATIC_BASE_URL", "https://owned.test")
+    price = deepcopy(preset_manager.get_price_config())
+    required = creator_tariff_status()["required_qualities"]
+    price["creator_tariff"] = {"enabled": True, "video_models": {
+        key: {"quality_costs": {quality: 2 for quality in qualities}}
+        for key, qualities in required.items()
+    }, "happywan_rates": {model: {"480P": {"output": creator_rate}}}}
+    price.setdefault("costs_reference", {}).setdefault("video_models", {})[model] = {
+        "public_enabled": True, "billing_rates": {
+            quality: ({"input": 1, "output": ordinary_rate} if model == "happywan_prime" else {"output": ordinary_rate})
+            for quality in ("480P", "720P", "1080P")
+        }
+    }
+    monkeypatch.setattr(preset_manager, "_price_config", price)
+    path = tmp_path / "source.jpg"
+    Image.new("RGB", (640, 480), (20, 40, 60)).save(path)
+    uploaded = await wan3_prime_storage.save_owned_file(
+        actor, kind="image", filename="source.jpg", path=path, content_type="image/jpeg",
+    )
+    provider = Provider()
+    lifecycle = Wan3PrimeLifecycle(preset_manager=preset_manager, transport=provider)
+    app = web.Application()
+    app["wan3_prime_lifecycle"] = lifecycle
+    for route, handler in [("quote", api._quote_route), ("generate", api._launch_route)]:
+        app.router.add_post("/" + route, api._http_boundary(handler))
+    recipe = {"model": model, "reference_image_urls": [uploaded["url"]],
+              "prompt": "Animate Image1", "resolution": "480P", "duration": 2}
+    auth = {"init_data": signed_user(actor.telegram_id)}
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/quote", json={**auth, "recipe": recipe, "tariff": "creator"})
+        assert response.status == 200, await response.text()
+        assert (await response.json())["reserve_cost"] == ordinary_rate * 2
+        await set_creator_tariff_membership(admin, actor.telegram_id, True)
+        response = await client.post("/quote", json={**auth, "recipe": recipe})
+        assert response.status == 200, await response.text()
+        quote = await response.json()
+        assert quote["reserve_cost"] == creator_rate * 2
+        payload = {**auth, "recipe": recipe, "quote_hash": quote["quote_hash"], "idempotency_key": "creator-happywan"}
+        await set_creator_tariff_membership(admin, actor.telegram_id, False)
+        stale = await client.post("/generate", json=payload)
+        assert stale.status == 409, await stale.text()
+        assert await balance(actor.user_id) == 500 and provider.creates == 0
+        await set_creator_tariff_membership(admin, actor.telegram_id, True)
+        first = await client.post("/generate", json=payload)
+        assert first.status == 200, await first.text()
+        accepted = await first.json()
+        assert accepted["status"] == "accepted"
+        assert await balance(actor.user_id) == 500 - creator_rate * 2
+        price["creator_tariff"]["happywan_rates"][model]["480P"]["output"] = 99
+        await set_creator_tariff_membership(admin, actor.telegram_id, False)
+        replay = await client.post("/generate", json=payload)
+        assert replay.status == 200 and (await replay.json())["task_id"] == accepted["task_id"]
+        assert provider.creates == 1
+        provider.statuses["provider_1"] = {"taskId": "provider_1", "model": provider.recipe.provider_model,
+                                         "state": "fail", "failCode": "synthetic"}
+        assert await lifecycle.reconcile_once(provider_task_id="provider_1") == 1
+        assert await lifecycle.reconcile_once(provider_task_id="provider_1") == 0
+        outcome = await lifecycle.status(actor, accepted["task_id"])
+        assert outcome["refunded_credits"] == creator_rate * 2
+    assert await balance(actor.user_id) == 500

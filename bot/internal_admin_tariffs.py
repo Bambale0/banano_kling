@@ -194,6 +194,16 @@ def _validate_tariff_config(config: dict[str, Any]) -> None:
             except (TypeError, ValueError) as exc:
                 raise CommandValidationError(str(exc)) from exc
 
+    # Creator HappyWan rates are optional and cannot enable a public model.
+    creator = config.get("creator_tariff", {})
+    if isinstance(creator, dict) and "happywan_rates" in creator:
+        from bot.services.happywan_settings import validate_creator_rates
+
+        try:
+            validate_creator_rates(creator["happywan_rates"])
+        except (TypeError, ValueError) as exc:
+            raise CommandValidationError(str(exc)) from exc
+
     # Optional catalog prices remain validated even while Astro billing is disabled.
     try:
         validate_astro_service_prices(config)

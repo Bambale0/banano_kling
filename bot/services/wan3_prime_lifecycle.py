@@ -415,6 +415,7 @@ class Wan3PrimeLifecycle:
                     price_config, key=recipe.model,
                     resolution=recipe.resolution, duration=recipe.duration,
                     video_durations=[item.duration_seconds for item in recipe.media.get("reference_video_urls", [])],
+                    tariff=tariff,
                 )
                 rate, revision, configured = float(nominal.output_rate), nominal.revision, True
             except (TypeError, ValueError) as exc:

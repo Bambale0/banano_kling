@@ -430,3 +430,21 @@ async def test_creator_genjutsu_shortcut_shows_light_and_legacy(editor):
     after_save = submitted.answer.await_args.args[0]
     assert 'Genjutsu Light · Object Swap' in after_save
     assert 'Seedance 2.0' not in after_save
+
+@pytest.mark.asyncio
+async def test_happywan_creator_editor_separate_rates_preserves_ordinary_prices(editor):
+    state, cb, writes, before = editor
+    await admin.open_creator_tariff(cb, state)
+    await click(state, cb, "happywan_prices")
+    text = cb.message.edit_text.await_args.args[0]
+    assert "HappyWan · 480P · видео" in text
+    assert "HappyWan Prime · 1080P · вход" in text
+    assert "HappyWan Prime · 1080P · выход" in text
+    markup = cb.message.edit_text.await_args.kwargs["reply_markup"]
+    assert all(len(button.callback_data.encode()) <= 64 for row in markup.inline_keyboard for button in row)
+    await click(state, cb, "rate", "happywan_prime", "720P_input")
+    await admin.creator_tariff_message(message("1,25"), state)
+    assert len(writes) == 1
+    assert {key: value for key, value in writes[0].items() if key != "creator_tariff"} == before
+    assert writes[0]["creator_tariff"]["happywan_rates"] == {"happywan_prime": {"720P": {"input": "1.25"}}}
+    assert not writes[0]["creator_tariff"]["enabled"]

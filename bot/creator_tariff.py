@@ -16,6 +16,7 @@ from typing import Any
 
 from bot.config import config
 from bot.model_capabilities import get_video_capability
+from bot.services.happywan_settings import validate_creator_rates
 from bot.services.preset_manager import preset_manager
 from bot.video_reference_policy import (
     apply_video_reference_cost,
@@ -186,6 +187,12 @@ def _parse_config(raw: Any) -> tuple[dict[str, Any], list[str], list[str]]:
                     invalid.append(f"{model}: цена референса недоступна")
                 clean_image_models[model] = clean_entry
         normalized["image_models"] = clean_image_models
+
+    if 'happywan_rates' in raw:
+        try:
+            normalized['happywan_rates'] = validate_creator_rates(raw['happywan_rates'])
+        except (TypeError, ValueError) as exc:
+            invalid.append(f'HappyWan Creator: {exc}')
 
     if 'genjutsu' in raw:
         block = raw['genjutsu']
