@@ -71,6 +71,8 @@ def _video_model_page(family: str = "all", page: int = 0, *, is_admin: bool = Fa
     if family not in groups:
         family = "all"
     models = tuple(key for key in groups[family] if key in VIDEO_MODEL_CAPABILITIES)
+    if is_admin and family in {"all", "wan"}:
+        models = (*models, "happywan", "happywan_prime") if family == "wan" else ("happywan", "happywan_prime", *models)
     if (is_admin or kling4_public_enabled()) and family in {"all", "kling"}:
         models = ("kling_4", *models)
     pages = max(1, (len(models) + VIDEO_MODEL_PAGE_SIZE - 1) // VIDEO_MODEL_PAGE_SIZE)
@@ -95,6 +97,12 @@ def _advanced_video_models_keyboard(
     for offset in range(0, len(tabs), 3):
         builder.row(*tabs[offset:offset + 3])
     for model_key in model_keys:
+        if model_key in {"happywan", "happywan_prime"}:
+            label = "HappyWan Prime" if model_key == "happywan_prime" else "HappyWan"
+            builder.row(types.InlineKeyboardButton(
+                text=f"🧪 {label}", callback_data=f"happywan_open:{model_key}",
+            ))
+            continue
         if model_key == "kling_4":
             prefix = "✅ " if selected == model_key else ""
             builder.row(types.InlineKeyboardButton(

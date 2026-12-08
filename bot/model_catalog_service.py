@@ -37,6 +37,15 @@ def native_model_metadata(
     from bot.kling4_api import catalog_entry as official_kling4_catalog
     kling4_catalog_entry = kling4_entry or official_kling4_catalog
     public_flag = kling4_public or miniapp.kling4_public_enabled
+    happywan_entries = []
+    if is_admin:
+        from bot.services.happywan_preview import admin_catalog_entries
+
+        # A malformed optional preview configuration must not break the existing catalogue.
+        try:
+            happywan_entries = admin_catalog_entries(preset_manager.get_price_config())
+        except (TypeError, ValueError):
+            happywan_entries = []
     return {
             "image_models": [
                 creator_tariff_display.price_image_model_metadata(
@@ -75,7 +84,7 @@ def native_model_metadata(
                 [kling4_catalog_entry()]
                 if is_admin or public_flag()
                 else []
-            )
+            ) + happywan_entries
     }
 
 

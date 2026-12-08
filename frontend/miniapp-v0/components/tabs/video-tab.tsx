@@ -274,7 +274,7 @@ export function VideoTab() {
               // Keep the composer and its idempotency key mounted, especially
               // when provider acknowledgement is still unknown.
               addTask({ task_id: result.internal_task_id, type: 'video', model: result.model || 'wan_3_prime',
-                model_label: result.model === 'wan_3' ? 'Wan 3.0 Video' : 'Wan 3.0 Video Prime', aspect_ratio: 'adaptive',
+                model_label: result.model === 'happywan' ? 'HappyWan' : result.model === 'happywan_prime' ? 'HappyWan Prime' : result.model === 'wan_3' ? 'Wan 3.0 Video' : 'Wan 3.0 Video Prime', aspect_ratio: 'adaptive',
                 status: result.status === 'done' ? 'completed' : result.status === 'failed' ? 'failed' : 'pending',
                 created_at: new Date().toISOString(), prompt_preview: '', cost: result.reserve_cost })
             }}

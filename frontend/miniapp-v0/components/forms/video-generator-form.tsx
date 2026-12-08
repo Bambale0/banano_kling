@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { ModelSelect } from './model-select'
 import { Wan3PrimeForm } from './wan3-prime-form'
+import { HappyWanForm, isHappyWanModel } from './happywan-form'
 import { Kling4Form } from './kling4-form'
 import type { Wan3PrimeGenerateResponse, Wan3PrimeRecipe } from '@/lib/wan3-prime-api'
 import { RatioSelect } from './ratio-select'
@@ -143,7 +144,7 @@ export function VideoGeneratorForm({
   onCheckPendingVideo,
 }: VideoGeneratorFormProps) {
   const formatPerSecondCost = (raw: number) => Number(raw.toFixed(2)).toString()
-  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id))?.id || models[0]?.id || '')
+  const [selectedModel, setSelectedModel] = useState(models.find((item) => !['motion_control', 'motion_control_v26', 'motion_control_v30'].includes(item.id) && (isAdmin || !isHappyWanModel(item.id)))?.id || models.find(item => isAdmin || !isHappyWanModel(item.id))?.id || '')
   const [selectedScenario, setSelectedScenario] = useState<ScenarioType>('text')
   const [selectedRatio, setSelectedRatio] = useState('16:9')
   const [selectedDuration, setSelectedDuration] = useState(5)
@@ -207,15 +208,15 @@ export function VideoGeneratorForm({
   const [audioReference, setAudioReference] = useState<UploadedFile[]>([])
 
   const regularVideoModels = useMemo(
-    () => models.filter((item) => !HIDDEN_FROM_COMMON_VIDEO_LIST.has(item.id)),
-    [models]
+    () => models.filter((item) => !HIDDEN_FROM_COMMON_VIDEO_LIST.has(item.id) && (isAdmin || !isHappyWanModel(item.id))),
+    [models, isAdmin]
   )
   const requestedServiceModel = useMemo(
     () =>
       HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel)
-        ? models.filter((item) => item.id === selectedModel)
+        ? models.filter((item) => item.id === selectedModel && (isAdmin || !isHappyWanModel(item.id)))
         : [],
-    [models, selectedModel]
+    [models, selectedModel, isAdmin]
   )
   const visibleModels = useMemo(
     () =>
@@ -390,13 +391,13 @@ export function VideoGeneratorForm({
   useEffect(() => {
     const requestedModel = getStorageItem('miniapp_requested_video_model')
     const requestedScenario = getStorageItem('miniapp_requested_video_scenario')
-    if (requestedModel && models.some((item) => item.id === requestedModel)) {
+    if (requestedModel && (isAdmin || !isHappyWanModel(requestedModel)) && models.some((item) => item.id === requestedModel)) {
       setSelectedModel(requestedModel)
       if (requestedScenario) setSelectedScenario(requestedScenario as ScenarioType)
       removeStorageItem('miniapp_requested_video_model')
       removeStorageItem('miniapp_requested_video_scenario')
     }
-  }, [models])
+  }, [models, isAdmin])
 
   useEffect(() => {
     if (!promptPreset || appliedPromptPresetRef.current === promptPreset) return
@@ -423,7 +424,7 @@ export function VideoGeneratorForm({
     setVideoQuoteError('')
     setApprovedVideoQuote(null)
     setRepeatPending(getPendingVideoRepeat(promptPreset.sourceFeedGenId))
-    if (promptPreset.model && models.some((item) => item.id === promptPreset.model)) {
+    if (promptPreset.model && (isAdmin || !isHappyWanModel(promptPreset.model)) && models.some((item) => item.id === promptPreset.model)) {
       setSelectedModel(promptPreset.model)
     }
     if (promptPreset.scenario) {
@@ -460,7 +461,7 @@ export function VideoGeneratorForm({
     setVideoReferences(slots ? [] : promptPreset.initialVideoReferences || [])
     setAudioReference([])
     onPromptPresetConsumed?.()
-  }, [models, onPromptPresetConsumed, promptPreset])
+  }, [models, onPromptPresetConsumed, promptPreset, isAdmin])
 
   useEffect(() => {
     const syncPending = () => setRepeatPending(getPendingVideoRepeat(sourceFeedGenId))
@@ -471,11 +472,11 @@ export function VideoGeneratorForm({
 
   // selected model is hidden motion: switch to first visible video model
   useEffect(() => {
-    if (HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel)) {
+    if (HIDDEN_FROM_COMMON_VIDEO_LIST.has(selectedModel) || (isHappyWanModel(selectedModel) && !isAdmin)) {
       const nextModel = visibleModels[0]
       if (nextModel) setSelectedModel(nextModel.id)
     }
-  }, [selectedModel, visibleModels])
+  }, [selectedModel, visibleModels, isAdmin])
 
   // Reset scenario if not supported
   useEffect(() => {
@@ -530,6 +531,7 @@ export function VideoGeneratorForm({
   }, [model, grokMode, grokResolution, veoGenerationType, veoResolution, omniResolution, omniBaseVoice])
 
   const handleModelChange = (modelId: string) => {
+    if (isHappyWanModel(modelId) && !isAdmin) return
     if (modelId !== selectedModel) {
       setWanOwnerTaskId(undefined)
       setWanRecipe(undefined)
@@ -706,6 +708,12 @@ export function VideoGeneratorForm({
     setWanLastFrame([])
   }
 
+  if (isHappyWanModel(selectedModel)) {
+    if (!isAdmin || !visibleModels.some(item => item.id === selectedModel)) return null
+    return <HappyWanForm key={selectedModel} model={selectedModel} defaults={model?.happywan_defaults} onQueued={onWanQueued}
+      modelSelector={<ModelSelect models={visibleModels.map(item => ({ id: item.id, label: item.label, description: item.description }))} value={selectedModel} onChange={handleModelChange}/>} />
+  }
+
   if (selectedModel === 'kling_4') return <Kling4Form credits={credits} isAdmin={isAdmin} modelSelector={<ModelSelect models={visibleModels.map(item => ({ id: item.id, label: item.label, description: item.description }))} value={selectedModel} onChange={handleModelChange}/>} />
 
   if (isWanPrime) return <Wan3PrimeForm
@@ -716,7 +724,7 @@ export function VideoGeneratorForm({
     publicationSourceId={wanPublicationSource}
     modelSelector={<ModelSelect models={visibleModels.map(item => ({
       id: item.id, label: item.label, description: item.description,
-      cost: (item.id === 'wan_3_prime' || item.id === 'wan_3' || item.id === 'kling_4') ? undefined : getVideoModelPerSecondCost(item, 5, qualityForModel(item)),
+      cost: (item.id === 'wan_3_prime' || item.id === 'wan_3' || item.id === 'kling_4' || isHappyWanModel(item.id)) ? undefined : getVideoModelPerSecondCost(item, 5, qualityForModel(item)),
     }))} value={selectedModel} onChange={handleModelChange} />}
   />
 
@@ -737,7 +745,7 @@ export function VideoGeneratorForm({
                     ? m.omni_character_cost ?? 5
                     : requiresDurationQuote && m.id === selectedModel
                       ? baseCost / Math.max(selectedDuration, 1)
-                      : m.id === 'kling_4' ? undefined : getVideoModelPerSecondCost(m, selectedDuration, qualityForModel(m), m.id === selectedModel ? repeatCostMultiplier : 1),
+                      : m.id === 'kling_4' || isHappyWanModel(m.id) ? undefined : getVideoModelPerSecondCost(m, selectedDuration, qualityForModel(m), m.id === selectedModel ? repeatCostMultiplier : 1),
             }))}
             value={selectedModel}
             onChange={handleModelChange}

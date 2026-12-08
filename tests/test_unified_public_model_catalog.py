@@ -143,3 +143,25 @@ def test_shared_native_catalog_remains_byte_for_byte_equal_to_prior_model_metada
     ]
     assert native["image_models"] == images
     assert native["video_models"][:len(videos)] == videos
+
+
+
+def test_happywan_preview_not_in_public_catalog_even_with_enabled_prices(monkeypatch):
+    qualities = ("480P", "720P", "1080P")
+    from copy import deepcopy
+
+    config = deepcopy(miniapp.preset_manager.get_price_config())
+    config.setdefault("costs_reference", {}).setdefault("video_models", {}).update({
+        "happywan": {"public_enabled": True, "billing_rates": {
+            quality: {"output": 1} for quality in qualities}},
+        "happywan_prime": {"public_enabled": True, "billing_rates": {
+            quality: {"input": 1, "output": 2} for quality in qualities}},
+    })
+    monkeypatch.setattr(miniapp.preset_manager, "get_price_config", lambda: deepcopy(config))
+    models = {"happywan", "happywan_prime"}
+    public = native_model_metadata(tariff="standard", is_admin=False)
+    admin = native_model_metadata(tariff="standard", is_admin=True)
+    browser = public_browser_catalog()
+    assert not models.intersection(row["id"] for row in public["video_models"])
+    assert not models.intersection(row["id"] for row in browser["video_models"])
+    assert models.issubset(row["id"] for row in admin["video_models"])

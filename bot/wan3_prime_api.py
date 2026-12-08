@@ -126,6 +126,10 @@ def _quote_response(quote) -> dict[str, Any]:
         notice = 'Цена фиксируется за входное видео и выбранную длительность результата. ' + notice
     if auto:
         notice = 'Auto резервирует максимум 30 суммарных видеосекунд; неиспользованная часть возвращается после проверки результата. ' + notice
+    from bot.services.happywan_preview import is_happywan_model
+
+    if is_happywan_model(model.key):
+        notice = "Закрытый тест администратора. Бананы не списываются. " + notice
     return {
         "ok": True,
         "quote_hash": quote.quote_hash,

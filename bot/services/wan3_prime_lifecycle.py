@@ -117,7 +117,19 @@ class LazyWan3PrimeTransport:
             self._service = wan3_prime_service
         return self._service
 
-    async def create_task(self, recipe: Wan3PrimeRecipe, *, callback_url: str | None) -> dict[str, Any]:
+    async def create_task(
+        self, recipe: Wan3PrimeRecipe, *, callback_url: str | None, persist_input=None,
+    ) -> dict[str, Any]:
+        from bot.services.happywan_preview import is_happywan_model
+
+        if is_happywan_model(recipe.model):
+            from bot.services.happywan_transport import submit_happywan
+
+            if not recipe.prepared_input:
+                raise Wan3PrimeValidationError("Provider input was not validated")
+            return await submit_happywan(
+                recipe.provider_model, recipe.prepared_input, callback_url=callback_url, persist_input=persist_input,
+            )
         if recipe.model == WAN3_MODEL_KEY:
             service = self._get_service()
         else:
@@ -383,6 +395,41 @@ class Wan3PrimeLifecycle:
         return rate, revision or f"{recipe.model}:{key}:{rate}", True
 
     def _quote_from_recipe(self, actor: Wan3PrimeActor, recipe: Wan3PrimeRecipe, *, tariff: str = "standard") -> Wan3PrimeQuote:
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_preview_admin,
+        )
+
+        if is_happywan_model(recipe.model):
+            require_preview_admin(recipe.model, actor.is_admin)
+            # This preview is admin-only and never mutates the retail wallet.
+            from bot.services.happywan_settings import quote_from_config
+
+            try:
+                nominal = quote_from_config(
+                    self.preset_manager.get_price_config(), key=recipe.model,
+                    resolution=recipe.resolution, duration=recipe.duration,
+                    video_durations=[item.duration_seconds for item in recipe.media.get("reference_video_urls", [])],
+                )
+                rate, revision, configured = float(nominal.output_rate), nominal.revision, True
+            except (TypeError, ValueError):
+                rate, revision, configured = 0.0, "happywan-admin-preview", False
+            output = 45 if recipe.duration == -1 else recipe.duration
+            fingerprint = recipe.fingerprint()
+            quote_hash = uuid.uuid5(uuid.NAMESPACE_URL, _json_dumps({
+                "fingerprint": fingerprint, "input": recipe.prepared_input,
+                "revision": revision, "admin_preview": True,
+            })).hex
+            return Wan3PrimeQuote(
+                quote_hash=quote_hash, recipe_fingerprint=fingerprint,
+                rate_per_second=rate, rate_revision=revision,
+                input_video_seconds=recipe.input_video_seconds,
+                requested_output_seconds=None if recipe.duration == -1 else recipe.duration,
+                reserved_output_seconds=float(output),
+                billable_seconds_reserved=recipe.input_video_seconds + output,
+                reserve_credits=0.0, admin_free=True, price_configured=configured,
+                safe_request=recipe.safe_summary(),
+            )
         rate, revision, configured = self._rate_snapshot(recipe, actor, tariff=tariff)
         requested = None if recipe.duration == -1 else recipe.duration
         if recipe.duration == -1:
@@ -424,9 +471,26 @@ class Wan3PrimeLifecycle:
         )
 
     async def _validated_recipe(self, actor: Wan3PrimeActor, body: dict[str, Any]) -> Wan3PrimeRecipe:
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_preview_admin,
+            validate_preview_recipe,
+        )
         from bot.services.wan3_prime_repeat import client_recipe, compile_repeat
 
         request = client_recipe(body)
+
+        if is_happywan_model(request.get("model")):
+            require_preview_admin(request["model"], actor.is_admin)
+            try:
+                return await validate_preview_recipe(
+                    request, probe=self.probe.for_actor(actor),
+                    price_config=self.preset_manager.get_price_config(),
+                )
+            except Wan3PrimeValidationError:
+                raise
+            except ValueError as exc:
+                raise Wan3PrimeValidationError(str(exc)) from exc
         if "repeat_user_values" in request:
             from bot.repeat_personalization import personalization_allowed
             if not personalization_allowed(actor.telegram_id):
@@ -497,6 +561,9 @@ class Wan3PrimeLifecycle:
         quote: Wan3PrimeQuote | dict[str, Any] | None,
         idempotency_key: str,
     ) -> dict[str, Any]:
+        from bot.services.happywan_preview import require_preview_admin
+
+        require_preview_admin(body.get("model") or body.get("v_model"), actor.is_admin)
         await self.init_schema()
         key = str(idempotency_key or "").strip()
         if not key or len(key) > 200:
@@ -678,8 +745,23 @@ class Wan3PrimeLifecycle:
 
         callback_url = self._callback_url(internal_task_id, nonce)
         logger.info('Wan3 submit: task_id=%s model=%s scenario=%s reserve=%s', internal_task_id, recipe.model, recipe.scenario, server_quote.reserve_credits)
+        async def persist_input(wire: dict[str, Any]) -> None:
+            summary = {**server_quote.safe_request, "prepared_input": wire}
+            async with db_backend.connect(_database_path()) as db:
+                updated = await db.execute(
+                    "UPDATE wan3_prime_intents SET request_summary = ? "
+                    "WHERE internal_task_id = ? AND status = 'submitting' AND lease_until > CURRENT_TIMESTAMP",
+                    (_json_dumps(summary), internal_task_id),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("Submission lease expired before the provider request")
+                await db.commit()
+
         try:
-            result = await self.transport.create_task(recipe, callback_url=callback_url)
+            if type(self.transport) is LazyWan3PrimeTransport:
+                result = await self.transport.create_task(recipe, callback_url=callback_url, persist_input=persist_input)
+            else:
+                result = await self.transport.create_task(recipe, callback_url=callback_url)
         except asyncio.CancelledError:
             await asyncio.shield(self._mark_unknown(internal_task_id, 'submission_interrupted', 'Submission interrupted'))
             raise
