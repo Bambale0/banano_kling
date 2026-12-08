@@ -2,33 +2,36 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Wan3PrimeForm, type Wan3DraftState } from '@/components/forms/wan3-prime-form'
-import type { Wan3PrimeRecipe } from '@/lib/wan3-prime-api'
+import { HappyWanForm, isHappyWanModel } from '@/components/forms/happywan-form'
+import type { WanTrendRecipe } from '@/lib/wan3-prime-api'
 
-export interface Wan3TrendDraft extends Wan3DraftState {
+interface TrendDraftState extends Omit<Wan3DraftState, 'recipe'> { recipe: WanTrendRecipe }
+
+export interface Wan3TrendDraft extends TrendDraftState {
   replacementKeys: string[]
 }
 
 // Mirrors source_slots in wan3_prime_repeat.py: frame keys stay named; arrays are zero-based.
-function sourceSlots(recipe: Wan3PrimeRecipe) {
+function sourceSlots(recipe: WanTrendRecipe) {
   const slots: Array<{ key: string; label: string; url: string }> = []
   if (recipe.first_frame_url) slots.push({ key: 'first_frame_url', label: 'Первый кадр', url: recipe.first_frame_url })
   if (recipe.last_frame_url) slots.push({ key: 'last_frame_url', label: 'Последний кадр', url: recipe.last_frame_url })
   const groups = [
     ['image', 'Image', recipe.reference_image_urls], ['video', 'Video', recipe.reference_video_urls],
-    ['audio', 'Audio', recipe.reference_audio_urls], ['file', 'Документ ', recipe.reference_file_urls],
+    ['audio', 'Audio', recipe.reference_audio_urls], ['file', 'Документ ', 'reference_file_urls' in recipe ? recipe.reference_file_urls : undefined],
   ] as const
   for (const [kind, label, urls] of groups) {
     urls?.forEach((url, index) => {
-      if (url) slots.push({ key: `${kind}:${index}`, url, label: `${label}${index + 1}${kind === 'video' && index === 0 && recipe.scenario === 'edit' ? ' · исходное видео' : ''}` })
+      if (url) slots.push({ key: `${kind}:${index}`, url, label: `${label}${index + 1}${kind === 'video' && index === 0 && ['edit', 'extend'].includes(recipe.scenario) ? ' · исходное видео' : ''}` })
     })
   }
   return slots
 }
 
 export function Wan3TrendDraftEditor({ model, disabled, onChange }: {
-  model: Wan3PrimeRecipe['model']; disabled?: boolean; onChange: (draft: Wan3TrendDraft) => void
+  model: WanTrendRecipe['model']; disabled?: boolean; onChange: (draft: Wan3TrendDraft) => void
 }) {
-  const [draft, setDraft] = useState<Wan3DraftState | null>(null)
+  const [draft, setDraft] = useState<TrendDraftState | null>(null)
   // A selection belongs to the exact material at that numbered position. Removing
   // or reordering materials must not make another private material fixed by accident.
   const [fixed, setFixed] = useState<Record<string, string>>({})
@@ -39,13 +42,15 @@ export function Wan3TrendDraftEditor({ model, disabled, onChange }: {
       return Object.keys(retained).length === Object.keys(old).length ? old : retained
     })
   }, [slots])
-  const captureDraft = useCallback((value: Wan3DraftState) => setDraft(value), [])
+  const captureDraft = useCallback((value: TrendDraftState) => setDraft(value), [])
   useEffect(() => {
     if (draft) onChange({ ...draft, replacementKeys: slots.filter(slot => fixed[slot.key] !== slot.url).map(slot => slot.key) })
   }, [draft, fixed, onChange, slots])
   return <div className="space-y-3" aria-label="Рецепт тренда Wan">
-    <Wan3PrimeForm model={model} credits={0} draftOnly onDraftChange={captureDraft}
-      disabledReason={disabled ? 'Сохраняю тренд…' : undefined} />
+    {isHappyWanModel(model)
+      ? <HappyWanForm model={model} credits={0} draftOnly onDraftChange={captureDraft} disabled={disabled} />
+      : <Wan3PrimeForm model={model} credits={0} draftOnly onDraftChange={captureDraft}
+          disabledReason={disabled ? 'Сохраняю тренд…' : undefined} />}
     <section className="space-y-2 rounded-xl border border-border/50 p-3" aria-label="Замена материалов Wan">
       <h3 className="text-sm font-semibold">Материалы при повторе</h3>
       <p className="text-xs text-muted-foreground">Заменяемые материалы пользователь загрузит сам. Закреплённые материалы автора сохранятся в скрытом рецепте.</p>

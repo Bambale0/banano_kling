@@ -149,10 +149,14 @@ async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
         row = await (await db.execute('''SELECT recipe.*, prompt.status, prompt.is_public
             FROM wan3_prime_trend_recipes recipe JOIN user_prompts prompt ON prompt.id = recipe.trend_id
             WHERE recipe.trend_id = ? AND prompt.status = 'approved' AND prompt.is_public = 1
-              AND prompt.model IN ('wan_3_prime', 'wan_3')''', (trend_id,))).fetchone()
+              AND prompt.model IN ('wan_3_prime', 'wan_3', 'happywan', 'happywan_prime')''', (trend_id,))).fetchone()
     if not row:
         raise Wan3PrimeValidationError('Тренд недоступен для повтора. Попросите автора опубликовать его заново.', status=404)
-    return _plan(row)
+    from bot.services.wan3_prime_repeat import ensure_repeat_model_available
+
+    plan = _plan(row)
+    ensure_repeat_model_available(actor, plan['recipe']['model'])
+    return plan
 
 
 async def verify_trend_in_transaction(db, context: dict[str, Any]) -> None:
@@ -214,8 +218,17 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
 
         # The same lock is used by upload persistence and retention. Validation,
         # row insertion and durable recipe pinning cannot race file cleanup.
-        validated = await validate_wan3_recipe(raw, OwnedPublicationProbe())
-        await wan3_service_for_model(model).prepare_request(**validated.raw_provider_args())
+        if model in {'happywan', 'happywan_prime'}:
+            from bot.services.happywan_preview import validate_preview_recipe
+            from bot.services.preset_manager import preset_manager
+
+            try:
+                validated = await validate_preview_recipe(raw, probe=OwnedPublicationProbe(), price_config=preset_manager.get_price_config())
+            except ValueError as exc:
+                raise Wan3PrimeValidationError(str(exc)) from exc
+        else:
+            validated = await validate_wan3_recipe(raw, OwnedPublicationProbe())
+            await wan3_service_for_model(model).prepare_request(**validated.raw_provider_args())
         recipe = {'model': model, **validated.raw_provider_args()}
         keys = set(replacement_keys)
         slots = [{**slot, 'binding': 'upload' if slot['key'] in keys else 'fixed'} for slot in source_slots(recipe)]

@@ -4622,7 +4622,7 @@ async def miniapp_prompt_submit(request: web.Request) -> web.Response:
         if policy_error:
             return web.json_response({"ok": False, "error": policy_error}, status=400)
 
-        if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime"}:
+        if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime", "happywan", "happywan_prime"}:
             return await _miniapp_publish_wan_trend(body, telegram_id, user)
 
         raw_generation_settings = body.get("generation_settings")

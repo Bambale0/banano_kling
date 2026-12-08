@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useApp } from '@/lib/app-context'
 import { DeferredVideoPreview } from '@/components/deferred-video-preview'
+import { isHappyWanModel } from '@/components/forms/happywan-form'
 import { hydrateSeedance25IdentityPreset } from '@/lib/seedance25-repeat'
 import { openGenjutsu } from '@/lib/genjutsu-api'
 import type { FeedComment, FeedItem, ScenarioType, UploadedFile } from '@/lib/types'
@@ -491,6 +492,19 @@ export function FeedTab() {
       return
     }
     const modelExists = state.videoModels.some((model) => model.id === item.model)
+    if (isHappyWanModel(item.model)) {
+      if (!modelExists) {
+        setError('Модель этой публикации сейчас недоступна.')
+        return
+      }
+      setVideoPromptPreset({
+        title: 'Повторить HappyWan из ленты', prompt: '', model: item.model,
+        scenario: 'video', ratio: item.aspect_ratio || '16:9', sourceFeedGenId: item.id,
+      })
+      dismissPreview()
+      setActiveTab(2)
+      return
+    }
     const imageReferences = item.references_hidden
       ? []
       : (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
