@@ -1,0 +1,47 @@
+"""Single-attempt KIE HappyWan submission of frozen server-validated input."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from bot.services.happywan_contract import MODELS
+
+
+async def submit_happywan(model, prepared_input, *, callback_url=None):
+    if model not in MODELS:
+        raise ValueError("Unknown HappyWan provider model")
+
+    from bot.services.kie_market_service import KIE_MARKET_API_BASE, kie_market_service
+    from bot.services.media_input_utils import is_local_upload_source
+
+    if not kie_market_service.api_key:
+        return {"success": False, "error": "api_error", "message": "Provider is not configured"}
+    wire = deepcopy(prepared_input)
+    staged = {}
+
+    async def stage_image(source):
+        if not is_local_upload_source(source):
+            return source
+        if source not in staged:
+            from bot.services.kie_file_upload_service import kie_file_upload_service
+
+            uploaded = await kie_file_upload_service.upload_local_image_source(
+                source, prefer_stable_public_url=False, fallback_to_source=False,
+            )
+            if not isinstance(uploaded, str) or not uploaded.startswith("https://") or uploaded == source:
+                raise ValueError("Reference staging failed before submission")
+            staged[source] = uploaded
+        return staged[source]
+
+    try:
+        for field in ("first_frame_url", "last_frame_url"):
+            if wire.get(field):
+                wire[field] = await stage_image(wire[field])
+        if wire.get("reference_image_urls"):
+            wire["reference_image_urls"] = [await stage_image(url) for url in wire["reference_image_urls"]]
+    except ValueError:
+        return {"success": False, "error": "api_error", "message": "Reference staging failed"}
+    payload = {"model": model, "input": wire}
+    if callback_url:
+        payload["callBackUrl"] = callback_url
+    # The durable lifecycle owns ambiguous outcomes. Never retry this POST.
+    return await kie_market_service._post_json(f"{KIE_MARKET_API_BASE}/api/v1/jobs/createTask", payload)

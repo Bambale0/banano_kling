@@ -5847,6 +5847,8 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
         pricing_quote_only = body.get("pricing_quote_only") is True
         if isinstance(body, dict) and str(body.get('model') or body.get('v_model') or '') in {'kling_4', 'kling4', 'kling-4.0/reference-to-video', 'kling-4.0/keyframe-to-video'}:
             return web.json_response({'error': 'Используйте редактор Kling 4.'}, status=403)
+        if isinstance(body, dict) and str(body.get('model') or body.get('v_model') or '') in {'happywan', 'happywan_prime', 'happywan/video', 'happywan/video-prime'}:
+            return web.json_response({'error': 'Используйте закрытый редактор HappyWan.'}, status=403)
         if isinstance(body, dict) and str(body.get('model') or body.get('v_model') or '') in {'wan_3_prime', 'wan3_prime', 'wan/3-0-video-prime', 'wan_3', 'wan3', 'wan/3-0-video'}:
             from bot.wan3_prime_api import miniapp_generate_wan
             return await miniapp_generate_wan(request, body)

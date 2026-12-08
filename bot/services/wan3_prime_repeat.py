@@ -30,7 +30,12 @@ PUBLIC_REQUEST_FIELDS = (*RECIPE_FIELDS, "source_feed_gen_id", "trend_id", "repe
 def client_recipe(body: dict[str, Any]) -> dict[str, Any]:
     data = normalize_wan3_body(body)
     # Authentication and server-internal fields must never enter snapshots.
-    return {key: deepcopy(data[key]) for key in PUBLIC_REQUEST_FIELDS if key in data}
+    from bot.services.happywan_preview import is_happywan_model
+
+    fields = PUBLIC_REQUEST_FIELDS
+    if is_happywan_model(data.get("model")):
+        fields = (*fields, "output_format", "return_last_frame")
+    return {key: deepcopy(data[key]) for key in fields if key in data}
 
 
 def _json_object(value) -> dict:
@@ -47,6 +52,10 @@ def source_recipe(source: dict[str, Any]) -> dict[str, Any]:
         model = wan3_model_spec(source.get("model") or "invalid").key
     except ValueError as exc:
         raise Wan3PrimeValidationError("Откройте повтор с моделью исходной публикации", status=409) from exc
+    from bot.services.happywan_preview import is_happywan_model
+
+    if is_happywan_model(model):
+        raise Wan3PrimeValidationError("HappyWan preview cannot be publicly repeated", status=403)
     data = normalize_wan3_body(_json_object(source.get("request_data")))
     if not data.get("scenario"):
         raise Wan3PrimeValidationError("Рецепт Wan сохранён не полностью", status=409)
