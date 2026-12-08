@@ -54,3 +54,11 @@ async def test_dashboard_preserves_balance_and_flags_missing_history():
     assert result["periods"]["all"]["income_rub"] == 0
     assert result["entries"][0]["amount_rub"] == 100
     assert "requisites" not in result["entries"][0]
+
+
+def test_legacy_postgres_local_timestamp_is_converted_using_source_timezone():
+    from zoneinfo import ZoneInfo
+    from bot.partner_dashboard import _iso
+
+    assert _iso("2026-07-01 21:30:00", ZoneInfo("Europe/London")) == "2026-07-01T20:30:00+00:00"
+    assert _iso("bad legacy value", timezone.utc) is None

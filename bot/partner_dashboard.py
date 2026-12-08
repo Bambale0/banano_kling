@@ -19,12 +19,15 @@ def _number(value):
     return float(_money(value))
 
 
-def _iso(value):
+def _iso(value, source_zone):
     if not value:
         return None
-    stamp = datetime.fromisoformat(str(value))
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        return None
     if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+        stamp = stamp.replace(tzinfo=source_zone)
     return stamp.astimezone(timezone.utc).isoformat()
 
 
@@ -85,6 +88,17 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
         else:
             await db.execute("BEGIN")
         try:
+            postgres = db_backend.is_postgres()
+            source_zone = (ZoneInfo(str((await _one(db, "SHOW timezone"))[0]))
+                           if postgres else timezone.utc)
+
+            def report_day(column):
+                # column names below are fixed by the server, never request input.
+                if postgres:
+                    return (f"CAST(CAST(({column} AT TIME ZONE current_setting(\'TimeZone\')) "
+                            "AT TIME ZONE \'Europe/Moscow\' AS DATE) AS TEXT)")
+                return f"CAST(date(CAST({column} AS TEXT), \'+3 hours\') AS TEXT)"
+
             account = await _one(db, """
                 SELECT u.partner_balance_rub, u.partner_total_revenue_rub,
                        u.partner_withdrawn_rub, u.prompt_repeat_total_rub,
@@ -94,10 +108,10 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             """, (user_id,))
             if account is None:
                 raise PermissionError("Partner account not found")
-            # Modern Moscow time is UTC+03:00. The existing schema stores UTC
-            # timestamps without an offset, in SQLite and PostgreSQL.
-            commission_rows = await _rows(db, """
-                SELECT CAST(date(CAST(pc.created_at AS TEXT), '+3 hours') AS TEXT) AS day,
+            # PostgreSQL timestamps are naive local session timestamps (production
+            # currently Europe/London); SQLite CURRENT_TIMESTAMP is UTC.
+            commission_rows = await _rows(db, f"""
+                SELECT {report_day("pc.created_at")} AS day,
                        pc.level, COUNT(*) AS payments,
                        SUM(pc.base_amount_rub) AS turnover, SUM(pc.amount_rub) AS commission
                 FROM partner_commissions pc
@@ -105,8 +119,8 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 WHERE pc.referrer_id = ?
                 GROUP BY 1, 2
             """, (user_id,))
-            repeat_rows = await _rows(db, """
-                SELECT CAST(date(CAST(created_at AS TEXT), '+3 hours') AS TEXT) AS day,
+            repeat_rows = await _rows(db, f"""
+                SELECT {report_day("created_at")} AS day,
                        SUM(amount_rub) AS amount
                 FROM prompt_repeat_events WHERE author_id = ? GROUP BY 1
             """, (user_id,))
@@ -191,18 +205,18 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 entries = [{
                     "id": str(row["id"]), "name": row["first_name"] or (
                         "@" + row["username"] if row["username"] else f'Участник #{row["id"]}'),
-                    "joined_at": _iso(row["joined_at"]), "payments": int(row["purchases"]),
+                    "joined_at": _iso(row["joined_at"], source_zone), "payments": int(row["purchases"]),
                     "turnover_rub": _number(row["turnover"]), "commission_rub": _number(row["commission"]),
                 } for row in rows[:PAGE_SIZE]]
             elif detail == "payments":
-                rows = await _rows(db, """
+                rows = await _rows(db, f"""
                     SELECT pc.id, pc.created_at, pc.referred_id, u.first_name,
                            pc.base_amount_rub, pc.percent, pc.amount_rub, pc.level
                     FROM partner_commissions pc
                     JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
                     JOIN users u ON u.id = pc.referred_id
                     WHERE pc.referrer_id = ? AND pc.level = ?
-                      AND (? = 'all' OR CAST(date(CAST(pc.created_at AS TEXT), '+3 hours') AS TEXT)
+                      AND (? = 'all' OR {report_day("pc.created_at")}
                            BETWEEN ? AND ?)
                     ORDER BY pc.created_at DESC, pc.id DESC LIMIT ? OFFSET ?
                 """, (user_id, level, period, starts[period] or "", today.isoformat(),
@@ -210,7 +224,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 entries = [{
                     "id": str(row["id"]), "member_id": str(row["referred_id"]),
                     "name": row["first_name"] or f'Участник #{row["referred_id"]}',
-                    "created_at": _iso(row["created_at"]), "turnover_rub": _number(row["base_amount_rub"]),
+                    "created_at": _iso(row["created_at"], source_zone), "turnover_rub": _number(row["base_amount_rub"]),
                     "percent": float(row["percent"]), "commission_rub": _number(row["amount_rub"]),
                     "level": int(row["level"]),
                 } for row in rows[:PAGE_SIZE]]
@@ -222,8 +236,8 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 """, (user_id, PAGE_SIZE + 1, offset))
                 entries = [{
                     "id": str(row["id"]), "amount_rub": _number(row["amount_rub"]),
-                    "status": row["status"], "created_at": _iso(row["created_at"]),
-                    "updated_at": _iso(row["updated_at"]),
+                    "status": row["status"], "created_at": _iso(row["created_at"], source_zone),
+                    "updated_at": _iso(row["updated_at"], source_zone),
                 } for row in rows[:PAGE_SIZE]]
 
             raw = _money(account["partner_balance_rub"])
@@ -236,7 +250,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             # Do not backfill by multiplying old turnover by the current rate.
             totals_match = recorded_turnover == account_turnover and recorded_repeats == account_repeats
             return {
-                "timezone": str(REPORT_TIMEZONE), "as_of": today.isoformat(),
+                "timezone": str(REPORT_TIMEZONE), "source_timezone": str(source_zone), "as_of": today.isoformat(),
                 "periods": summary, "chart": chart,
                 "team_counts": {"level1": int(counts["level1"]), "level2": int(counts["level2"])},
                 "available_rub": float(max(Decimal(0), raw - pending)),
@@ -244,6 +258,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 "withdrawn_rub": _number(account["partner_withdrawn_rub"]),
                 "recorded_turnover_rub": float(recorded_turnover),
                 "account_turnover_rub": float(account_turnover),
+                "account_repeat_total_rub": float(account_repeats),
                 "ledger_totals_match": totals_match,
                 "detail": detail, "level": level, "offset": offset,
                 "next_offset": offset + PAGE_SIZE if len(rows) > PAGE_SIZE else None,

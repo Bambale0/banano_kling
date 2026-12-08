@@ -65,10 +65,10 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
       </div>
     </div>
     {!data.ledger_totals_match && <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-foreground">
-      Часть исторических начислений не подтверждена журналом. Доход и оборот ниже показаны по сохранённым записям; накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.
+      Исторические счётчики не совпадают с журналом. Доход и оборот ниже неполные и показаны только по сохранённым записям. Накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.
     </div>}
     <div className={card}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-serif text-xl">Твой заработок</h3><span className="text-xs text-muted-foreground">Московское время · по журналу</span></div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-serif text-xl">Твой заработок</h3><span className="text-xs text-muted-foreground">Московское время · {data.ledger_totals_match ? "по журналу" : "неполная история"}</span></div>
       <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
         {periods.map(({ key, label }) => <button key={key} className={tab(query.period === key) + ' text-left'} onClick={() => update({ period: key })} disabled={loading}>
           <span className="block text-xs">{label}</span>
@@ -84,7 +84,7 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
           <CartesianGrid stroke="currentColor" strokeOpacity={0.1} vertical={false}/>
           <XAxis dataKey="day" tickFormatter={day => String(day).slice(5).split('-').reverse().join('.')} tick={{ fontSize: 10 }} minTickGap={20}/>
           <YAxis width={48} tick={{ fontSize: 10 }}/>
-          <Tooltip formatter={(value: number) => money(value)} contentStyle={{ background: 'var(--background)', border: '1px solid var(--border)', borderRadius: 12 }}/>
+          <Tooltip formatter={value => money(typeof value === 'number' ? value : undefined)} contentStyle={{ background: 'var(--background)', border: '1px solid var(--border)', borderRadius: 12 }}/>
           <Area type="monotone" dataKey="level1_rub" name="Первая линия" stackId="income" stroke="#34d399" fill="#34d399" fillOpacity={0.18} isAnimationActive={false}/>
           <Area type="monotone" dataKey="level2_rub" name="Вторая линия" stackId="income" stroke="#c9a35c" fill="#c9a35c" fillOpacity={0.18} isAnimationActive={false}/>
           <Area type="monotone" dataKey="repeat_rub" name="Повторы" stackId="income" stroke="#a78bfa" fill="#a78bfa" fillOpacity={0.12} isAnimationActive={false}/>
