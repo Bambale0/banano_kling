@@ -1,0 +1,26 @@
+# HappyWan Studio — execution ledger
+
+Baseline: 0d9ce04a938a58f302589983e83497f1e05167fb (tanyapi). Draft; not enabled or deployed.
+User requirement (2026-12-08): both HappyWan tiers open in reference mode by default; quick mode and expandable professional options; manage via admin. No main/dev changes.
+
+## Provider evidence
+- https://kie.ai/happywan
+- https://docs.kie.ai/market/happywan/video
+- https://docs.kie.ai/market/happywan/video-prime
+KIE jobs createTask / recordInfo. Separate model IDs happywan/video and happywan/video-prime. Reference mode explicitly uses reference_task_type=reference; do not silently downgrade to auto or text. Text and keyframe scenarios use auto; edit and extend require exactly one input video and adaptive; edit duration -1. Last-frame-only is valid. Frames and references are mutually exclusive. Limits: 50 images, 10 videos and 10 audio files; video/audio 2–45 seconds each and at most 45 seconds total per type; input video plus output at most 90 seconds; output 2–45 or -1. 480P/720P/1080P, adaptive/21:9/16:9/4:3/1:1/3:4/9:16, MP4/MOV, audio, lastFrameUrl optional. Supplier links expire in 14 days. Standard rates are resolution-specific; Prime bills input and output at separate rates: no WAN3 tariff reuse. Supplier live rates and settlement require verification before release.
+
+## Audit / decisions
+Existing WAN3 service, media validation, lifecycle, billing, storage, delivery and Telegram FSM are reusable infrastructure, but hardcoded WAN3 limits, provider IDs and quote logic must not leak into HappyWan. WAN3 lazy transport caches a single non-Prime service, so extending its registry naively is unsafe. Browser catalogue is not itself authorization for paid tasks. Keep HappyWan distinct; use existing authenticated session and wallet gates. Current production path read via SentinelX denied by OS permissions; host is connected. No production files or settings changed.
+
+## User experience
+Default on fresh entry/reset for both models: reference mode, quick presentation. Show image/video/audio upload zones and indexed thumbnails, insert Image1/Video1/Audio1 tokens with stable ordering; prompt, resolution, duration, ratio, sound, server-calculated cost. Quick defaults proposed 720P, 5 s, adaptive, sound on; all operational defaults admin-configurable. Professional disclosure shows alternate scenarios, auto duration, format, final-frame output. Preserve explicit scenario on repeat/trend restoration, and never silently discard incompatible inputs; confirm switch. Text only is a separate explicit choice. Support last-frame-only. Edit requires auto duration, edit/extend adaptive. Use existing design tokens, responsive layout and file upload progress; no fake generation progress.
+
+## Release gates
+1. Separate request contract and provider IDs, test default reference + explicit other modes.
+2. Media admission through owned upload pipeline; probe sizes/dimensions/durations and protect against SSRF, validate role tokens; reuse S3 and callback authentication.
+3. Per-tier/per-resolution configurable input/output rates and availability in authenticated admin, fail closed without rates. Immutable quotes; bounded Auto reserve and verified output settlement; no double debit/refund or blind resubmission. Check admin RBAC, audit, defaults and catalog refresh.
+4. Mini App + web (where existing authorization permits) + Telegram FSM, repeat/history/trends, real status and delivery. Result including last frame stored durably, heavy Telegram output link fallback.
+5. Tests: contract, media validation, quote/settlement, duplicate/reordered callbacks, ambiguous submission, admin authorization, browser mobile/desktop journeys, Telegram FSM, storage and delivery. Test no configured tariff and unchanged WAN3.
+6. Admin-only provider smoke for both tiers, actual supplier usage reconciliation, review screenshots, all required CI gates, protected merge to tanyapi and exact SHA production smoke. No public activation or claims until these are complete.
+
+Status: initial contract slice only, no provider submissions, no admin UI/consumer UI wired yet.
