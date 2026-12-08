@@ -4,7 +4,11 @@ from __future__ import annotations
 import json
 
 from bot.services.happywan_billing import _rate
-from bot.services.happywan_settings import MODEL_KEYS, read_model_config, validate_model_config
+from bot.services.happywan_settings import (
+    MODEL_KEYS,
+    read_model_config,
+    validate_model_config,
+)
 
 
 def admin_rate_rows(key, model):

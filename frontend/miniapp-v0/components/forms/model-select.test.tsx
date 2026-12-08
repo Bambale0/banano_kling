@@ -60,7 +60,7 @@ test('paginates long groups instead of rendering one uninterrupted list', () => 
 })
 
 
-test('HappyWan promotion appears first with fire badges and preserves Kling and Veo families', () => {
+test('HappyWan promotion appears first with fire badges and has its own family, hides the Veo tab and preserves Veo search', () => {
   const promoted = [
     { id: 'happywan', label: 'HappyWan', description: 'Video' },
     { id: 'happywan_prime', label: 'HappyWan Prime', description: 'Video' },
@@ -78,9 +78,16 @@ test('HappyWan promotion appears first with fire badges and preserves Kling and 
   expect(menu.getAllByText('🔥 NEW')).toHaveLength(2)
   fireEvent.click(menu.getByRole('button', { name: 'Kling' }))
   expect(menu.getByText('Kling Pro')).toBeInTheDocument()
-  fireEvent.click(menu.getByRole('button', { name: 'Veo' }))
+  expect(menu.queryByRole('button', { name: 'Veo' })).not.toBeInTheDocument()
+  fireEvent.click(menu.getByRole('button', { name: 'Все' }))
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: 'Veo' } })
   expect(menu.getByText('Veo 3.1')).toBeInTheDocument()
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: '' } })
   fireEvent.click(menu.getByRole('button', { name: 'Wan' }))
+  expect(menu.queryByText('HappyWan')).not.toBeInTheDocument()
+  fireEvent.click(menu.getByRole('button', { name: '🔥 HappyWan' }))
+  expect(menu.getByText('HappyWan')).toBeInTheDocument()
+  expect(menu.queryByText('Wan 3.0 Video Prime')).not.toBeInTheDocument()
   fireEvent.click(menu.getByRole('button', { name: /^HappyWan Prime/ }))
   expect(onChange).toHaveBeenCalledWith('happywan_prime')
 })

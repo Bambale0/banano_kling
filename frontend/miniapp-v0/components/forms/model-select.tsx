@@ -29,15 +29,16 @@ const GROUP_LABELS: Record<string, string> = {
   seedance: 'Seedance',
   kling: 'Kling',
   grok: 'Grok',
-  veo: 'Veo',
+  happywan: '🔥 HappyWan',
   gemini: 'Gemini',
   other: 'Другое',
 }
 
-type ModelGroup = 'wan' | 'seedance' | 'kling' | 'grok' | 'veo' | 'gemini' | 'other'
+type ModelGroup = 'wan' | 'happywan' | 'seedance' | 'kling' | 'grok' | 'veo' | 'gemini' | 'other'
 
 function modelGroup(model: Model): ModelGroup {
   const id = model.id.toLowerCase()
+  if (HAPPYWAN_MODEL_IDS.has(id)) return 'happywan'
   if (id === 'wan_3_prime' || id.includes('wan')) return 'wan'
   if (id.startsWith('seedance')) return 'seedance'
   if (id.startsWith('veo3')) return 'veo'
@@ -49,7 +50,7 @@ function modelGroup(model: Model): ModelGroup {
 
 function orderedGroupIds(models: Model[]) {
   const present = new Set(models.map(modelGroup))
-  const order: Array<ModelGroup | 'all'> = ['all', 'wan', 'seedance', 'kling', 'grok', 'veo', 'gemini', 'other']
+  const order: Array<ModelGroup | 'all'> = ['all', 'wan', 'seedance', 'kling', 'grok', 'happywan', 'gemini', 'other']
   return order.filter((id) => id === 'all' || present.has(id))
 }
 
@@ -74,7 +75,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
   }), [models])
   const normalizedSearch = search.trim().toLowerCase()
   const filteredModels = useMemo(() => {
-    const groupFiltered = activeGroup === 'all'
+    const groupFiltered = activeGroup === 'all' || !groups.includes(activeGroup as ModelGroup | 'all')
       ? orderedModels
       : orderedModels.filter((model) => modelGroup(model) === activeGroup)
     return normalizedSearch
@@ -82,7 +83,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
         `${model.label} ${model.id} ${model.description}`.toLowerCase().includes(normalizedSearch)
       )
       : groupFiltered
-  }, [activeGroup, normalizedSearch, orderedModels])
+  }, [activeGroup, groups, normalizedSearch, orderedModels])
   const maxPage = Math.max(0, Math.ceil(filteredModels.length / PAGE_SIZE) - 1)
   const safePage = Math.min(page, maxPage)
   const pageModels = filteredModels.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE)

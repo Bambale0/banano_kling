@@ -431,8 +431,8 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
 
     monkeypatch.setattr(wan3_prime, "_happywan_admin", lambda user_id: user_id == 101)
     monkeypatch.setattr(preset_manager, "get_price_config", dict)
-    admin_menu = _advanced_video_models_keyboard(family="wan", is_admin=True)
-    user_menu = _advanced_video_models_keyboard(family="wan", is_admin=False)
+    admin_menu = _advanced_video_models_keyboard(family="happywan", is_admin=True)
+    user_menu = _advanced_video_models_keyboard(family="happywan", is_admin=False)
     assert f"happywan_open:{model}" in {button.callback_data for row in admin_menu.inline_keyboard for button in row}
     assert not any(button.callback_data.startswith("happywan_open:") for row in user_menu.inline_keyboard for button in row)
     state = FakeState()
@@ -470,3 +470,29 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
     assert runtime.launches[0]["recipe"]["reference_image_urls"] == ["https://owned.test/image/image"]
     await action("launch")
     assert len(runtime.launches) == 2
+
+
+def test_happywan_family_replaces_veo_tab_but_preserves_existing_video_models(monkeypatch):
+    from bot.handlers.video_generation_compat import _advanced_video_models_keyboard, _video_model_page
+    from bot.services.preset_manager import preset_manager
+
+    price = {"costs_reference": {"video_models": {
+        "happywan": {"public_enabled": True, "billing_rates": {
+            quality: {"output": 2} for quality in ("480P", "720P", "1080P")
+        }},
+    }}}
+    monkeypatch.setattr(preset_manager, "get_price_config", lambda: price)
+    menu = _advanced_video_models_keyboard(family="happywan")
+    buttons = {button.callback_data: button.text for row in menu.inline_keyboard for button in row}
+    assert "video_models:happywan:0" in buttons
+    assert "video_models:veo:0" not in buttons
+    assert buttons["happywan_open:happywan"] == "HappyWan · 🔥 NEW"
+    assert "happywan_open:happywan_prime" not in buttons
+    assert _video_model_page("wan")[3] == ("wan_3", "wan_3_prime")
+    family, _, pages, _ = _video_model_page("all")
+    all_models = {key for page in range(pages) for key in _video_model_page(family, page)[3]}
+    assert {"veo3", "veo3_fast", "veo3_lite", "happywan"} <= all_models
+    assert _video_model_page("veo")[0] == "all"
+    price["costs_reference"]["video_models"]["happywan"]["public_enabled"] = False
+    closed = _advanced_video_models_keyboard(family="all")
+    assert not any(button.callback_data == "video_models:happywan:0" for row in closed.inline_keyboard for button in row)

@@ -60,7 +60,7 @@ VIDEO_MODEL_FAMILIES = (
     ("motion", "Motion / Аватары", PUBLIC_VIDEO_MODEL_GROUPS[1][1]),
     ("seedance", "Seedance", ("seedance_2_5", "seedance_2")),
     ("grok", "Grok", ("grok_imagine", "grok_imagine_v15")),
-    ("veo", "Veo", PUBLIC_VIDEO_MODEL_GROUPS[3][1]),
+    ("happywan", "🔥 HappyWan", ()),
     ("gemini", "Gemini", PUBLIC_VIDEO_MODEL_GROUPS[4][1]),
 )
 VIDEO_MODEL_PAGE_SIZE = 6
@@ -71,14 +71,20 @@ def _video_model_page(family: str = "all", page: int = 0, *, is_admin: bool = Fa
     if family not in groups:
         family = "all"
     models = tuple(key for key in groups[family] if key in VIDEO_MODEL_CAPABILITIES)
-    if family in {"all", "wan"}:
+    if family in {"all", "happywan"}:
         from bot.services.happywan_preview import happywan_catalog_entries
         from bot.services.preset_manager import preset_manager
 
         enabled = tuple(row["id"] for row in happywan_catalog_entries(preset_manager.get_price_config(), is_admin=is_admin))
-        models = (*models, *enabled) if family == "wan" else (*enabled, *models)
+        if family == "happywan" and not enabled:
+            return _video_model_page("all", page, is_admin=is_admin)
+        models = enabled if family == "happywan" else (*enabled, *models)
     if (is_admin or kling4_public_enabled()) and family in {"all", "kling"}:
-        models = ("kling_4", *models)
+        if family == "all":
+            promoted = tuple(key for key in models if key in {"happywan", "happywan_prime"})
+            models = (*promoted, "kling_4", *(key for key in models if key not in promoted))
+        else:
+            models = ("kling_4", *models)
     pages = max(1, (len(models) + VIDEO_MODEL_PAGE_SIZE - 1) // VIDEO_MODEL_PAGE_SIZE)
     try:
         page = max(0, min(int(page), pages - 1))
@@ -94,10 +100,11 @@ def _advanced_video_models_keyboard(
     builder = InlineKeyboardBuilder()
     selected = normalize_video_model_key(current_model)
     family, page, pages, model_keys = _video_model_page(family, page, is_admin=is_admin)
+    has_happywan = _video_model_page("happywan", is_admin=is_admin)[0] == "happywan"
     tabs = [types.InlineKeyboardButton(
         text=("• " if key == family else "") + label,
         callback_data=f"video_models:{key}:0",
-    ) for key, label, _models in VIDEO_MODEL_FAMILIES]
+    ) for key, label, _models in VIDEO_MODEL_FAMILIES if key != "happywan" or has_happywan]
     for offset in range(0, len(tabs), 3):
         builder.row(*tabs[offset:offset + 3])
     for model_key in model_keys:

@@ -45,3 +45,6 @@ Baseline deployed 2e5818d6 verified via Docker revision. Production prices for b
 
 ## Launch visibility and admin UI
 HappyWan and Prime are promoted to the first model-picker page and the Wan family in both clients, with 🔥 NEW badges. No Veo/Kling model removed. Added Telegram administrator rate cells (3 Standard, 6 Prime), explicit public enable/disable, atomic write and immediate reload under the existing publisher lock, stale-cell protection and read-back verification. Added tests for paid launch, stale quote, refund, disabled model replay, UI visibility, and rate updates. Prices remain unset in production. No live wallet or tariff mutation.
+
+## Separate HappyWan family
+User requests a separate HappyWan tab instead of Veo. Replace Veo tab in Telegram and Mini App, keep underlying Veo models in All/search and existing handlers. HappyWan tab only appears for actors with at least one available model; both models retain fire NEW badges and priority in All. Wan family remains WAN 3.0 only. Added family/visibility regressions. Fix isolated admin AST test dependency namespace (new HappyWan helper imports) and import ordering from prior CI. No tariff activation or provider calls.
