@@ -1,0 +1,2 @@
+# HappyWan trend and repeat restoration
+Root cause: preview-era public repeat deny and manual trend/editor WAN-only routing. Preserve source model/scenario/settings, author prompt private, exact media slots, explicit fixed versus replaceable consent, same provider validation and transaction. No generic launch with missing recipe; no live data or price changes. Backend uses existing curated recipe storage and consent probe; frontend integration follows. Tests and CI required; not deployed.
