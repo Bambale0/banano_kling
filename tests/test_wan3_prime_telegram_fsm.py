@@ -495,7 +495,7 @@ def test_happywan_family_replaces_veo_tab_but_preserves_existing_video_models(mo
     family, _, pages, _ = _video_model_page("all")
     all_models = {key for page in range(pages) for key in _video_model_page(family, page)[3]}
     assert {"veo3", "veo3_fast", "veo3_lite", "happywan"} <= all_models
-    assert _video_model_page("veo")[0] == "all"
+    assert _video_model_page("veo")[3] == ("veo3", "veo3_fast", "veo3_lite")
     price["costs_reference"]["video_models"]["happywan"]["public_enabled"] = False
     closed = _advanced_video_models_keyboard(family="all")
     assert not any(button.callback_data == "video_models:happywan:0" for row in closed.inline_keyboard for button in row)

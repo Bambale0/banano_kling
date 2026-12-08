@@ -68,6 +68,8 @@ VIDEO_MODEL_PAGE_SIZE = 6
 
 def _video_model_page(family: str = "all", page: int = 0, *, is_admin: bool = False):
     groups = {key: models for key, _label, models in VIDEO_MODEL_FAMILIES}
+    # Keep old Telegram messages with Veo callbacks functional; do not show a new Veo tab.
+    groups['veo'] = PUBLIC_VIDEO_MODEL_GROUPS[3][1]
     if family not in groups:
         family = "all"
     models = tuple(key for key in groups[family] if key in VIDEO_MODEL_CAPABILITIES)
