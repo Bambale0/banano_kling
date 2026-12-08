@@ -208,6 +208,7 @@ def _payment_options_keyboard(
         )
     if iteropay_test:
         builder.button(text="⚡ IteroPay · СБП (TEST)", callback_data=f"it_test_menu_{package_id}")
+        builder.button(text="💳 IteroPay · карта (TEST)", callback_data=f"it_test_card_menu_{package_id}")
     if freekassa:
         builder.button(
             text="↩️ Резерв · KASSA · СБП",
