@@ -1,3 +1,10 @@
+## 2026-12-08 — Reject IteroPay card checkout with SBP requisites
+
+- Actual sandbox GET lookups showed method=card but payment_details.type=sbp for two existing credited card orders. Old code validated the nominal method only; reproduced with a failing regression (expected HTTP 409, got 200 at e46a4ffd).
+- Validate actual route on shared apply_order path before exposing any checkout URL or settling. Card requires positive card detail proof for payable URL or succeeded status; explicit mismatched details are rejected for either method. Clear previous stored URL on mismatch, retain invoice binding and pending state for review/reconciliation; checkout/manual status return HTTP 409 with ITEROPAY_ROUTE_MISMATCH. Do not automatically refund/rewrite historical sandbox ledger entries.
+- Ruff clean; 73 focused regressions passed on 6d20bc78, including mismatched initial response, mismatched settlement, missing card proof and stale URL removal. Existing valid SBP and simulated card settlement remain functional.
+- The supplied payins docs list optional stream and direct card PAN/browser/return_url fields, but do not establish an enabled hosted card route for this merchant. No PAN/CVV collection or guessed stream; provider must supply correct card requisites/route. Actual provider correction and production deploy remain unverified.
+
 ## 2026-12-08 — IteroPay hosted card checkout (TEST)
 
 - User supplied the `/v1/payins` contract with optional method `card`; use hosted `pay_url`, never collect PAN/CVV or browser card data in NEUROMIX. Actual hosted card route availability for the merchant is not established by the contract alone.
