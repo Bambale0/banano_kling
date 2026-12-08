@@ -1,3 +1,9 @@
+## 2026-12-08 — IteroPay hosted card checkout (TEST)
+
+- User supplied the `/v1/payins` contract with optional method `card`; use hosted `pay_url`, never collect PAN/CVV or browser card data in NEUROMIX. Actual hosted card route availability for the merchant is not established by the contract alone.
+- Private admin Telegram card option alongside existing SBP. Persist method in a distinct `web_it_test_card_` order prefix (old SBP IDs unchanged); validate signed provider method/amount/identity/mode, prevent same idempotency key changing method. Card status callback fits 64 bytes. Existing polling and durable notification support both prefixes. Browser SBP and live payment paths remain unchanged.
+- Ruff clean; 71 targeted Python regressions passed on 4bc4dc9b, including hosted card request with no sensitive card fields, method substitution rejection, idempotency, 15s reconciliation and sandbox-only credit/receipt. Provider emulated; real sandbox hosted checkout and production deployment still require confirmation.
+
 ## 2026-12-07 — IteroPay 15-second polling and Telegram payment receipt
 
 - Production diagnosis: revision 81fb177, IteroPay reconciliation shared the Lava 300-second loop; settlement only updated the sandbox ledger and order without Telegram receipt. One Telegram-origin test order was already credited (1000 RUB, 100 sandbox credits). Manual status check followed creation by 27 seconds. No live wallet changes.
