@@ -6550,6 +6550,16 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
             )
         )
 
+        dashboard = None
+        if body.get("dashboard") is True:
+            from bot.partner_dashboard import get_partner_dashboard
+
+            dashboard = await get_partner_dashboard(
+                user.id, detail=body.get("detail"), level=body.get("level"),
+                offset=body.get("offset"), search=body.get("search"), period=body.get("period"),
+            )
+            dashboard["minimum_withdrawal_rub"] = float(config.PARTNER_MIN_WITHDRAWAL_RUB)
+
         return web.json_response(
             {
                 "ok": True,
@@ -6569,6 +6579,7 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
                 "referral_link": referral_link,
                 "referral_bot_link": referral_bot_link_str,
                 "status": "partner" if stats.get("is_partner") else "basic",
+                **({"dashboard": dashboard} if dashboard is not None else {}),
             }
         )
     except Exception as e:

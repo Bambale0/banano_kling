@@ -1,0 +1,56 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from bot import database
+from bot import db as db_backend
+from bot.partner_dashboard import get_partner_dashboard
+
+
+@pytest.mark.asyncio
+async def test_dashboard_scopes_two_lines_and_uses_ledger_not_current_rates():
+    owner = await database.get_or_create_user(910001)
+    direct = await database.get_or_create_user(910002)
+    indirect = await database.get_or_create_user(910003)
+    outsider = await database.get_or_create_user(910004)
+    async with db_backend.connect() as conn:
+        await conn.execute("UPDATE users SET referred_by=? WHERE id=?", (owner.id, direct.id))
+        await conn.execute("UPDATE users SET referred_by=? WHERE id=?", (direct.id, indirect.id))
+        await conn.commit()
+    for user, order in [(direct, "cabinet-l1"), (indirect, "cabinet-l2"), (outsider, "cabinet-outsider")]:
+        await database.create_transaction(order, user.id, order, "test", 25, 1000)
+        assert (await database.complete_payment_atomic(order))["ok"]
+    async with db_backend.connect() as conn:
+        await conn.execute("UPDATE partner_commissions SET created_at='2026-12-07 21:05:00', amount_rub=123.45, percent=12.345 WHERE order_id='cabinet-l1' AND referrer_id=?", (owner.id,))
+        await conn.execute("UPDATE partner_commissions SET created_at='2026-12-06 10:00:00' WHERE order_id='cabinet-l2' AND referrer_id=?", (owner.id,))
+        await conn.commit()
+    now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    result = await get_partner_dashboard(owner.id, now=now)
+    assert result["team_counts"] == {"level1": 1, "level2": 1}
+    assert result["periods"]["today"]["level1"]["commission_rub"] == 123.45
+    assert result["periods"]["today"]["level2"]["payments"] == 0
+    assert result["periods"]["week"]["turnover_rub"] == 2000
+    assert result["periods"]["all"]["level2"]["payments"] == 1
+    assert result["entries"][0]["id"] == str(direct.id)
+    assert "telegram_id" not in result["entries"][0]
+    second = await get_partner_dashboard(owner.id, now=now, detail="payments", level=2)
+    assert len(second["entries"]) == 1
+    assert second["entries"][0]["member_id"] == str(indirect.id)
+    unrelated = await get_partner_dashboard(outsider.id, now=now, detail="payments")
+    assert unrelated["entries"] == []
+
+
+@pytest.mark.asyncio
+async def test_dashboard_preserves_balance_and_flags_missing_history():
+    user = await database.get_or_create_user(910010)
+    async with db_backend.connect() as conn:
+        await conn.execute("UPDATE users SET partner_balance_rub=300, partner_total_revenue_rub=1000 WHERE id=?", (user.id,))
+        await conn.execute("INSERT INTO partner_withdrawals(user_id, amount_rub, method, requisites, status) VALUES (?, 100, 'test', 'private', 'requested')", (user.id,))
+        await conn.commit()
+    result = await get_partner_dashboard(user.id, detail="withdrawals")
+    assert result["available_rub"] == 200
+    assert result["pending_rub"] == 100
+    assert not result["ledger_totals_match"]
+    assert result["periods"]["all"]["income_rub"] == 0
+    assert result["entries"][0]["amount_rub"] == 100
+    assert "requisites" not in result["entries"][0]
