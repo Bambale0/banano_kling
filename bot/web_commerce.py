@@ -27,7 +27,7 @@ from bot.shared_accounts.wallet import WalletService, format_units
 
 logger = logging.getLogger(__name__)
 _KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-_ORDER = re.compile(r"^web_(?:it_test_)?[a-f0-9]{32}$")
+_ORDER = re.compile(r"^web_(?:it_test_(?:card_)?)?[a-f0-9]{32}$")
 _SUCCESS = {"completed", "paid", "success", "succeeded"}
 _FAILED = {"failed", "cancelled", "canceled", "expired"}
 
@@ -157,7 +157,8 @@ def _row_public(row) -> dict:
         "amount_rub": f"{int(row[3]) // 100}.{int(row[3]) % 100:02d}",
         "credits": row[4], "status": row[5],
         "payment_url": row[8] if row[5] == "pending" or (not sandbox and row[5] == "credited") else None,
-        **({"provider": "iteropay", "sandbox": True} if sandbox else {}),
+        **({"provider": "iteropay", "sandbox": True,
+            **({"method": "card"} if web_iteropay.order_method(row[0]) == "card" else {})} if sandbox else {}),
     }
 
 
@@ -281,16 +282,18 @@ async def _create_payment(request: web.Request, *, sandbox: bool) -> web.Respons
                                        sandbox=sandbox, email=email, offer=offer if not sandbox else "")
 
 
-async def _create_payment_order(account, key, package_id, amount, credits, *, sandbox, email="", offer=""):
+async def _create_payment_order(account, key, package_id, amount, credits, *, sandbox, email="", offer="", method="sbp"):
     """Shared order creation; caller must resolve an authenticated actor first."""
     from bot.web_auth import _json
 
+    if sandbox and method not in web_iteropay.METHODS:
+        return _json({"ok": False, "error": "Способ оплаты недоступен."}, 400)
     iteropay = IteroPay.configured() if sandbox and web_iteropay.sandbox_checkout_enabled() else None
     available = bool(iteropay) if sandbox else _enabled() and lava_service.enabled
     if not available:
         return _json({"ok": False, "error": "Платёжный провайдер недоступен."}, 503)
     await ensure_web_payment_schema()
-    candidate = (web_iteropay.ORDER_PREFIX if iteropay else "web_") + uuid4().hex
+    candidate = (web_iteropay.order_prefix(method) if iteropay else "web_") + uuid4().hex
     stamp = int(time.time())
     async with db_backend.connect() as db:
         if db_backend.is_postgres():
@@ -367,6 +370,8 @@ async def _create_payment_order(account, key, package_id, amount, credits, *, sa
     if web_iteropay.is_sandbox_order(row[0]) != sandbox:
         return _json({"ok": False, "error": "Счёт относится к другому режиму оплаты."}, 409)
     if iteropay:
+        if web_iteropay.order_method(row[0]) != method:
+            return _json({"ok": False, "error": "Повторный ключ с другим способом оплаты."}, 409)
         if row[5] == "creating" and stamp - int(row[9]) < 86400:
             try:
                 await web_iteropay.start_order(row, iteropay)
@@ -470,7 +475,7 @@ async def _telegram_sandbox_account(telegram_id: int) -> str | None:
         return None
 
 
-async def create_telegram_sandbox_payment(telegram_id: int, package_id: str, key: str) -> web.Response:
+async def create_telegram_sandbox_payment(telegram_id: int, package_id: str, key: str, *, method: str = "sbp") -> web.Response:
     from bot.config import config
     from bot.web_auth import _json
 
@@ -487,7 +492,7 @@ async def create_telegram_sandbox_payment(telegram_id: int, package_id: str, key
     account = await _telegram_sandbox_account(telegram_id)
     if not account:
         return _json({"ok": False, "error": "forbidden"}, 403)
-    return await _create_payment_order(account, key, package_id, amount, credits, sandbox=True)
+    return await _create_payment_order(account, key, package_id, amount, credits, sandbox=True, method=method)
 
 
 async def telegram_sandbox_payment_status(telegram_id: int, order_id: str) -> web.Response:
