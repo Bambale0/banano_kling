@@ -6,6 +6,7 @@ import { useApp } from '@/lib/app-context'
 import { fetchPrompts } from '@/lib/api'
 import type { PromptItem } from '@/lib/types'
 import { genjutsuCall } from '@/lib/genjutsu-api'
+import { fetchTrendCatalog, ShowcaseApiError } from '@/lib/trend-catalog-api'
 
 jest.mock('@/lib/app-context', () => ({
   useApp: jest.fn(),
@@ -17,6 +18,11 @@ jest.mock('@/lib/api', () => ({
   deactivatePrompt: jest.fn(),
   submitPrompt: jest.fn(),
   uploadFile: jest.fn(),
+}))
+
+jest.mock('@/lib/trend-catalog-api', () => ({
+  ...jest.requireActual('@/lib/trend-catalog-api'),
+  fetchTrendCatalog: jest.fn(),
 }))
 
 jest.mock('@/lib/trend-admin-api', () => ({
@@ -32,6 +38,7 @@ jest.mock('@/components/trend-runner-dialog', () => ({
   TrendRunnerDialog: () => null,
 }))
 
+const mockedFetchTrendCatalog = jest.mocked(fetchTrendCatalog)
 const mockedUseApp = useApp as jest.MockedFunction<typeof useApp>
 const mockedFetchPrompts = fetchPrompts as jest.MockedFunction<typeof fetchPrompts>
 const mockedGenjutsuCall = genjutsuCall as jest.MockedFunction<typeof genjutsuCall>
@@ -83,6 +90,7 @@ describe('TrendsTab repeat pricing', () => {
       trendToRun: null,
       setTrendToRun: jest.fn(),
     } as unknown as ReturnType<typeof useApp>)
+    mockedFetchTrendCatalog.mockRejectedValue(new ShowcaseApiError('Legacy catalog', 404, 'not_found'))
     mockedFetchPrompts.mockResolvedValue([trend])
   })
 
@@ -93,28 +101,45 @@ describe('TrendsTab repeat pricing', () => {
       await screen.findByRole('button', { name: 'Повторить · 1.5🍌' }),
     ).toBeInTheDocument()
   })
-})
+  it('loads the live Genjutsu recipe price for trend cards', async () => {
+    const recipeId = 'a'.repeat(32)
+    mockedFetchPrompts.mockResolvedValue([{
+      ...trend,
+      id: 1707,
+      title: 'Genjutsu trend',
+      category: 'video',
+      tags: ['trend', 'trend-video'],
+      model: 'genjutsu',
+      repeat_cost: null,
+      generation_settings: {
+        kind: 'video', user_input: 'photo', model: 'genjutsu', ratio: '16:9',
+        genjutsu_recipe_id: recipeId,
+      },
+    }])
+    mockedGenjutsuCall.mockResolvedValue({ costs: { [recipeId]: 27 } } as never)
+
+    render(<TrendsTab />)
+
+    expect(await screen.findByRole('button', { name: 'Повторить · 27🍌' })).toBeInTheDocument()
+    expect(mockedGenjutsuCall).toHaveBeenCalledWith('recipe_costs', { recipe_ids: [recipeId] })
+  })
 
 
-it('loads the live Genjutsu recipe price for trend cards', async () => {
-  const recipeId = 'a'.repeat(32)
-  mockedFetchPrompts.mockResolvedValue([{
-    ...trend,
-    id: 1707,
-    title: 'Genjutsu trend',
-    category: 'video',
-    tags: ['trend', 'trend-video'],
-    model: 'genjutsu',
-    repeat_cost: null,
-    generation_settings: {
-      kind: 'video', user_input: 'photo', model: 'genjutsu', ratio: '16:9',
-      genjutsu_recipe_id: recipeId,
-    },
-  }])
-  mockedGenjutsuCall.mockResolvedValue({ costs: { [recipeId]: 27 } } as never)
-
-  render(<TrendsTab />)
-
-  expect(await screen.findByRole('button', { name: 'Повторить · 27🍌' })).toBeInTheDocument()
-  expect(mockedGenjutsuCall).toHaveBeenCalledWith('recipe_costs', { recipe_ids: [recipeId] })
+  it.each([40, 16])('renders the server HappyWan price %s on the catalog card', async (price) => {
+    mockedFetchTrendCatalog.mockResolvedValue([{
+      id: 1, title: 'Видео', emoji: '', sort_order: 0, is_visible: true, revision: 1, total: 1,
+      items: [{
+        ...trend,
+        id: 2907,
+        title: 'Цветок',
+        category: 'video',
+        model: undefined,
+        repeat_cost: price,
+        generation_settings: { kind: 'video', model: '', happywan_recipe: true, ratio: '9:16' },
+      }],
+    }])
+    render(<TrendsTab />)
+    expect(await screen.findByText('Цветок')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Открыть тренд Цветок' })).toHaveTextContent(price + '🍌')
+  })
 })
