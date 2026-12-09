@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from aiohttp import web
 
@@ -125,7 +126,7 @@ def _fallback_trend_settings(trend: Mapping[str, Any]) -> dict[str, Any]:
             "user_input": "photo",
             "model": model or "banana_pro",
             "ratio": "1:1",
-            "quality": "2K" if model in {"banana_pro", "banana_2", "banana_2_classic"} else "basic",
+            "quality": "2K" if model in {"banana_pro", "banana_2", "banana_2_classic", "banana_3"} else "basic",
             "count": 1,
             "nsfw_checker": False,
             "nsfw_enabled": False,
@@ -750,7 +751,7 @@ async def _run_image_trend(
     from bot import miniapp as miniapp_module
 
     model_meta = next(
-        (item for item in miniapp_module.IMAGE_MODELS if item["id"] == trend.model),
+        (item for item in miniapp_module.available_image_models(include_hidden=True) if item["id"] == trend.model),
         None,
     )
     if not model_meta:
@@ -766,7 +767,7 @@ async def _run_image_trend(
 
     quality = str(trend.settings.get("quality") or "basic")
     allowed_qualities = list(model_meta.get("qualities") or [])
-    if trend.model in {"banana_pro", "banana_2", "banana_2_classic"}:
+    if trend.model in {"banana_pro", "banana_2", "banana_2_classic", "banana_3"}:
         allowed_qualities = ["1K", "2K", "4K"]
     if allowed_qualities and quality not in allowed_qualities:
         raise TrendRunValidationError("Качество фото-тренда больше не поддерживается")
@@ -1213,12 +1214,14 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
     claim_reserved = False
     parsed: TrendRunRequest | None = None
     telegram_id: int | None = None
+    request_id: str | None = None
     quote_only = False
     validation_stage = "parse_json"
     try:
         body = await request.json()
         validation_stage = "parse_request"
         parsed = parse_trend_run_request(body)
+        request_id = parsed.client_request_id or uuid4().hex
         quote_only = body.get("pricing_quote_only") is True
 
         from bot import miniapp as miniapp_module
@@ -1240,6 +1243,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
 
         if prompt.get("model") in {"wan_3_prime", "wan_3"}:
             return web.json_response({"ok": False, "code": "wan3_editor_required", "trend_id": parsed.trend_id,
+                "request_id": request_id,
                 "error": "Откройте тренд в обновлённом редакторе Wan: он сохраняет все референсы и рассчитывает стоимость перед запуском.",
                 "retry_same_request": False}, status=409)
 
@@ -1258,6 +1262,8 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                         {
                             "ok": False,
                             "error": "Этот идентификатор уже использован для другого запуска",
+                            "code": "trend_request_id_conflict",
+                            "request_id": request_id,
                             "retry_same_request": False,
                         },
                         status=409,
@@ -1272,6 +1278,8 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                     {
                         "ok": False,
                         "error": "Этот запуск уже обрабатывается. Не нажимайте кнопку повторно.",
+                        "code": "trend_request_in_progress",
+                        "request_id": request_id,
                         "retry_same_request": True,
                     },
                     status=409,
@@ -1428,9 +1436,15 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
             )
 
         response_payload = _trend_response_payload(response)
+        response_payload.setdefault("request_id", request_id or uuid4().hex)
         if int(response.status) >= 400:
+            response_payload.setdefault("code", "trend_run_rejected")
             response_payload["retry_same_request"] = False
-            response = web.json_response(response_payload, status=int(response.status))
+        response = web.json_response(
+            response_payload,
+            status=int(response.status),
+            headers={"Cache-Control": "no-store"},
+        )
 
         if claim_reserved and claim_context:
             await _safe_complete_trend_run_claim(
@@ -1443,17 +1457,25 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
         return response
     except TrendRunValidationError as error:
         code = error.code or "trend_validation_failed"
+        request_id = request_id or uuid4().hex
         logger.warning(
-            "Trend request rejected: trend_id=%s telegram_id=%s stage=%s validation_stage=%s code=%s",
+            "Trend request rejected: trend_id=%s request_id=%s stage=%s validation_stage=%s code=%s",
             parsed.trend_id if parsed else None,
-            telegram_id,
+            request_id,
             "quote" if quote_only else "launch",
             validation_stage,
             code,
         )
         response = web.json_response(
-            {"ok": False, "error": str(error), "code": code, "retry_same_request": False},
+            {
+                "ok": False,
+                "error": str(error),
+                "code": code,
+                "request_id": request_id,
+                "retry_same_request": False,
+            },
             status=400,
+            headers={"Cache-Control": "no-store"},
         )
         if claim_reserved and claim_context:
             await _safe_complete_trend_run_claim(
@@ -1464,7 +1486,12 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
             )
         return response
     except Exception:
-        logger.exception("Mini App trend generation failed: validation_stage=%s", validation_stage)
+        request_id = request_id or uuid4().hex
+        logger.exception(
+            "Mini App trend generation failed: request_id=%s validation_stage=%s",
+            request_id,
+            validation_stage,
+        )
         # These stages have not called either paid launch handler. Release the
         # reserved claim as a terminal pre-dispatch failure, not an unknown
         # provider outcome. Never do this after entering dispatch.
@@ -1475,6 +1502,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 {
                     "ok": False,
                     "code": "trend_pre_dispatch_unavailable",
+                    "request_id": request_id,
                     "error": "Не удалось подготовить тренд. Средства не списаны. Попробуйте снова.",
                     "retry_same_request": False,
                 },
@@ -1491,6 +1519,8 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
             {
                 "ok": False,
                 "error": "Не удалось запустить тренд. Попробуйте ещё раз.",
+                "code": "trend_run_unknown",
+                "request_id": request_id,
                 "retry_same_request": True,
             },
             status=500,

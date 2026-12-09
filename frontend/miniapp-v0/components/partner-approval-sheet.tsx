@@ -7,7 +7,8 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useApp } from '@/lib/app-context'
-import { fetchPartnerOverview } from '@/lib/api'
+import { fetchPartnerOverview, type PartnerQuery } from '@/lib/api'
+import { initialPartnerQuery, PartnerDashboardView } from '@/components/partner-dashboard-view'
 import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 
 type PartnerOverview = Awaited<ReturnType<typeof fetchPartnerOverview>>
@@ -19,16 +20,22 @@ export function PartnerApprovalSheet() {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
+  const [query, setQuery] = useState<PartnerQuery>(initialPartnerQuery)
+  const queryRef = useRef(initialPartnerQuery)
   const isOpen = activeWorkspace === 'partners'
 
-  const loadPartnerData = useCallback(async (reset = false) => {
+  const loadPartnerData = useCallback(async (reset = false, nextQuery = queryRef.current) => {
     const currentRequest = ++requestId.current
     if (reset) setPartner(null)
     setIsLoading(true)
     setError(null)
     try {
-      const data = await fetchPartnerOverview()
-      if (currentRequest === requestId.current) setPartner(data)
+      const data = await fetchPartnerOverview(nextQuery)
+      if (currentRequest === requestId.current) {
+        setPartner(data)
+        queryRef.current = nextQuery
+        setQuery(nextQuery)
+      }
     } catch (cause) {
       if (currentRequest !== requestId.current) return
       const message = cause instanceof Error ? cause.message : 'Не удалось загрузить партнёрский кабинет'
@@ -47,7 +54,7 @@ export function PartnerApprovalSheet() {
 
   return (
     <Sheet open={isOpen} onOpenChange={(open) => !open && closeWorkspace()}>
-      <SheetContent side="bottom" className="h-[86vh] rounded-t-[28px] border-border/50 bg-background/95 px-0">
+      <SheetContent side="bottom" className="h-[92vh] rounded-t-[28px] border-border/50 bg-background/95 px-0 lg:mx-auto lg:max-w-6xl">
         <SheetHeader className="px-5 pt-3 text-left">
           <div className="mb-2">
             <div className="mb-3 h-1 w-10 rounded-full bg-border/80" />
@@ -67,14 +74,23 @@ export function PartnerApprovalSheet() {
           </div>
         </SheetHeader>
 
-        <div className="h-[calc(86vh-92px)] overflow-auto px-5 pb-8">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6">
           {partner ? (
+            <>
+            {error && <div role="alert" className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+              Не удалось обновить данные. Показаны последние успешно загруженные значения.
+              <Button variant="outline" className="mt-2" onClick={() => void loadPartnerData()} disabled={isLoading}>Повторить обновление</Button>
+            </div>}
             <PartnerCabinet
               partner={partner}
               referralLink={webReferralFromPlatformLink(partner.referral_link || '')}
               isLoading={isLoading}
+              stale={Boolean(error)}
               onRefresh={loadPartnerData}
+              query={query}
+              onQuery={(next) => void loadPartnerData(false, next)}
             />
+            </>
           ) : error ? (
             <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4">
               <p role="alert" className="text-sm text-muted-foreground">{error}</p>
@@ -100,12 +116,18 @@ function PartnerCabinet({
   partner,
   referralLink,
   isLoading,
+  stale,
   onRefresh,
+  query,
+  onQuery,
 }: {
   partner: PartnerOverview
   referralLink: string
   isLoading: boolean
+  stale: boolean
   onRefresh: () => Promise<void>
+  query: PartnerQuery
+  onQuery: (query: PartnerQuery) => void
 }) {
   return (
     <div className="space-y-4">
@@ -121,6 +143,8 @@ function PartnerCabinet({
         </div>
       </div>
 
+      {partner.dashboard ? <PartnerDashboardView data={partner.dashboard} query={query} onQuery={onQuery} loading={isLoading || stale} /> : <>
+      <p className="text-sm text-muted-foreground">Расширенная статистика временно недоступна.</p>
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl border border-border/50 bg-secondary/20 p-3">
           <p className="text-[11px] text-muted-foreground">Статус</p>
@@ -137,6 +161,8 @@ function PartnerCabinet({
           </p>
         </div>
       </div>
+
+      </>}
 
       {typeof partner.percent === 'number' && (
         <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4 text-sm">

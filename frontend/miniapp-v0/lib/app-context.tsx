@@ -1,9 +1,11 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { createContext, useContext, useState, useCallback, useEffect, useEffectEvent, useRef, type ReactNode } from 'react'
 import type { AppState, BootstrapResponse, FeedDeepLink, FeedItem, PromptItem, PromptPreset, SavedReference, ScenarioType, Task, TaskDetail, UploadedFile, VideoPromptPreset, WorkspacePanel } from './types'
 import { mockAppState, mockImageModels, mockVideoModels } from './mock-data'
-import { bootstrapApp, fetchFeedItem, fetchPromptDetail, fetchTaskDetail, getInitData, getStartParamFallback, hasTelegramInitData, waitForTelegramInitData } from './api'
+import { MiniAppApiError, bootstrapApp, fetchFeedItem, fetchPromptDetail, fetchTaskDetail, getInitData, getStartParamFallback, hasTelegramInitData, waitForTelegramInitData } from './api'
 import { genjutsuRecipeStartParam, parseMiniAppStartParam, startParamFromLocation } from './start-params'
 import { isVideoTrendItem, isWanTrendItem, resolveTrendSettings } from './trend-settings'
 import { genjutsuCall, openGenjutsu } from './genjutsu-api'
@@ -440,14 +442,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const accessRevision = chatAccessRevision.current
       const data = await bootstrapApp()
       applyBootstrap(data, accessRevision)
-    } catch {
+    } catch (error) {
+      if (error instanceof MiniAppApiError && error.code === 'telegram_session_expired') {
+        applyLockedState(error.message)
+        return
+      }
       applyBootstrapErrorState('Не удалось обновить данные прямо сейчас. Показываю только подтверждённые данные без демо-подстановок.')
     }
   }, [applyBootstrap, applyBootstrapErrorState, applyLockedState])
 
   const applyFeedRemix = useCallback(async (item: FeedItem, isCurrent: () => boolean) => {
+    if (item.gen_type !== 'video' && isHiddenImageModel(item.model)) {
+      throw new Error('Модель этой публикации скрыта.')
+    }
     if (item.gen_type === 'video') {
       const modelExists = state.videoModels.some((model) => model.id === item.model)
+      if (item.model === 'happywan' || item.model === 'happywan_prime') {
+        if (!isCurrent()) return
+        if (!modelExists) throw new Error('Модель этой публикации сейчас недоступна.')
+        setVideoPromptPreset({
+          title: 'Повторить HappyWan из ссылки', prompt: '', model: item.model,
+          scenario: 'video', ratio: item.aspect_ratio || '16:9', sourceFeedGenId: item.id,
+        })
+        setActiveTabState(2)
+        return
+      }
       const imageReferences = item.references_hidden ? [] : (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
       const videoReferences = item.references_hidden ? [] : (item.reference_videos || []).map((url, index) => feedReferenceToUploadedFile(url, index, 'video'))
       const scenario = imageReferences.length
@@ -569,6 +588,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (startTarget.kind === 'prompt') {
           const prompt = await fetchPromptDetail(startTarget.promptId)
           if (!isCurrent()) return
+          if (isHiddenImageModel(prompt.generation_settings?.model || prompt.model)) {
+            throw new Error('Модель этой публикации скрыта.')
+          }
           const isTrend = (prompt.tags || []).some(
             (tag) => String(tag).toLowerCase() === 'trend',
           )
@@ -722,8 +744,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const accessRevision = chatAccessRevision.current
         const data = await bootstrapApp(controller.signal)
         if (!controller.signal.aborted) applyBootstrap(data, accessRevision)
-      } catch {
-        // Keep the last confirmed state; the next tick or focus event retries.
+      } catch (error) {
+        if (!controller.signal.aborted && error instanceof MiniAppApiError && error.code === 'telegram_session_expired') {
+          applyLockedState(error.message)
+        }
       } finally {
         syncing = false
       }
@@ -741,7 +765,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisible)
       window.clearInterval(timer)
     }
-  }, [applyBootstrap, state.mode])
+  }, [applyBootstrap, applyLockedState, state.mode])
 
   useEffect(() => {
     if (pollRef.current) {

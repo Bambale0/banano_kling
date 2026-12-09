@@ -189,6 +189,7 @@ def _payment_options_keyboard(
     crypto: bool,
     freekassa: bool,
     robokassa: bool = False,
+    iteropay_test: bool = False,
 ) -> types.InlineKeyboardMarkup:
     """Show configured Lava.top first and keep existing reserve payment methods."""
 
@@ -205,6 +206,9 @@ def _payment_options_keyboard(
             text="⚡ Lava.top · СБП",
             callback_data=f"buy_lava_sbp_{package_id}",
         )
+    if iteropay_test:
+        builder.button(text="⚡ IteroPay · СБП (TEST)", callback_data=f"it_test_menu_{package_id}")
+        builder.button(text="💳 IteroPay · карта (TEST)", callback_data=f"it_test_card_menu_{package_id}")
     if freekassa:
         builder.button(
             text="↩️ Резерв · KASSA · СБП",
@@ -325,6 +329,9 @@ async def show_direct_payment_methods(
     has_freekassa = False
     has_stars = bool(config.TELEGRAM_STARS_ENABLED)
     has_crypto = bool(cryptobot_service.enabled)
+    from bot.handlers.iteropay_checkout import is_private_admin
+
+    has_iteropay_test = is_private_admin(callback)
 
     if not any(
         (
@@ -334,6 +341,7 @@ async def show_direct_payment_methods(
             has_freekassa,
             has_stars,
             has_crypto,
+            has_iteropay_test,
         )
     ):
         await callback.message.edit_text(
@@ -377,6 +385,7 @@ async def show_direct_payment_methods(
             crypto=has_crypto,
             freekassa=has_freekassa,
             robokassa=False,
+            iteropay_test=has_iteropay_test,
         ),
         parse_mode="HTML",
     )

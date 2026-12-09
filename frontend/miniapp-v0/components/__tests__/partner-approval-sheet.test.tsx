@@ -5,6 +5,11 @@ import { PartnerApprovalSheet } from '@/components/partner-approval-sheet'
 import { executeMiniAppAction, fetchPartnerOverview } from '@/lib/api'
 import { useApp } from '@/lib/app-context'
 
+jest.mock('recharts', () => {
+  const Chart = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
+  return { ResponsiveContainer: Chart, AreaChart: Chart, Area: Chart, CartesianGrid: Chart, Tooltip: Chart, XAxis: Chart, YAxis: Chart }
+})
+
 jest.mock('lucide-react', () => {
   const Icon = (props: React.SVGProps<SVGSVGElement>) => <svg {...props} />
   return {
@@ -142,5 +147,36 @@ describe('PartnerApprovalSheet', () => {
     expect(await screen.findByText('Ссылка временно недоступна')).toBeTruthy()
     expect((screen.getByRole('button', { name: /скопировать ссылку/i }) as HTMLButtonElement).disabled).toBe(true)
     expect(mockedExecuteMiniAppAction).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('ledger partner dashboard', () => {
+  it('renders actual totals and warns about incomplete history without changing rates', async () => {
+    jest.resetAllMocks()
+    mockedUseApp.mockReturnValue({ activeWorkspace: 'partners', closeWorkspace: jest.fn() } as unknown as ReturnType<typeof useApp>)
+    const line = { payments: 2, turnover_rub: 1234, commission_rub: 345 }
+    const p = { level1: line, level2: { payments: 0, turnover_rub: 0, commission_rub: 0 }, turnover_rub: 1234, commission_rub: 345, repeat_rub: 0, income_rub: 345 }
+    mockedFetchPartnerOverview.mockResolvedValue({
+      ...overview(), percent: 0,
+      dashboard: {
+        timezone: 'Europe/Moscow', as_of: '2026-12-08',
+        periods: { today: p, week: p, month: p, all: p }, chart: [],
+        team_counts: { level1: 12, level2: 3 },
+        available_rub: 245, balance_rub: 345, pending_rub: 100, withdrawn_rub: 0,
+        recorded_turnover_rub: 1234, account_turnover_rub: 2000, ledger_totals_match: false,
+        minimum_withdrawal_rub: 500, detail: 'team', level: 1, offset: 0, next_offset: null,
+        entries: [{ id: '98', name: 'Реферал', payments: 2, turnover_rub: 1234, commission_rub: 345 }],
+      },
+    })
+    render(<PartnerApprovalSheet />)
+    expect(await screen.findByText('Доступно к выводу')).toBeTruthy()
+    expect(screen.getByText('Реферал')).toBeTruthy()
+    expect(screen.getByText(/Исторические счётчики не совпадают/)).toBeTruthy()
+    expect(screen.getByText(/1 уровня: 0%/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Оформить вывод в Telegram' })).toBeDisabled()
+    expect(mockedFetchPartnerOverview).toHaveBeenCalledWith(expect.objectContaining({ dashboard: true, detail: 'team', level: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Покупки' }))
+    await waitFor(() => expect(mockedFetchPartnerOverview).toHaveBeenCalledWith(expect.objectContaining({ detail: 'payments', offset: 0 })))
   })
 })

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import time
 from functools import wraps
 from typing import Any
 from uuid import UUID
@@ -51,10 +53,37 @@ async def _actor_from_request(request: web.Request, body: dict[str, Any]) -> Wan
     )
 
 
-def _json_error(message: str, *, status: int = 400, code: str = "wan3_error") -> web.Response:
+def _json_error(
+    message: str,
+    *,
+    status: int = 400,
+    code: str = "wan3_error",
+    details: dict[str, Any] | None = None,
+) -> web.Response:
     from bot.services.wan3_public_errors import public_wan_error
 
-    response = web.json_response({"ok": False, "error": public_wan_error(message, code=code), "code": code}, status=status)
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": public_wan_error(message, code=code),
+        "code": code,
+    }
+    # Only expose bounded numeric preflight facts; never pass provider or
+    # client-controlled metadata through this public error envelope.
+    if details:
+        allowed = {
+            "max_total_duration_seconds",
+            "source_video_duration_seconds",
+            "max_output_duration_seconds",
+            "requested_output_duration_seconds",
+        }
+        safe_details = {}
+        for key in allowed:
+            value = details.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 3600:
+                safe_details[key] = value
+        if safe_details:
+            payload["details"] = safe_details
+    response = web.json_response(payload, status=status)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -98,6 +127,12 @@ def _quote_response(quote) -> dict[str, Any]:
         notice = 'Цена фиксируется за входное видео и выбранную длительность результата. ' + notice
     if auto:
         notice = 'Auto резервирует максимум 30 суммарных видеосекунд; неиспользованная часть возвращается после проверки результата. ' + notice
+    from bot.services.happywan_preview import is_happywan_model
+
+    if is_happywan_model(model.key):
+        notice = ("Бананы не списываются (админ)." if quote.admin_free else
+                  "Auto: резерв на 45 секунд результата, неиспользованный остаток возвращается." if auto else
+                  "Цена фиксируется за входное видео и выбранную длительность результата.")
     return {
         "ok": True,
         "quote_hash": quote.quote_hash,
@@ -163,12 +198,17 @@ def _log_quote_rejection(actor, payload, recipe, exc):
         value = recipe.get(key)
         return value if type(value) is int and 0 < value < 2**63 else "-"
 
+    details = exc.details if isinstance(exc.details, dict) else {}
     logger.warning(
         "Wan3 quote rejected: actor_id=%s request_id=%s model=%s trend_id=%s "
-        "source_feed_gen_id=%s status=%s reason=%s",
+        "source_feed_gen_id=%s status=%s reason=%s source_video_seconds=%s "
+        "max_output_seconds=%s requested_output_seconds=%s",
         actor.user_id, request_id, model, source_id("trend_id"),
         source_id("source_feed_gen_id"), exc.status,
         _QUOTE_VALIDATION_REASONS.get(str(exc), "other_validation"),
+        details.get("source_video_duration_seconds", "-"),
+        details.get("max_output_duration_seconds", "-"),
+        details.get("requested_output_duration_seconds", "-"),
     )
 
 
@@ -201,7 +241,7 @@ async def miniapp_generate_wan(request: web.Request, body: dict[str, Any] | None
     except Wan3PrimeValidationError as exc:
         if quote_only and actor is not None:
             _log_quote_rejection(actor, payload, recipe, exc)
-        return _json_error(str(exc), status=exc.status, code="validation_error")
+        return _json_error(str(exc), status=exc.status, code=exc.code, details=exc.details)
     except Wan3PrimeLifecycleError as exc:
         return _json_error(str(exc), status=exc.status, code=exc.code)
     except PermissionError:
@@ -219,7 +259,7 @@ async def _quote_route(request: web.Request) -> web.Response:
         body = {**body, "quoteOnly": True}
         return await miniapp_generate_wan(request, body)
     except Wan3PrimeValidationError as exc:
-        return _json_error(str(exc), status=exc.status, code="validation_error")
+        return _json_error(str(exc), status=exc.status, code=exc.code, details=exc.details)
 
 
 async def _launch_route(request: web.Request) -> web.Response:
@@ -402,17 +442,27 @@ async def _upload_chunk_route(request: web.Request) -> web.Response:
         if not init_data:
             raise Wan3PrimeLifecycleError('Откройте Mini App из Telegram.', status=401, code='auth_required')
         actor = await _actor_from_request(request, {'init_data': init_data})
+        read_started = time.monotonic()
         fields, chunk = await _read_upload_chunk(request)
+        read_ms = (time.monotonic() - read_started) * 1000
         if not {'upload_id', 'index', 'total'} <= fields.keys() or not isinstance(fields['upload_id'], str):
             raise Wan3PrimeValidationError('Не хватает данных для загрузки.')
         if any(isinstance(fields[key], bool) or not isinstance(fields[key], (str, int))
                or not str(fields[key]).isascii() or not str(fields[key]).isdigit() for key in ('index', 'total')):
             raise Wan3PrimeValidationError('Неверный номер части файла.')
-        await wan3_prime_storage.save_chunk(actor, upload_id=fields['upload_id'],
+        save_started = time.monotonic()
+        stages = await wan3_prime_storage.save_chunk(actor, upload_id=fields['upload_id'],
             index=int(fields['index']), total=int(fields['total']), chunk=chunk)
-        logger.info('Wan3 chunk accepted: telegram_id=%s transport=%s cached_bytes=%s wire_bytes=%s decoded_bytes=%s',
-                    actor.telegram_id, transport, getattr(request, '_wan3_chunk_cached_bytes', None),
-                    getattr(request, '_wan3_chunk_wire_bytes', None), len(chunk))
+        stages = stages if isinstance(stages, dict) else {}
+        logger.info(
+            'Wan3 chunk accepted: upload_id=%s index=%s telegram_id=%s transport=%s '
+            'cached_bytes=%s wire_bytes=%s decoded_bytes=%s read_ms=%.1f save_ms=%.1f write_ms=%s session_ms=%s',
+            fields['upload_id'], fields['index'], actor.telegram_id, transport,
+            getattr(request, '_wan3_chunk_cached_bytes', None),
+            getattr(request, '_wan3_chunk_wire_bytes', None), len(chunk),
+            read_ms, (time.monotonic() - save_started) * 1000,
+            stages.get('write_ms'), stages.get('session_ms'),
+        )
         return _json_ok({'ok': True})
     except Wan3PrimeValidationError as exc:
         logger.warning('Wan3 chunk rejected: telegram_id=%s transport=%s cached_bytes=%s wire_bytes=%s content_length=%s status=%s error_type=%s',
@@ -609,6 +659,10 @@ async def import_telegram_wan3_prime_reference(*, telegram_id: int, kind: str, u
 
 async def owner_telegram_wan3_prime_recipe(*, telegram_id: int, task_id: str) -> dict:
     return await wan3_prime_lifecycle.owner_recipe(await _telegram_actor(telegram_id), task_id)
+
+
+async def owner_telegram_completed_happywan_recipe(*, telegram_id: int, task_id: str) -> dict:
+    return await wan3_prime_lifecycle.owner_completed_happywan_recipe(await _telegram_actor(telegram_id), task_id)
 
 
 async def store_telegram_wan3_prime_media(*, telegram_id: int, bot, file_id: str, filename: str, kind: str, declared_size: int | None) -> dict:

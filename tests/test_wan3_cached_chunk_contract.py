@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -88,7 +89,7 @@ class CachedChunkContract(unittest.IsolatedAsyncioTestCase):
                  and node.name in {'_read_upload_chunk', '_upload_chunk_route'}]
         self.assertEqual(len(nodes), 2)
         self.ns = {'web': web, 'Any': object, 'Wan3PrimeValidationError': ValidationError,
-                   'Wan3PrimeLifecycleError': LifecycleError, 'logger': self.logger,
+                   'Wan3PrimeLifecycleError': LifecycleError, 'logger': self.logger, 'time': time,
                    '_actor_from_request': actor, 'wan3_prime_storage': self.storage,
                    '_json_error': error, '_json_ok': web.json_response}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), self.ns)  # noqa: S102 - isolated actual route, no application imports

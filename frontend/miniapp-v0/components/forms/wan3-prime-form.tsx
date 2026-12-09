@@ -10,7 +10,7 @@ import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-pers
 import { normalizeWan3ImageForRetry, Wan3ImagePreparationError } from '@/lib/wan3-image-normalize'
 import {
   fetchWan3PrimeOwnerRecipe, fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateWan3Prime, importWan3PrimeReference,
-  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, wan3SafeError, Wan3ImageReadError, Wan3PrimeApiError,
+  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, discardResumableWanReference, wan3SafeError, Wan3ImageReadError, Wan3PrimeApiError,
   type Wan3PrimeGenerateRequest, type Wan3PrimeGenerateResponse,
   type Wan3PrimeQuoteResponse, type Wan3PrimeRecipe, type Wan3PrimeScenario,
   type Wan3PrimeUploadKind, type Wan3PrimeRepeatPlan, type Wan3PrimeRepeatSlot,
@@ -72,11 +72,19 @@ function recipeIssue(recipe: Wan3PrimeRecipe): string | null {
 interface MediaFieldProps {
   title: string; label: string; prefix: string; kind: Wan3PrimeUploadKind | 'link'; values: string[]
   limit: number; offset?: number; disabled?: boolean; hint?: string; resetKey: string; resetRecipe?: Wan3PrimeRecipe | null
-  allowImport?: boolean; blockFailedUploads?: boolean
+  allowImport?: boolean; blockFailedUploads?: boolean; resumeOnTimeout?: boolean
   onUploadIssue: (fieldId: string, blocked: boolean) => void
   onChange: (values: string[]) => void; onBusy: (delta: number) => void; onError: (message: string) => void
 }
-function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
+function discardPausedReferences(files: File[]): void {
+  for (const file of files) {
+    // Cleanup can overlap an in-flight abort or a navigation. The client
+    // releases only the matching signed owner's upload; server expiry remains.
+    void discardResumableWanReference(file).catch(() => {})
+  }
+}
+
+export function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, resumeOnTimeout = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
   const fieldId = useId()
   const [external, setExternal] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
@@ -89,11 +97,21 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
   const input = useRef<HTMLInputElement | null>(null)
   const lock = useRef(false)
   const active = useRef<AbortController | null>(null)
+  const pausedFiles = useRef<File[]>([])
+  const lifecycleEpoch = useRef(0)
   useEffect(() => {
     setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); setProgress(''); setExternal(''); onUploadIssue(fieldId, false)
-    return () => { const previous = active.current; active.current = null; previous?.abort() }
-  }, [resetKey, resetRecipe, fieldId, onUploadIssue])
+    return () => {
+      lifecycleEpoch.current += 1
+      const previous = active.current; active.current = null; previous?.abort()
+      if (resumeOnTimeout) discardPausedReferences(pausedFiles.current)
+      pausedFiles.current = []
+    }
+  }, [resetKey, resetRecipe, fieldId, onUploadIssue, resumeOnTimeout])
   const fail = (message: string) => { onUploadIssue(fieldId, true); setFieldError(message); onError(message) }
+  const uploadReference: typeof uploadWan3PrimeReference = resumeOnTimeout
+    ? (fileKind, file, signal, progress) => uploadWan3PrimeReference(fileKind, file, signal, progress, { resumeOnTimeout: true })
+    : uploadWan3PrimeReference
   const upload = async (files: File[], retry = false) => {
     if (!files.length || lock.current || disabled || (blockFailedUploads && retryFiles.length > 0 && !retry)) return
     if (files.length + values.length > limit) { setRetryFiles([]); fail(`Можно добавить максимум ${limit}. Выбранные файлы не загружены.`); return }
@@ -122,7 +140,7 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
         }
         let stored
         try {
-          stored = await uploadWan3PrimeReference(kind as Wan3PrimeUploadKind, file, controller.signal, progress)
+          stored = await uploadReference(kind as Wan3PrimeUploadKind, file, controller.signal, progress)
         } catch (error) {
           // If complete rejected the original photo, releaseUpload has already
           // cancelled its owned session. Retry once using a local JPEG export.
@@ -131,21 +149,26 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
           setProgress('Подготавливаю совместимый JPEG из ' + caption + '…')
           const normalized = await normalizeWan3ImageForRetry(file, controller.signal)
           if (controller.signal.aborted || active.current !== controller) return
-          stored = await uploadWan3PrimeReference('image', normalized, controller.signal, progress)
+          if (resumeOnTimeout) files[index] = normalized
+          stored = await uploadReference('image', normalized, controller.signal, progress)
         }
         if (controller.signal.aborted || active.current !== controller) return
         next = [...next, stored.url]
         setNames(old => ({ ...old, [stored.url]: file.name }))
         onChange(next)
       }
+      pausedFiles.current = []
       if (input.current) input.current.value = ''
     } catch (error) {
+      const remaining = files.slice(index)
       if (active.current === controller) {
         if (preparing) controller.abort()
         const unreadablePickerFile = kind === 'image' && error instanceof Wan3ImageReadError
         // Retrying an expired iOS picker handle cannot work. Require a new
         // selection rather than retaining the inaccessible original File.
-        setRetryFiles(unreadablePickerFile ? [] : files.slice(index))
+        const retryable = unreadablePickerFile ? [] : remaining
+        if (resumeOnTimeout) pausedFiles.current = retryable
+        setRetryFiles(retryable)
         setNeedsFreshImage(unreadablePickerFile)
         if (unreadablePickerFile && input.current) input.current.value = ''
         const imageRejected = kind === 'image' && (
@@ -156,8 +179,22 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
           ? 'Фото не прошло проверку даже после преобразования. Сохраните его как обычный JPEG или PNG и попробуйте снова.'
           : wan3SafeError(error, 'Не удалось загрузить файл. Повторите загрузку.')
         fail((preparing ? 'Выбранные фото' : '«' + files[index].name + '»') + ': ' + reason)
-      }
+      } else if (resumeOnTimeout) discardPausedReferences(remaining)
     } finally { if (active.current === controller) { active.current = null; setProgress('') }; lock.current = false; onBusy(-1) }
+  }
+  const discardFailed = async () => {
+    if (lock.current || disabled) return
+    const epoch = lifecycleEpoch.current
+    lock.current = true
+    if (resumeOnTimeout) onBusy(1)
+    try {
+      if (resumeOnTimeout) for (const file of retryFiles) await discardResumableWanReference(file)
+      if (lifecycleEpoch.current !== epoch) return
+      pausedFiles.current = []
+      setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
+    } catch (error) {
+      if (lifecycleEpoch.current === epoch) fail(wan3SafeError(error, 'Не удалось отменить незавершённую загрузку.'))
+    } finally { lock.current = false; if (resumeOnTimeout) onBusy(-1) }
   }
   const importUrl = async () => {
     if (lock.current || disabled || !external.trim()) return
@@ -196,9 +233,7 @@ function MediaField({ title, label, prefix, kind, values, limit, offset = 1, dis
     {fieldError ? <p role="alert" className="break-words text-xs text-destructive">{fieldError}</p> : null}
     {needsFreshImage ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => input.current?.click()}>Выбрать фото заново</Button> : null}
     {retryFiles.length ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { void upload(retryFiles, true) }}>Повторить загрузку</Button> : null}
-    {blockFailedUploads && blocked ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
-      setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
-    }}>Удалить незагруженные файлы</Button> : null}
+    {blockFailedUploads && blocked ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { void discardFailed() }}>Удалить незагруженные файлы</Button> : null}
     {allowImport ? <details className="text-xs"><summary className="cursor-pointer py-1 text-muted-foreground">{kind === 'link' ? 'Добавить адрес страницы' : 'Импортировать по ссылке'}</summary>
       <div className="mt-2 flex min-w-0 gap-2"><Input aria-label={`Ссылка: ${title}`} value={external} onChange={e => setExternal(e.target.value)} placeholder="https://…" disabled={disabled} className="min-w-0 text-xs" />
         <Button type="button" variant="outline" size="sm" disabled={disabled || (blockFailedUploads && retryFiles.length > 0) || !external.trim()} onClick={() => { void importUrl() }}>Добавить</Button></div>
@@ -263,6 +298,7 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   const [sending, setSending] = useState(false)
   const [attempted, setAttempted] = useState(false)
   const [quoteState, setQuoteState] = useState<{ snapshot: string; quote: Wan3PrimeQuoteResponse } | null>(null)
+  const [maxOutputDuration, setMaxOutputDuration] = useState(30)
   const [error, setError] = useState('')
   const [result, setResult] = useState<Wan3PrimeGenerateResponse | null>(null)
   const frozenRequest = useRef<Wan3PrimeGenerateRequest | null>(null)
@@ -284,7 +320,31 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
   const isReferences = !sourceId && ['reference', 'edit', 'file', 'link'].includes(recipe.scenario)
   const [extraSource, setExtraSource] = useState<'none' | 'file' | 'link'>(() => optionalSourceFor(recipe))
   const onBusy = (delta: number) => setPending(n => Math.max(0, n + delta))
-  const patch = (value: Partial<Wan3PrimeRecipe>) => { setRecipe(old => ({ ...old, ...value })); setError('') }
+  const patch = (value: Partial<Wan3PrimeRecipe>) => {
+    if (Object.prototype.hasOwnProperty.call(value, 'reference_video_urls')) setMaxOutputDuration(30)
+    setRecipe(old => ({ ...old, ...value }))
+    setError('')
+  }
+  const applyDurationLimit = useCallback((quoteError: unknown): boolean => {
+    if (!(quoteError instanceof Wan3PrimeApiError) || quoteError.code !== 'duration_total') return false
+    const maximum = quoteError.details?.max_output_duration_seconds
+    if (typeof maximum !== 'number' || !Number.isInteger(maximum) || maximum < 2 || maximum > 30) return false
+    setMaxOutputDuration(maximum)
+    setRecipe(old => old.duration === -1 ? old : { ...old, duration: Math.min(old.duration, maximum) })
+    setQuoteState(null)
+    setError('Для выбранных исходных видео длительность результата ограничена ' + maximum
+      + ' секундами. Настройка скорректирована; стоимость пересчитывается.')
+    return true
+  }, [])
+  const applyDurationLimitFromQuote = useCallback((quote: Wan3PrimeQuoteResponse) => {
+    const sourceSeconds = quote.source_video_duration_seconds
+    if (!Number.isFinite(sourceSeconds)) return
+    const maximum = Math.max(2, Math.min(30, Math.floor(30 - sourceSeconds)))
+    setMaxOutputDuration(maximum)
+    setRecipe(old => old.duration === -1 ? old : { ...old, duration: Math.min(old.duration, maximum) })
+  }, [])
+  const videoReferencesKey = JSON.stringify(recipe.reference_video_urls || [])
+  useEffect(() => { setMaxOutputDuration(30) }, [videoReferencesKey])
 
   useEffect(() => {
     if (draftOnly || !ownerTaskId) { setRecipeLoading(false); return }
@@ -361,15 +421,22 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       void quoteWan3Prime({ recipe: JSON.parse(key), client_request_id: requestId }, abort.signal)
         .then(value => {
           if (!value.quote_hash || !Number.isFinite(value.reserve_cost) || value.reserve_cost < 0) throw new Error('Сервер не подтвердил стоимость.')
-          if (!abort.signal.aborted && currentSnapshot.current === key) setQuoteState({ snapshot: key, quote: value })
+          if (!abort.signal.aborted && currentSnapshot.current === key) {
+            applyDurationLimitFromQuote(value)
+            setQuoteState({ snapshot: key, quote: value })
+            setError('')
+          }
         })
         .catch(error => {
-          if (!abort.signal.aborted && currentSnapshot.current === key) setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+          if (!abort.signal.aborted && currentSnapshot.current === key
+            && !applyDurationLimit(error)) {
+            setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+          }
         })
         .finally(() => { if (!abort.signal.aborted) setQuoting(false) })
     }, 350)
     return () => { clearTimeout(timer); abort.abort(); setQuoting(false) }
-  }, [snapshot, requestId, attempted, pending, recipeLoading, planLoading, issue, disabledReason, draftOnly, ownerTaskId, ownerReady])
+  }, [snapshot, requestId, attempted, pending, recipeLoading, planLoading, issue, disabledReason, draftOnly, ownerTaskId, ownerReady, applyDurationLimit, applyDurationLimitFromQuote])
 
   const calculate = async () => {
     if (draftOnly || working || attempted || issue || disabledReason) return
@@ -377,8 +444,17 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
     try {
       const value = await quoteWan3Prime({ recipe, client_request_id: requestId })
       if (!value.quote_hash || !Number.isFinite(value.reserve_cost) || value.reserve_cost < 0) throw new Error('Сервер не подтвердил стоимость. Повторите расчёт.')
-      if (currentSnapshot.current === key) setQuoteState({ snapshot: key, quote: value })
-    } catch (error) { if (currentSnapshot.current === key) setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.')) }
+      if (currentSnapshot.current === key) {
+        applyDurationLimitFromQuote(value)
+        setQuoteState({ snapshot: key, quote: value })
+        setError('')
+      }
+    } catch (error) {
+      if (currentSnapshot.current === key
+        && !applyDurationLimit(error)) {
+        setError(wan3SafeError(error, 'Не удалось рассчитать стоимость. Повторите расчёт.'))
+      }
+    }
     finally { setQuoting(false) }
   }
   const launch = async () => {
@@ -474,7 +550,7 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       <fieldset disabled={locked} className="grid min-w-0 grid-cols-2 gap-3">
         <label className="space-y-1 text-xs">Качество<select aria-label="Качество Wan" className={SELECT} value={recipe.resolution} onChange={e => patch({ resolution: e.target.value as Wan3PrimeRecipe['resolution'] })}>{['480P', '720P', '1080P'].map(q => <option key={q}>{q}</option>)}</select></label>
         <label className="space-y-1 text-xs">Формат кадра<select aria-label="Формат Wan" className={SELECT} value={recipe.aspect_ratio} onChange={e => patch({ aspect_ratio: e.target.value as Wan3PrimeRecipe['aspect_ratio'] })}>{RATIOS.map(r => <option key={r} value={r}>{r === 'adaptive' ? 'Автоматически' : r}</option>)}</select></label>
-        <Wan3DurationSelect value={recipe.duration} disabled={locked} onChange={duration => patch({ duration })} />
+        <Wan3DurationSelect value={recipe.duration} max={maxOutputDuration} disabled={locked} onChange={duration => patch({ duration })} />
         <label className="space-y-1 text-xs">Вариант результата, необязательно<Input aria-label="Вариант результата Wan" type="number" min={0} max={2147483647} step={1} placeholder="Случайный" value={recipe.seed ?? ''} onChange={e => patch({ seed: e.target.value === '' ? null : Number(e.target.value) })} /></label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Аудио в результате" checked={recipe.audio} onChange={e => patch({ audio: e.target.checked })} />Аудио в результате</label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="Проверка контента" checked={recipe.nsfw_checker} onChange={e => patch({ nsfw_checker: e.target.checked })} />Проверка контента</label>

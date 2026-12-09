@@ -1348,7 +1348,9 @@ try {
   // Astro: authenticated admin-only catalog, no wallet debits or real provider calls.
   bootstrapPayload.is_admin = false
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
+  const mainTabBar = page.getByRole('navigation', { name: 'Разделы приложения' })
+  await mainTabBar.getByRole('button', { name: 'Партнёры', exact: true }).waitFor()
+  assert.equal(await mainTabBar.getByRole('button', { name: 'Motion', exact: true }).count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
   assert.equal(await page.locator('.astro-shell').count(), 0)
   assert.equal(astroPriceRequests, 0)
@@ -1357,7 +1359,8 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   const publicAstro = page.getByRole('button', { name: 'Астро', exact: true })
   await publicAstro.waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Motion', exact: true }).count(), 1)
+  assert.equal(await mainTabBar.getByRole('button', { name: 'Партнёры', exact: true }).count(), 1)
+  assert.equal(await mainTabBar.getByRole('button', { name: 'Motion', exact: true }).count(), 0)
   await publicAstro.click()
   await page.getByRole('button', { name: 'Натальная карта 51,25 🍌', exact: true }).click()
   await page.getByLabel('person: дата рождения').fill('29.02.2000')
@@ -1461,7 +1464,7 @@ try {
   await page.locator('[aria-label="Рассчитанные межкартные аспекты"]').getByText('Солнце — дом 3').waitFor()
   bootstrapPayload.is_admin = false
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.getByRole('button', { name: 'Motion', exact: true }).waitFor()
+  await mainTabBar.getByRole('button', { name: 'Партнёры', exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Астро', exact: true }).count(), 0)
   assert.equal(await page.locator('.astro-shell').count(), 0)
 

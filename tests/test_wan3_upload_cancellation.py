@@ -616,3 +616,25 @@ async def test_import_request_abort_awaits_shared_persistence_before_discarding_
     assert len(list(harness.module.UPLOAD_ROOT.rglob("*.txt"))) == media_count == 1
     assert not (harness.module.CHUNK_ROOT / sessions[0][0]).exists()
     assert (await storage.cancel_upload(harness.actor, upload_id=sessions[0][0]))["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_resumed_chunk_keeps_bytes_and_database_count_idempotent(harness, monkeypatch):
+    storage = await initialized(harness)
+    monkeypatch.setattr(harness.module, "_chunk_size", lambda _kind: 4)
+    upload = await storage.init_upload(harness.actor, kind="file", filename="resume.txt", size=8)
+    upload_id = upload["upload_id"]
+    await storage.save_chunk(harness.actor, upload_id=upload_id, index=0, total=2, chunk=b"head")
+    first = await storage.save_chunk(harness.actor, upload_id=upload_id, index=1, total=2, chunk=b"tail")
+    retry = await storage.save_chunk(harness.actor, upload_id=upload_id, index=1, total=2, chunk=b"tail")
+    for stages in (first, retry):
+        assert set(stages) == {"write_ms", "session_ms"}
+        assert all(value >= 0 for value in stages.values())
+    session = await row(harness, upload_id)
+    assert session["received_chunks"] == 2
+    working = harness.module.CHUNK_ROOT / upload_id
+    assert (working / "000000.part").read_bytes() == b"head"
+    assert (working / "000001.part").read_bytes() == b"tail"
+    with pytest.raises(ValidationError, match="Chunk hash changed"):
+        await storage.save_chunk(harness.actor, upload_id=upload_id, index=1, total=2, chunk=b"evil")
+    assert (working / "000001.part").read_bytes() == b"tail"

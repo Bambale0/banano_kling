@@ -179,52 +179,64 @@ def _compact_payload(route: dict) -> str:
     )
 
 
-async def _persist_generation_provider(task_id: str) -> None:
-    # Match the generation metadata CAS pattern; don't clobber delivery/refund
-    # state or make telemetry a new failure path for an accepted paid task.
+async def _persist_generation_provider(task_id: str, *, expected_provider: str | None = None) -> None:
+    # Preserve the lock order used by all transitions taking both rows:
+    # generation first, then route. A SQL snapshot alone is stale if a writer
+    # updates the route while our statement waits for the generation row.
     try:
-        for _ in range(4):
-            async with db_backend.connect() as db:
-                db.row_factory = db_backend.Row
-                if not await _table_exists(db, "generation_tasks"):
-                    return
-                route = await (
-                    await db.execute(
-                        "SELECT r.*, g.request_data AS generation_metadata "
-                        "FROM seedance_provider_routes r JOIN generation_tasks g "
-                        "ON r.task_id = g.task_id WHERE r.task_id = ?",
-                        (task_id,),
-                    )
-                ).fetchone()
-                if not route:
-                    return
-                identity = _route_metadata(dict(route))
-                if not identity:
-                    return
-                raw = route["generation_metadata"]
-                old = raw if raw is not None else "{}"
-                data = json.loads(old or "{}")
-                if (
-                    not isinstance(data, dict)
-                    or data.get("seedance_routing") == identity
-                ):
-                    return
-                data["seedance_routing"] = identity
-                updated = await db.execute(
-                    "UPDATE generation_tasks SET request_data = ? "
-                    "WHERE task_id = ? AND COALESCE(request_data, '{}') = ?",
-                    (json.dumps(data, ensure_ascii=False), task_id, old),
+        postgres = db_backend.is_postgres()
+        async with db_backend.connect() as db:
+            db.row_factory = db_backend.Row
+            await db.execute("BEGIN IMMEDIATE")
+            if not await _table_exists(db, "generation_tasks") or not await _table_exists(db):
+                return
+            generation = await (
+                await db.execute(
+                    "SELECT request_data FROM generation_tasks WHERE task_id = ?"
+                    + (" FOR UPDATE" if postgres else ""),
+                    (task_id,),
                 )
-                await db.commit()
-                if updated.rowcount == 1:
-                    return
-        logger.warning("Seedance provider metadata CAS exhausted: task_id=%s", task_id)
-    except Exception as exc:  # noqa: BLE001 - never fail an accepted generation for telemetry
+            ).fetchone()
+            if not generation:
+                return
+            route = await (
+                await db.execute(
+                    "SELECT * FROM seedance_provider_routes WHERE task_id = ?"
+                    + (" FOR SHARE" if postgres else ""),
+                    (task_id,),
+                )
+            ).fetchone()
+            if not route:
+                return
+            identity = _route_metadata(dict(route))
+            if not identity or (expected_provider and identity["provider"] != expected_provider):
+                return
+            saved = generation["request_data"]
+            old = "{}" if saved is None else saved
+            data = json.loads(old or "{}")
+            if not isinstance(data, dict) or data.get("seedance_routing") == identity:
+                return
+            data["seedance_routing"] = identity
+            await db.execute(
+                "UPDATE generation_tasks SET request_data = ? "
+                "WHERE task_id = ? AND COALESCE(request_data, '{}') = ?",
+                (json.dumps(data, ensure_ascii=False), task_id, old),
+            )
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - analytics cannot fail an accepted generation
         logger.warning(
             "Seedance provider metadata unavailable: task_id=%s error_type=%s",
             task_id,
             type(exc).__name__,
         )
+
+
+async def persist_seedance_kie_terminal_metadata(canonical_data: dict) -> None:
+    """Copy known KIE provenance even when only a verified webhook completes it."""
+    state = str(canonical_data.get("state") or canonical_data.get("status") or "").lower()
+    task_id = str(canonical_data.get("taskId") or "").strip()
+    if task_id and state in (FAILURES | {"success", "completed", "done", "succeeded", "finished"}):
+        await _persist_generation_provider(task_id, expected_provider="kie")
 
 
 async def _register_direct_kie(
@@ -766,6 +778,10 @@ async def _resolve_kie_fallback(route: dict) -> dict:
             return _record(route, "generating")
         state = str(data.get("state") or "").lower()
         if state in FAILURES:
+            logger.warning(
+                "Seedance provider terminal: task_id=%s provider=kie request_id=%s status=failed",
+                task_id, route["request_id"],
+            )
             await _fail_route(
                 task_id, json.loads(route["payload"])["model"], "kie_generation_failed"
             )
@@ -781,6 +797,10 @@ async def _resolve_kie_fallback(route: dict) -> dict:
             result_url=urls[0],
             lease_until=0,
             payload=_compact_payload(route),
+        )
+        logger.info(
+            "Seedance provider terminal: task_id=%s provider=kie request_id=%s status=completed",
+            task_id, route["request_id"],
         )
         return _record(route, "success", url=urls[0])
     except Exception as exc:  # noqa: BLE001 - outage must not become a refund
@@ -868,6 +888,10 @@ async def resolve_seedance_status(
         record = await neironych_seedance_admin_service.get_status(route["request_id"])
         state = str(record.get("status") or "").lower()
         if state in {"failed", "expired"}:
+            logger.warning(
+                "Seedance provider terminal: task_id=%s provider=neironych request_id=%s status=%s",
+                task_id, route["request_id"], state,
+            )
             await _neironych_failed(
                 task_id, json.loads(route["payload"]), "neironych_" + state
             )

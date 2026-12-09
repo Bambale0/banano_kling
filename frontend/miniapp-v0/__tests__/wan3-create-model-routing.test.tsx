@@ -12,6 +12,7 @@ jest.mock('@/components/forms/upload-area', () => ({ UploadArea: () => null }))
 jest.mock('@/components/forms/scenario-select', () => ({ ScenarioSelect: () => null }))
 jest.mock('@/components/forms/duration-select', () => ({ DurationSelect: () => null }))
 jest.mock('@/components/forms/wan3-prime-form', () => ({
+  MediaField: (props: any) => <div data-testid="happywan-media-field">{props.title}</div>,
   Wan3PrimeForm: (props: any) => <div data-testid="wan-form" data-model={props.model} data-owner={props.ownerTaskId || ''} data-recipe-model={props.initialRecipe?.model || ''} data-source={props.publicationSourceId || ''}>{props.modelSelector}</div>,
 }))
 
@@ -61,4 +62,53 @@ test.each(['wan_3', 'wan_3_prime'] as const)('switching away from %s clears stal
   expect(screen.getByTestId('wan-form')).toHaveAttribute('data-recipe-model', '')
   expect(screen.getByTestId('wan-form')).toHaveAttribute('data-source', '')
   expect(onSubmit).not.toHaveBeenCalled()
+})
+
+
+
+test('HappyWan is hidden from ordinary users even if a stale catalog includes it', () => {
+  const previews: VideoModel[] = ['happywan', 'happywan_prime'].map(id => ({
+    ...models[0], id, label: id === 'happywan' ? 'HappyWan' : 'HappyWan Prime',
+  }))
+  const onSubmit = jest.fn()
+  render(<VideoGeneratorForm models={[...models, ...previews]} credits={100} isSubmitting={false} onSubmit={onSubmit} isAdmin={false} />)
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  const menu = within(screen.getByTestId('model-select-menu'))
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: 'happywan' } })
+  expect(menu.queryByRole('button', { name: /^HappyWan/ })).not.toBeInTheDocument()
+  expect(screen.queryByTestId('happywan-form')).not.toBeInTheDocument()
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+test.each(['happywan', 'happywan_prime'])('administrator selects %s and opens reference-first quick studio', id => {
+  const preview: VideoModel = {
+    ...models[0], id, label: id === 'happywan' ? 'HappyWan' : 'HappyWan Prime',
+  }
+  render(<VideoGeneratorForm models={[...models, preview]} credits={100} isSubmitting={false} onSubmit={jest.fn()} isAdmin />)
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  const menu = within(screen.getByTestId('model-select-menu'))
+  fireEvent.change(menu.getByLabelText('Поиск модели'), { target: { value: id } })
+  fireEvent.click(menu.getByRole('button', { name: /^HappyWan/ }))
+  const form = within(screen.getByTestId('happywan-form'))
+  expect(form.getByText(/Задача: По референсам/)).toBeInTheDocument()
+  expect(form.getByRole('button', { name: 'Проверить настройки' })).toBeDisabled()
+  expect(form.getAllByTestId('happywan-media-field')).toHaveLength(3)
+  fireEvent.click(form.getByRole('button', { name: 'PRO' }))
+  expect(form.getByRole('button', { name: 'По референсам' })).toHaveAttribute('aria-pressed', 'true')
+  expect(form.getByRole('button', { name: 'Продолжить видео' })).toBeInTheDocument()
+})
+
+
+test('ordinary user sees enabled HappyWan promotion and can open the same editor', () => {
+  const preview: VideoModel = {
+    ...models[0], id: 'happywan', label: 'HappyWan', happywan_public_enabled: true,
+  }
+  render(<VideoGeneratorForm models={[...models, preview]} credits={100} isSubmitting={false} onSubmit={jest.fn()} />)
+  fireEvent.click(screen.getByRole('button', { expanded: false }))
+  const menu = within(screen.getByTestId('model-select-menu'))
+  fireEvent.click(menu.getByRole('button', { name: /^HappyWan 🔥 NEW/ }))
+  const form = within(screen.getByTestId('happywan-form'))
+  expect(form.getByText(/Задача: По референсам/)).toBeInTheDocument()
+  expect(form.getByText('Баланс: 100 🍌')).toBeInTheDocument()
+  expect(form.queryByText('Администратор · без списания бананов')).not.toBeInTheDocument()
 })

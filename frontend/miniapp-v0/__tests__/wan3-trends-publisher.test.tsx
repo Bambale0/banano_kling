@@ -7,7 +7,7 @@ import * as wanApi from '@/lib/wan3-prime-api'
 const mockState = {
   mode: 'live', user: { isAdmin: true },
   imageModels: [{ id: 'banana_pro', label: 'Banana', ratios: ['1:1'], qualities: ['2K'] }],
-  videoModels: ['wan_3', 'wan_3_prime', 'seedance_2'].map(id => ({ id, label: id, supports: ['imgtxt'], ratios: ['16:9'], durations: [5] })),
+  videoModels: ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime', 'seedance_2'].map(id => ({ id, label: id, supports: ['imgtxt'], ratios: ['16:9'], durations: [5] })),
 }
 jest.mock('@/lib/app-context', () => ({ useApp: () => ({ state: mockState, trendToRun: null, setTrendToRun: jest.fn() }) }))
 jest.mock('@/lib/api', () => ({
@@ -25,7 +25,7 @@ jest.mock('@/components/trend-runner-dialog', () => ({ TrendRunnerDialog: () => 
 jest.mock('@/components/ui/dialog', () => ({ Dialog: () => null, DialogContent: () => null, DialogTitle: () => null }))
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
-  quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(), uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
+  quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(), quoteHappyWan: jest.fn(), generateHappyWan: jest.fn(), uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
 }))
 const apiMock = api as jest.Mocked<typeof api>
 const wanMock = wanApi as jest.Mocked<typeof wanApi>
@@ -325,4 +325,31 @@ test('WAN publication enforces the exact 64,000 UTF-8 byte budget without trunca
   const payload = apiMock.submitPrompt.mock.calls[0][0].generationSettings!
   expect(new Blob([JSON.stringify(payload)]).size).toBe(64_000)
   expect(payload.wan3_recipe?.prompt).toBe(exact)
+})
+
+test.each(['happywan', 'happywan_prime'] as const)('manual %s trend saves both references and explicit slot choices without generation', async model => {
+  render(<TrendsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Видео-тренд' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Видео-нейросеть' }), { target: { value: model } })
+  fireEvent.change(await screen.findByLabelText('Что должно происходить?'), { target: { value: 'Сохрани Image1 и движение в Video1' } })
+  fireEvent.change(screen.getByPlaceholderText('Название тренда'), { target: { value: 'HappyWan trend' } })
+  fireEvent.change(screen.getByLabelText('Preview тренда'), { target: { files: [file('preview.jpg')] } })
+  await waitFor(() => expect(screen.getByAltText('Preview тренда')).toHaveAttribute('src', 'https://owned/preview.jpg'))
+  await upload('Добавить фото', 'owner.png')
+  await upload('Добавить видео', 'source.mp4', 'video/mp4')
+  fireEvent.change(await screen.findByLabelText('При повторе: Image1'), { target: { value: 'fixed' } })
+  expect(screen.getByLabelText('При повторе: Video1')).toHaveValue('replaceable')
+  expect(screen.queryByRole('button', { name: 'Создать видео' })).not.toBeInTheDocument()
+  const publish = screen.getByRole('button', { name: 'Опубликовать тренд' })
+  await waitFor(() => expect(publish).toBeEnabled())
+  fireEvent.click(publish)
+  expect(apiMock.submitPrompt.mock.calls[0][0]).toMatchObject({
+    model, generationSettings: { wan3_recipe: {
+      model, scenario: 'reference', prompt: 'Сохрани Image1 и движение в Video1', output_format: 'mp4',
+      reference_image_urls: ['https://owned/owner.png'], reference_video_urls: ['https://owned/source.mp4'],
+    }, wan3_replacement_keys: ['video:0'] },
+  })
+  expect(wanMock.quoteHappyWan).not.toHaveBeenCalled()
+  expect(wanMock.generateHappyWan).not.toHaveBeenCalled()
 })

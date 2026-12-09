@@ -34,7 +34,7 @@ def _max_references() -> int:
         value = int(os.getenv("WEB_GENERATION_MAX_REFERENCES", "10"))
     except (TypeError, ValueError):
         return 10
-    return value if 1 <= value <= 12 else 10
+    return value if 1 <= value <= 14 else 10
 
 
 def _max_bytes(kind: str = "image") -> int:

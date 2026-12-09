@@ -426,6 +426,7 @@ BANANA_IMAGE_SERVICES = {
     "banana_pro",
     "banana_2",
     "banana_2_classic",
+    "banana_3",
     "nanobanana",
     "nano-banana-2-lite",
 }
@@ -433,6 +434,8 @@ BANANA_IMAGE_SERVICES = {
 
 def _get_image_provider_model(img_service: str, reference_images: list[str]) -> str:
     """Return provider-facing model identifier for routing logs."""
+    if img_service == "banana_3":
+        return "nano-banana-3"
     if img_service == "nano-banana-2-lite":
         return "nano-banana-2-lite"
     if img_service in {"banana_2", "banana_2_classic"}:
@@ -504,7 +507,7 @@ def _resolve_image_aspect_ratio(img_service: str, img_ratio: str, prompt: str) -
 
 def _get_max_image_references(img_service: str | None) -> int:
     normalized = str(img_service or "").strip()
-    if normalized == "banana_2":
+    if normalized in {"banana_2", "banana_3"}:
         from bot.services.neironych_nano_banana_admin_service import (
             NeironychNanoBananaAdminService,
         )
@@ -1265,7 +1268,7 @@ def _prepare_banana_reference_images(
     max_refs = (
         5 if img_service in {"seedream_edit", "seedream_5_pro"}
         else _get_max_image_references(img_service)
-        if img_service in {"seedream_55", "seedream_55_layers", "banana_2"}
+        if img_service in {"seedream_55", "seedream_55_layers", "banana_2", "banana_3"}
         else 8
     )
     direct_refs = [
@@ -1282,6 +1285,10 @@ def _resolve_image_unit_cost(
     reference_count: int = 0,
     max_images: int = 30,
 ) -> float:
+    if img_service == "banana_3":
+        from bot.creator_tariff import resolve_image_unit_cost
+
+        return resolve_image_unit_cost(img_service, img_quality, tariff=tariff)
     if img_service in {"seedream_55", "seedream_55_layers"}:
         return seedream55_cost(
             img_service, img_quality,
@@ -1445,6 +1452,20 @@ async def _start_image_generation_task(
             "error": policy_error,
         }
     img_ratio = _resolve_image_aspect_ratio(runtime_img_service, img_ratio, prompt)
+    if runtime_img_service == "banana_3":
+        from bot.services.nano_banana_3_settings import image_metadata, public_enabled
+
+        if not public_enabled():
+            return {"status": "failed", "task_id": None, "error": "provider_unavailable"}
+        meta = image_metadata()
+        if img_ratio not in meta["ratios"] or img_quality not in meta["qualities"]:
+            return {"status": "failed", "task_id": None, "error": "invalid_input"}
+        if not prompt.strip() or len(prompt) > 20000:
+            return {"status": "failed", "task_id": None, "error": "invalid_input"}
+        tariff = await get_actor_tariff(telegram_id)
+        expected = _resolve_image_unit_cost(runtime_img_service, img_quality, tariff=tariff)
+        if abs(float(unit_cost) - expected) > 0.00001:
+            return {"status": "failed", "task_id": None, "error": "price_mismatch"}
     seedream55_tariff = "standard"
     if runtime_img_service in {"seedream_55", "seedream_55_layers"}:
         try:
@@ -1480,7 +1501,7 @@ async def _start_image_generation_task(
         ref for ref in reference_images if not is_reference_contact_sheet_url(ref)
     ]
     original_reference_count = len(reference_images)
-    if runtime_img_service in {"banana_2", "banana_2_classic"} and len(source_reference_images) > _get_max_image_references(runtime_img_service):
+    if runtime_img_service in {"banana_2", "banana_2_classic", "banana_3"} and len(source_reference_images) > _get_max_image_references(runtime_img_service):
         return {"status": "failed", "task_id": None, "runtime_img_service": runtime_img_service,
                 "error": "reference_limit_exceeded"}
     reference_images = _prepare_banana_reference_images(
@@ -1598,7 +1619,7 @@ async def _start_image_generation_task(
                 json.loads(row["request_data"] or "{}"), local_task_id, provider_task_id,
             )
             metadata.update(
-                provider="neironych", provider_model="nano-banana-2.1",
+                provider="neironych", provider_model=("nano-banana-3" if runtime_img_service == "banana_3" else "nano-banana-2.1"),
                 provider_task_id=provider_task_id,
             )
             updated = await db.execute(
@@ -1609,7 +1630,14 @@ async def _start_image_generation_task(
                 raise RuntimeError("native_image_intent_not_persisted")
             await db.commit()
 
-    if runtime_img_service in {"banana_2", "banana_2_classic", "nano-banana-2-lite"}:
+    if runtime_img_service == "banana_3":
+        from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
+
+        result = await nano_banana_3_provider.submit(
+            banana_provider_prompt, img_ratio, img_quality, reference_images,
+            local_task_id=local_task_id, before_submit=persist_native_image_intent,
+        )
+    elif runtime_img_service in {"banana_2", "banana_2_classic", "nano-banana-2-lite"}:
         image_callback_url = (
             config.kie_market_notification_url
             if runtime_img_service == "nano-banana-2-lite" and config.WEBHOOK_HOST
@@ -1987,6 +2015,8 @@ async def _restore_image_task_to_state(
     except Exception:
         return False, "Данные исходной задачи повреждены."
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     img_service = request_data.get("img_service", task.model or "banana_pro")
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     if getattr(task, "source_feed_gen_id", None):
@@ -2678,6 +2708,24 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
     )
 
 
+def _nano_3_hidden_in_ui(model: str | None) -> bool:
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    return model_hidden_in_ui(model)
+
+
+async def _show_hidden_image_model_notice(message_or_callback) -> None:
+    text = "Эта фото-модель скрыта. Выберите другую модель."
+    if isinstance(message_or_callback, types.CallbackQuery):
+        if message_or_callback.message:
+            try:
+                await message_or_callback.message.edit_text(text, reply_markup=get_main_menu_button_keyboard())
+            except TelegramBadRequest:
+                pass
+    else:
+        await message_or_callback.answer(text, reply_markup=get_main_menu_button_keyboard())
+
+
 async def _show_repeat_image_screen(
     message_or_callback,
     state: FSMContext,
@@ -2685,6 +2733,9 @@ async def _show_repeat_image_screen(
     edit: bool = False,
 ) -> None:
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     task_id = str(data.get("repeat_source_task_id") or "")
     actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
     if actor_id is not None and task_id:
@@ -2735,6 +2786,8 @@ async def _ensure_repeat_image_state(
     task_id: str,
 ) -> tuple[bool, str | None]:
     task_id, task = await _resolve_repeat_image_task(task_id)
+    if _nano_3_hidden_in_ui(getattr(task, "model", None)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     data = await state.get_data()
     if data.get("repeat_source_task_id") == task_id:
         return True, None
@@ -2910,6 +2963,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     data = await state.get_data()
     state_matches_repeat = data.get("repeat_source_task_id") == task_id
@@ -3170,6 +3226,9 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     if generation_has_private_recipe(task):
         restored, error = await _restore_image_task_to_state(
@@ -3253,6 +3312,9 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
 
     if generation_has_private_recipe(task):
@@ -3592,6 +3654,21 @@ async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContex
     await state.set_data({
         **_default_image_flow_data(img_flow_step="upload_refs"),
         "img_service": "banana_2",
+    })
+    await _show_image_references_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "main_img_banana_3")
+async def show_main_img_banana_3(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.nano_banana_3_settings import image_ui_enabled
+
+    if not image_ui_enabled():
+        await callback.answer("Модель пока недоступна.", show_alert=True)
+        return
+    await state.set_data({
+        **_default_image_flow_data(img_flow_step="upload_refs"),
+        "img_service": "banana_3",
     })
     await _show_image_references_screen(callback, state)
     await callback.answer()
@@ -4552,6 +4629,8 @@ def _build_image_creation_text(
         info_lines.append(f"• Референсы: <code>{len(reference_images)}</code>")
     elif current_service in {"flux_pro", "seedream_5_pro", "seedream_55"}:
         info_lines.append("• Референсы: <code>0 (text-to-image)</code>")
+    if current_service == "banana_3":
+        info_lines.append(f"• Качество: <code>{img_quality}</code>")
     if current_service in {"seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         info_lines.append(f"• Quality: <code>{img_quality}</code>")
     if current_service in {"seedream_55", "seedream_55_layers"}:
@@ -4646,6 +4725,9 @@ async def _show_image_references_screen(
     current_count: int = 0,
 ):
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     current_service = data.get("img_service", "banana_pro")
     user_id = (
         message_or_callback.from_user.id
@@ -4727,6 +4809,9 @@ async def _show_image_creation_screen(
     intro_text: str = "",
 ):
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     user_id = (
         message_or_callback.from_user.id
         if hasattr(message_or_callback, "from_user")
@@ -6125,6 +6210,23 @@ async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext
     await callback.answer()
 
 
+@router.callback_query(F.data == "model_banana_3")
+async def handle_model_banana_3(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.nano_banana_3_settings import image_ui_enabled
+
+    if not image_ui_enabled():
+        await callback.answer("Модель пока недоступна.", show_alert=True)
+        return
+    await state.update_data(img_service="banana_3", img_ratio="1:1", img_quality="2K")
+    data = await state.get_data()
+    if data.get("img_flow_step") == "select_model":
+        await state.update_data(img_flow_step="upload_refs")
+        await _show_image_references_screen(callback, state)
+    else:
+        await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
 @router.callback_query(F.data == "model_banana_2_classic")
 async def handle_model_banana_2_classic(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(img_service="banana_2_classic")
@@ -6313,6 +6415,17 @@ async def handle_img_ratio_3_4(callback: types.CallbackQuery, state: FSMContext)
 async def handle_img_ratio_21_9(callback: types.CallbackQuery, state: FSMContext):
     """Выбор формата изображения 21:9"""
     await state.update_data(img_ratio="21:9")
+    await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"img_ratio_1_4", "img_ratio_4_1", "img_ratio_1_8", "img_ratio_8_1"}))
+async def handle_banana_3_extra_ratio(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if data.get("img_service") != "banana_3":
+        await callback.answer("Этот формат недоступен для выбранной модели.", show_alert=True)
+        return
+    await state.update_data(img_ratio=callback.data.removeprefix("img_ratio_").replace("_", ":"))
     await _show_image_creation_screen(callback, state)
     await callback.answer()
 
@@ -9370,6 +9483,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         )
         return
 
+    if _nano_3_hidden_in_ui(img_service):
+        await _show_hidden_image_model_notice(message)
+        return
     user = await get_or_create_user(message.from_user.id)
     tariff = await get_actor_tariff(message.from_user.id)
     try:

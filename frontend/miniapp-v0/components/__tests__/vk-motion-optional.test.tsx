@@ -30,9 +30,10 @@ test('VK signed app hides Motion but preserves other shared tab identifiers', ()
   }
 })
 
-test('Telegram retains Motion and all eight original tabs', () => {
+test('Telegram replaces the Motion navigation slot with Partners and retains eight tabs', () => {
   render(<TabNav />)
-  expect(screen.getByRole('button', { name: 'Motion' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Motion' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Партнёры' })).toBeInTheDocument()
   expect(screen.getAllByRole('button')).toHaveLength(8)
 })
 

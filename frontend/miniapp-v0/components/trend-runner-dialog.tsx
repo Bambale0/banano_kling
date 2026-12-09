@@ -25,7 +25,8 @@ import {
 } from '@/lib/trend-api'
 import { mediaAspectRatio, normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { formatTrendRepeatCost, formatTrendRepeatPrice } from '@/lib/trend-price'
-import { isWanTrendItem } from '@/lib/trend-settings'
+import { isHappyWanTrendItem, isWanTrendItem } from '@/lib/trend-settings'
+import { HappyWanForm, isHappyWanModel } from '@/components/forms/happywan-form'
 import type { PromptItem, TrendReferenceSlot, TrendUserField, UploadedFile } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Wan3PrimeForm } from '@/components/forms/wan3-prime-form'
@@ -120,6 +121,7 @@ export function TrendRunnerDialog({
   const [pinterestModel, setPinterestModel] = useState<PinterestModel>('banana_pro')
   const [userValues, setUserValues] = useState<Record<string, string>>({})
   const [trendPreviewFailed, setTrendPreviewFailed] = useState(false)
+  const [retryingTrendFingerprint, setRetryingTrendFingerprint] = useState<string | null>(null)
   const [approvedTrendQuote, setApprovedTrendQuote] = useState<{ fingerprint: string; quote: TrendVideoQuote } | null>(null)
 
   const pinterestRepeat = isPinterestRepeatItem(trend)
@@ -167,6 +169,10 @@ export function TrendRunnerDialog({
   const confirmedTrendQuote = approvedTrendQuote?.fingerprint === currentTrendQuoteFingerprint
     ? approvedTrendQuote.quote
     : null
+  const insufficientTrendCredits = Boolean(
+    confirmedTrendQuote && !confirmedTrendQuote.admin_free && !state.user.isAdmin &&
+    state.user.credits < confirmedTrendQuote.cost && retryingTrendFingerprint !== currentTrendQuoteFingerprint,
+  )
   const parsedHeight = parseOptionalNumber(heightCm)
   const parsedWeight = parseOptionalNumber(weightKg)
   const validHeight = parsedHeight !== null && parsedHeight >= 120 && parsedHeight <= 230
@@ -190,6 +196,7 @@ export function TrendRunnerDialog({
 
   const resetRunner = useCallback(() => {
     trendRunRequestRef.current = null
+    setRetryingTrendFingerprint(null)
     setApprovedTrendQuote(null)
     setPhase('idle')
     setError(null)
@@ -407,7 +414,7 @@ export function TrendRunnerDialog({
   }
 
   const handleGenerate = async () => {
-    if (!trend || busy || !readyToGenerate) return
+    if (!trend || busy || !readyToGenerate || insufficientTrendCredits) return
     setError(null)
     setPhase('generating')
     const referenceUrls = pinterestRepeat
@@ -429,6 +436,7 @@ export function TrendRunnerDialog({
     if (!pinterestRepeat) {
       const fingerprint = trendRunFingerprint(trend.id, referenceUrls, userValues)
       if (trendRunRequestRef.current?.fingerprint !== fingerprint) {
+        setRetryingTrendFingerprint(null)
         trendRunRequestRef.current = {
           fingerprint,
           id: createTrendRunRequestId(),
@@ -463,6 +471,7 @@ export function TrendRunnerDialog({
           })
         : await runTrend(trend.id, referenceUrls, userValues)
       trendRunRequestRef.current = null
+      setRetryingTrendFingerprint(null)
       setApprovedTrendQuote(null)
       addTask(result.task)
       setCredits(result.credits)
@@ -476,6 +485,10 @@ export function TrendRunnerDialog({
         (!(cause instanceof TrendRunRequestError) || !cause.retrySameRequest)
       ) {
         trendRunRequestRef.current = null
+        setRetryingTrendFingerprint(null)
+      } else if (!pinterestRepeat && trendRunRequestRef.current && (!isVideoTrend || confirmedTrendQuote)) {
+        // A previous launch may already have reserved credits. Reuse its request ID.
+        setRetryingTrendFingerprint(trendRunRequestRef.current.fingerprint)
       }
       setPhase('error')
       setError(cause instanceof Error ? cause.message : 'Не удалось запустить тренд')
@@ -552,6 +565,24 @@ export function TrendRunnerDialog({
       </div>
     )
   }
+
+  if (trend && isHappyWanTrendItem(trend)) return (
+    <Dialog open={open} modal={false} onOpenChange={next => { if (next || !isBalanceOpen) onOpenChange(next) }}>
+      <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto border-border/60 bg-background p-4">
+        <DialogTitle>{trend.title}</DialogTitle>
+        {open ? <HappyWanForm key={trend.id} model={isHappyWanModel(trend.model) ? trend.model : undefined}
+          trendId={trend.id} credits={state.user.credits} isAdmin={state.user.isAdmin}
+          onQueued={result => {
+            if (typeof result.credits === 'number') setCredits(result.credits)
+            addTask({ task_id: result.internal_task_id, type: 'video', model: result.model || trend.model || 'happywan',
+              model_label: result.model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan',
+              aspect_ratio: 'adaptive', prompt_preview: '', cost: result.reserve_cost,
+              status: result.status === 'done' ? 'completed' : result.status === 'failed' ? 'failed' : 'pending',
+              created_at: new Date().toISOString() })
+          }} /> : null}
+      </DialogContent>
+    </Dialog>
+  )
 
   if (trend && isWanTrendItem(trend)) return (
     <Dialog
@@ -965,6 +996,7 @@ export function TrendRunnerDialog({
           <p role="status" className="rounded-xl border border-gold/30 bg-gold/5 p-3 text-sm text-foreground">
             Видеореференсы: {confirmedTrendQuote.source_video_seconds} с + генерация: {confirmedTrendQuote.output_seconds} с.
             Итого {confirmedTrendQuote.billable_seconds} с; списание {confirmedTrendQuote.cost}🍌.
+            {!confirmedTrendQuote.admin_free && !state.user.isAdmin ? ` На балансе: ${state.user.credits}🍌.` : null}
           </p>
         ) : null}
         {isVideoTrend && confirmedTrendQuote ? (
@@ -972,7 +1004,7 @@ export function TrendRunnerDialog({
         ) : null}
         <Button
           type="button"
-          disabled={busy || !readyToGenerate}
+          disabled={busy || !readyToGenerate || insufficientTrendCredits}
           onClick={() => void handleGenerate()}
           className={pinterestRepeat ? 'h-12 text-base font-semibold' : undefined}
         >

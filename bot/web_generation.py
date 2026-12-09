@@ -48,6 +48,7 @@ _IMAGE_MODELS = {
     "banana_pro",
     "banana_2",
     "banana_2_classic",
+    "banana_3",
     "seedream_5_pro",
     "seedream_55",
     "seedream_55_layers",
@@ -98,7 +99,8 @@ def _seconds(name: str, default: int, low: int, high: int) -> int:
 def _model_meta(model: str) -> tuple[str, dict]:
     from bot import miniapp
 
-    for item in miniapp.IMAGE_MODELS:
+    # Execution metadata is separate from the model picker shown in the studio.
+    for item in miniapp.available_image_models(include_hidden=True):
         if item["id"] == model:
             return "image", item
     for item in miniapp.VIDEO_MODELS:
@@ -277,7 +279,7 @@ def _models() -> list[dict]:
 
     all_models = []
     for media_type, inventory in (
-        ("image", miniapp.IMAGE_MODELS), ("video", miniapp.VIDEO_MODELS),
+        ("image", miniapp.available_image_models()), ("video", miniapp.VIDEO_MODELS),
     ):
         for canonical in inventory:
             model = canonical["id"]
@@ -1024,7 +1026,7 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                 prompt, image_input=reference_urls, aspect_ratio=ratio,
                 resolution=quality or "2K", callback_url=callback or None,
             ))
-        if model in {"banana_2", "banana_2_classic"}:
+        if model in {"banana_2", "banana_2_classic", "banana_3"}:
             from bot.services.nano_banana_2_service import nano_banana_2_service
 
             async def persist_native_intent(provider_task_id: str) -> None:
@@ -1039,6 +1041,16 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                         raise RuntimeError("native_web_intent_not_persisted")
                     await db.commit()
 
+            if model == "banana_3":
+                from bot.services.neironych_nano_banana_provider import (
+                    nano_banana_3_provider,
+                )
+
+                native = await nano_banana_3_provider.submit(
+                    prompt, ratio, quality or "2K", reference_urls,
+                    local_task_id=task_id, before_submit=persist_native_intent,
+                )
+                return native.get("task_id"), native.get("retryable") is False
             if model == "banana_2" and nano_banana_2_service.neironych_primary_active:
                 native = await nano_banana_2_service.submit_neironych_primary(
                     prompt, ratio, quality or "2K", reference_urls,
@@ -1276,6 +1288,13 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
 
 
 async def _provider_check(task_id: str, provider_task_id: str, model: str) -> tuple[str, str | list[str] | None]:
+    if model == "banana_3":
+        from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
+
+        data = await nano_banana_3_provider.get_task_status(provider_task_id)
+        if not isinstance(data, dict):
+            return "pending", None
+        return str(data.get("status") or "pending"), data.get("result_url")
     if model in {"banana_2", "banana_2_classic"}:
         from bot.services.nano_banana_2_service import nano_banana_2_service
         from bot.services.neironych_nano_banana_provider import native_client_id
@@ -1502,9 +1521,16 @@ async def _process_task(row, *, claimed_from: str) -> None:
         await _release_failed(row, "deadline_exceeded")
         return
     if phase == "submitting" and claimed_from != "queued":
-        from bot.services.neironych_nano_banana_provider import native_client_id
+        from bot.services.neironych_nano_banana_provider import (
+            nano_banana_3_provider,
+            native_client_id,
+        )
 
-        if str(row[3]) == "banana_2" and native_client_id(str(row[6] or "")):
+        native_intent = (
+            (str(row[3]) == "banana_2" and native_client_id(str(row[6] or "")))
+            or (str(row[3]) == "banana_3" and nano_banana_3_provider.client_id(str(row[6] or "")))
+        )
+        if native_intent:
             # The provider intent was committed before the native POST. Recover
             # by the original UUID; never resubmit or release an unknown debit.
             await _task_update(task_id, "provider", until=now)

@@ -261,6 +261,8 @@ VIDEO_MODEL_LABELS = {
     "seedance_2": "Bytedance Seedance 2.0",
     "seedance_2_5": "Bytedance Seedance 2.5",
     "wan_3_prime": "Wan 3.0 Video Prime",
+    "happywan": "HappyWan",
+    "happywan_prime": "HappyWan Prime",
         "wan_3": "Wan 3.0 Video",
     "glow": "Kling Glow",
     "veo3": "Veo 3.1 Quality",
@@ -277,6 +279,7 @@ IMAGE_MODEL_LABELS = {
     "banana_pro": "Nano Banana Pro",
     "banana_2": "Nano Banana 2.1",
     "banana_2_classic": "Nano Banana 2",
+    "banana_3": "Nano Banana 3",
     "nano-banana-2-lite": "Nano Banana 2 Lite 🔥 НОВИНКА",
     "seedream_edit": "Seedream 4.5",
     "seedream_5_pro": "Seedream 5 Pro 🔥 НОВИНКА",
@@ -783,6 +786,13 @@ def get_image_model_selection_keyboard(
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),
         ("flux_pro", "model_flux_pro", "🧩 GPT Image 2", preset_manager.get_generation_cost("flux_pro")),
     ]
+    from bot.services.nano_banana_3_settings import image_ui_enabled
+
+    if image_ui_enabled():
+        from bot.creator_tariff import resolve_image_unit_cost
+
+        model_rows.insert(0, ("banana_3", "model_banana_3", "🍌 Nano Banana 3",
+                              resolve_image_unit_cost("banana_3", "2K", tariff=tariff)))
     for model_row in model_rows:
         model_key, callback_data, label, cost = model_row[:4]
         check = "✅ " if current_service == model_key or (model_key == "seedream_55" and current_service == "seedream_55_layers") else ""
@@ -807,6 +817,12 @@ def get_create_image_keyboard(
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🤖 Сменить модель", callback_data="image_change_model"))
     supported_ratios = ["auto", "1:1", "9:16", "16:9", "4:3", "3:4", "2:3"] if current_service == "flux_pro" else (["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2", "21:9"] if current_service in {"seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"} else ["1:1", "16:9", "9:16", "4:3", "3:4", "4:5", "5:4", "3:2", "2:3", "21:9"])
+    if current_service == "banana_3":
+        from bot.services.neironych_nano_banana_provider import (
+            NeironychNanoBanana3Service,
+        )
+
+        supported_ratios = list(NeironychNanoBanana3Service.ratios("nano-banana-3"))
     ratio_buttons = []
     for ratio in supported_ratios:
         marker = "◉" if current_ratio == ratio else "○"
@@ -816,9 +832,12 @@ def get_create_image_keyboard(
         builder.row(*ratio_buttons)
     elif len(ratio_buttons) <= 5:
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:])
+    elif current_service == "banana_3":
+        for start in range(0, len(ratio_buttons), 3):
+            builder.row(*ratio_buttons[start:start + 3])
     else:
         builder.row(*ratio_buttons[:3]); builder.row(*ratio_buttons[3:6]); builder.row(*ratio_buttons[6:])
-    if current_service in {"banana_pro", "banana_2", "banana_2_classic", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
+    if current_service in {"banana_pro", "banana_2", "banana_2_classic", "banana_3", "nanobanana", "nano_banana_pro", "nano-banana-pro"}:
         q = str(img_quality or "2K").upper()
         builder.row(
             InlineKeyboardButton(text=("◉ 1K" if q == "1K" else "○ 1K"), callback_data="img_quality_1k"),

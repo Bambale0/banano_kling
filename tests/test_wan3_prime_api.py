@@ -120,3 +120,32 @@ async def test_quote_rejection_logs_safe_correlation_without_private_recipe(monk
     assert "SYNTHETIC_SECRET_AUTH" not in caplog.text
     assert "SYNTHETIC_PRIVATE_PROMPT" not in caplog.text
     assert "secret.invalid" not in caplog.text
+
+
+def test_duration_validation_error_exposes_only_safe_numeric_preflight_details():
+    import json
+
+    response = wan3_prime_api._json_error(
+        "duration limit exceeded",
+        status=400,
+        code="duration_total",
+        details={
+            "max_total_duration_seconds": 30,
+            "source_video_duration_seconds": 12.5,
+            "max_output_duration_seconds": 17,
+            "requested_output_duration_seconds": 30,
+            "payment_id": "must-not-be-exposed",
+            "source_url": "https://private.invalid/video",
+        },
+    )
+
+    payload = json.loads(response.text)
+    assert response.status == 400
+    assert payload["code"] == "duration_total"
+    assert payload["details"] == {
+        "max_total_duration_seconds": 30,
+        "source_video_duration_seconds": 12.5,
+        "max_output_duration_seconds": 17,
+        "requested_output_duration_seconds": 30,
+    }
+    assert response.headers["Cache-Control"] == "no-store"

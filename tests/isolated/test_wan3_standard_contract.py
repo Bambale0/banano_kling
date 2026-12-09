@@ -31,7 +31,12 @@ class Transport:
 def adapter_classes():
     ns = {"KlingService": Transport, "Iterable": Iterable, "Any": Any, "re": re,
               "Formatter": Formatter, "logger": logging.getLogger("test"),
-              "canonicalize_local_upload_url": lambda value: value}
+              "canonicalize_local_upload_url": lambda value: value,
+              "is_local_upload_source": lambda value: value.startswith("/mini-app/uploads/"),
+              "deepcopy": deepcopy,
+              "kie_file_upload_service": SimpleNamespace(upload_local_image_source=AsyncMock(
+                  side_effect=AssertionError("External references must not be uploaded"),
+              ))}
     for name in ["wan3_prime_service.py", "wan3_standard_service.py"]:
         tree = ast.parse((ROOT / "bot/services" / name).read_text())
         selected = [node for node in tree.body if isinstance(node, (

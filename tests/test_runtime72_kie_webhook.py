@@ -512,3 +512,25 @@ async def test_motion_receipt_full_webhook_lifecycle_and_duplicate_binding(monke
     assert saved["phase"] == "provider_failed"
     assert saved["refunded"] == 1
     bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler", [main.handle_kie_ai_webhook, seedance.seedance25_webhook])
+async def test_verified_seedance_terminal_hook_records_known_direct_kie_route(setup_webhook, handler, monkeypatch):
+    from bot.services import seedance_provider_fallback as routing
+
+    env = setup_webhook
+    env.task.model = "seedance_2_5"
+    env.task.status = "pending"
+    env.task.type = "video"
+    video = "https://fixture.invalid/result.mp4"
+    env.provider.return_value = {"taskId": env.task.task_id, "state": "success", "resultJson": json.dumps({"resultUrls": [video]})}
+    monkeypatch.setattr(main, "_persist_result_url_if_needed", AsyncMock(return_value=video))
+    monkeypatch.setattr(database, "claim_task_delivery", AsyncMock(return_value=False))
+    provenance = AsyncMock()
+    monkeypatch.setattr(routing, "_persist_generation_provider", provenance)
+    response = await handler(Request(payload("generating"), env.bot))
+    assert response.status == 200
+    provenance.assert_awaited_once_with(env.task.task_id, expected_provider="kie")
+    env.refund.assert_not_awaited()
+    env.bot.send_message.assert_not_awaited()

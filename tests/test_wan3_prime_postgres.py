@@ -336,3 +336,76 @@ async def test_postgres_new_reference_pin_survives_retention_prefilter(tmp_path,
     from tests.test_wan3_retention import assert_new_pin_survives_retention_prefilter
 
     await assert_new_pin_survives_retention_prefilter(tmp_path, monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["generation_tasks", "seedance_provider_routes"])
+async def test_seedance_route_receipt_waits_for_generation_then_current_route(held):
+    from bot.services import seedance_provider_fallback as routing
+
+    actor = await user_actor()
+    task_id = "seedance_nr_concurrent_postgres_receipt"
+    route_payload = '{"model":"bytedance/seedance-2-5","_seedance_primary_provider":"neironych"}'
+    dsn = os.environ["DATABASE_URL"]
+    receipt = None
+    async with await psycopg.AsyncConnection.connect(dsn) as first:
+        await first.execute(routing.SCHEMA)
+        await first.execute(
+            "DELETE FROM seedance_provider_routes WHERE task_id=%s", (task_id,),
+        )
+        await first.execute(
+            "INSERT INTO generation_tasks (task_id, user_id, request_data, status) VALUES (%s, %s, %s, 'pending')",
+            (task_id, actor.user_id, '{"delivery_status":"pending"}'),
+        )
+        await first.execute(
+            "INSERT INTO seedance_provider_routes (task_id, payload, phase, request_id) VALUES (%s, %s, 'submitted', 'old-neironych')",
+            (task_id, route_payload),
+        )
+        await first.commit()
+        async def change_route():
+            await first.execute(
+                "UPDATE seedance_provider_routes SET phase='kie_submitted', request_id='new-kie', "
+                "failure_code='neironych_failed' WHERE task_id=%s", (task_id,),
+            )
+
+        if held == "generation_tasks":
+            await first.execute(
+                "SELECT task_id FROM generation_tasks WHERE task_id=%s FOR UPDATE",
+                (task_id,),
+            )
+        else:
+            await change_route()
+        receipt = asyncio.create_task(routing._persist_generation_provider(task_id))
+        try:
+            async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as observer:
+                for _ in range(100):
+                    waiting = await (
+                        await observer.execute(
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' "
+                            "AND pid <> pg_backend_pid() AND query LIKE %s",
+                            (f"%{held}%FOR %",),
+                        )
+                    ).fetchone()
+                    if waiting[0]:
+                        break
+                    assert not receipt.done()
+                    await asyncio.sleep(0.02)
+                else:
+                    pytest.fail(f"the real metadata transaction never waited on {held}")
+            if held == "generation_tasks":
+                await change_route()
+            await first.commit()
+            await asyncio.wait_for(receipt, timeout=5)
+        finally:
+            if not receipt.done():
+                receipt.cancel()
+                await first.rollback()
+                await asyncio.gather(receipt, return_exceptions=True)
+        data = await (
+            await first.execute("SELECT request_data::jsonb FROM generation_tasks WHERE task_id=%s", (task_id,))
+        ).fetchone()
+        assert data[0] == {
+            "delivery_status": "pending", "seedance_routing": {
+                "provider": "kie", "role": "fallback", "request_id": "new-kie", "reason": "neironych_failed",
+            },
+        }

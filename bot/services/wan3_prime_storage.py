@@ -318,7 +318,10 @@ class Wan3PrimeStorage:
         # reserved bytes continue counting until those files are actually gone.
         return {"ok": True, "status": "cancelled"}
 
-    async def save_chunk(self, actor, *, upload_id: str, index: int, total: int, chunk: bytes) -> None:
+    async def save_chunk(self, actor, *, upload_id: str, index: int, total: int, chunk: bytes) -> dict[str, float]:
+        from time import monotonic
+
+        started = monotonic()
         await self.init_schema()
         if isinstance(index, bool) or isinstance(total, bool) or not isinstance(index, int) or not isinstance(total, int) or index < 0 or total <= 0 or index >= total:
             raise Wan3PrimeValidationError("Invalid chunk index")
@@ -361,8 +364,12 @@ class Wan3PrimeStorage:
             from bot.services.wan3_prime_files import write_chunk
 
             chunk_path = canonical_child_path(CHUNK_ROOT, f"{upload_id}/{index:06d}.part")
+            write_started = monotonic()
             await asyncio.to_thread(write_chunk, chunk_path, chunk, digest)
+            write_ms = (monotonic() - write_started) * 1000
             await db.commit()
+        return {"write_ms": write_ms, "session_ms": max(0.0, (monotonic() - started) * 1000 - write_ms)}
+
 
     async def complete_upload(self, actor, *, upload_id: str) -> dict[str, Any]:
         from bot.services.wan3_prime_files import assemble_chunks

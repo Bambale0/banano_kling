@@ -63,6 +63,7 @@ from bot.keyboards import (
     get_main_menu_button_keyboard,
 )
 from bot.kling4_tariff import ADMIN_RATE_FIELDS, admin_rate_rows, update_admin_rate
+from bot.services import happywan_admin, happywan_settings
 from bot.services.admin_ai_service import (
     admin_ai_service,
     normalize_plan,
@@ -1077,7 +1078,12 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
         "wan_27": "Wan 2.7 Pro",
     }
     buttons = []
+
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
     for key, value in image_models.items():
+        if key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+            continue
         buttons.append(
             types.InlineKeyboardButton(
                 text=f"{labels.get(key, key)} • {value}🍌",
@@ -1114,6 +1120,8 @@ VIDEO_MODEL_LABELS = {
     "seedance_2_fast": "Seedance 2.0 Fast",
     "wan_3_prime": "Wan 3.0 Video Prime",
     "wan_3": "Wan 3.0 Video",
+    "happywan": "HappyWan",
+    "happywan_prime": "HappyWan Prime",
 }
 
 SEEDANCE_ADMIN_PRICE_MODELS = {
@@ -1150,7 +1158,7 @@ SEEDANCE_ADMIN_PRICE_MODELS = {
 }
 
 ADMIN_VIDEO_PRICE_GROUPS = (
-    ("wan", "Wan", ("wan_3", "wan_3_prime")),
+    ("wan", "Wan", ("happywan", "happywan_prime", "wan_3", "wan_3_prime")),
     ("seedance", "Seedance", ("seedance_2_5", "seedance_2", "seedance_2_mini", "seedance_2_fast")),
     ("kling", "Kling", ("kling_4", "v3_std", "v3_pro", "v26_pro", "glow", "motion_control_v26", "motion_control_v30", "avatar_std", "avatar_pro")),
     ("grok", "Grok", ("grok_imagine", "grok_imagine_v15")),
@@ -1194,6 +1202,8 @@ def _admin_video_price_models() -> dict:
     """Display effective Avatar fallback without seeding or changing live prices."""
     models = dict(preset_manager.get_price_config().get("costs_reference", {}).get("video_models", {}))
     models.setdefault("kling_4", {})
+    for key in happywan_settings.MODEL_KEYS:
+        models.setdefault(key, {})
     for key in AVATAR_ADMIN_PRICE_MODELS:
         # The catalog exposes only the existing 5-second billing slot. Audio
         # determines provider output length; this is not a new duration control.
@@ -1254,6 +1264,11 @@ def _admin_video_prices_keyboard(group: str = "wan", page: int = 0) -> types.Inl
                 value is not None for *_head, value in admin_rate_rows(model_cfg)
             )
             price_text = f"{configured}/6 ставок"
+        if model_key in happywan_settings.MODEL_KEYS:
+            rate_rows = happywan_admin.admin_rate_rows(model_key, model_cfg or {})
+            configured = sum(row[-1] is not None for row in rate_rows)
+            status = "открыта" if (model_cfg or {}).get("public_enabled") else "закрыта"
+            price_text = f"{configured}/{len(rate_rows)} ставок · {status}"
         label = VIDEO_MODEL_LABELS.get(model_key, model_key)
         buttons.append(
             types.InlineKeyboardButton(
@@ -1300,7 +1315,18 @@ def _admin_video_model_keyboard(model_key: str) -> types.InlineKeyboardMarkup:
     seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
 
     buttons = []
-    if model_key == "kling_4":
+    if model_key in happywan_settings.MODEL_KEYS:
+        for field, _quality, _direction, label, value in happywan_admin.admin_rate_rows(model_key, model_cfg):
+            shown = f"{value:g}🍌/с" if value is not None else "не настроено"
+            buttons.append(types.InlineKeyboardButton(
+                text=f"{label} → {shown}", callback_data=f"admin_price_video_{model_key}_{field}",
+            ))
+        enabled = bool(model_cfg.get("public_enabled"))
+        buttons.append(types.InlineKeyboardButton(
+            text="🔒 Закрыть для пользователей" if enabled else "🔓 Открыть пользователям",
+            callback_data=f"admin_hw_public:{model_key}:{int(not enabled)}",
+        ))
+    elif model_key == "kling_4":
         for field, _category, _quality, label, value in admin_rate_rows(model_cfg):
             shown = f"{value}🍌/с" if value is not None else "не настроено"
             buttons.append(
@@ -1430,6 +1456,16 @@ def _update_price_value(target: str, key: str, field: str, value):
 
     if target == "image":
         image_models = price_config["costs_reference"]["image_models"]
+        from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+
+        if key in QUALITY_PRICE_KEYS.values():
+            if type(value) not in (int, float) or not 0 < value < float("inf"):
+                raise ValueError("Нужна конечная положительная стоимость")
+            old_value = image_models.get(key)
+            image_models[key] = value
+            if not preset_manager.update_price_config(price_config):
+                raise RuntimeError("price config reload failed")
+            return old_value
         if key not in image_models:
             # Production price.json is volume-backed. New Seedream 5.5 price
             # cells are provided in memory on startup to preserve admin edits,
@@ -3302,6 +3338,45 @@ async def admin_prices_images(callback: types.CallbackQuery):
     )
 
 
+@router.callback_query(F.data == "admin_nb3_toggle")
+async def admin_nb3_toggle(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+    from bot.services.nano_banana_3_settings import image_ui_enabled, quality_prices
+    from bot.services.neironych_nano_banana_admin_service import NanoLabError
+    from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
+
+    if not image_ui_enabled():
+        await callback.answer("Модель скрыта в интерфейсе.", show_alert=True)
+        return
+    price_config = _read_price_config()
+    enabled = price_config.get("nano_banana_3", {}).get("enabled") is True
+    if not enabled:
+        try:
+            quality_prices()
+            if "nano-banana-3" not in await asyncio.wait_for(
+                nano_banana_3_provider.api.available_models(), timeout=10,
+            ):
+                raise ValueError("model unavailable")
+        except (NanoLabError, TimeoutError, ValueError, TypeError):
+            await callback.answer("Задайте все три цены и убедитесь, что модель доступна.", show_alert=True)
+            return
+    # Re-read after the network boundary to avoid overwriting unrelated edits.
+    price_config = _read_price_config()
+    current = price_config.get("nano_banana_3", {}).get("enabled") is True
+    if current != enabled:
+        await callback.answer("Настройки изменились. Откройте раздел снова.", show_alert=True)
+        return
+    price_config.setdefault("nano_banana_3", {})["enabled"] = not enabled
+    if not preset_manager.update_price_config(price_config):
+        await callback.answer("Не удалось сохранить настройки.", show_alert=True)
+        return
+    logger.info("nano_banana_3_availability actor=%s enabled=%s", callback.from_user.id, not enabled)
+    await callback.answer("Настройки сохранены")
+    await admin_prices_images(callback)
+
+
 @router.callback_query(F.data == "admin_prices_videos")
 async def admin_prices_videos(callback: types.CallbackQuery):
     """Список видео-моделей с ценой за секунду."""
@@ -3451,7 +3526,7 @@ async def admin_video_model(callback: types.CallbackQuery):
     video_models = _admin_video_price_models()
     model_cfg = video_models.get(model_key)
     seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
-    if not model_cfg and not seedance_spec and model_key != "kling_4":
+    if not model_cfg and not seedance_spec and model_key not in {"kling_4", *happywan_settings.MODEL_KEYS}:
         await callback.answer("Модель не найдена", show_alert=True)
         return
 
@@ -3462,7 +3537,14 @@ async def admin_video_model(callback: types.CallbackQuery):
     duration_costs = model_cfg.get("duration_costs", {})
     quality_order = {"480p": 0, "720p": 1, "1080p": 2, "4k": 3}
 
-    if model_key == "kling_4":
+    if model_key in happywan_settings.MODEL_KEYS:
+        lines = "\n".join(
+            f"• {label} → {value:g}🍌/с" if value is not None else f"• {label} → не настроено"
+            for _field, _quality, _direction, label, value in happywan_admin.admin_rate_rows(model_key, model_cfg)
+        )
+        detail = ("Ставки за секунду.\n" + lines + "\n\n"
+                  + ("Пользователям открыта." if model_cfg.get("public_enabled") else "Пользователям закрыта. Для открытия заполните все ставки."))
+    elif model_key == "kling_4":
         lines = "\n".join(
             f"• {label} → <code>{value}</code>🍌/с"
             if value is not None
@@ -3601,11 +3683,19 @@ async def admin_price_image(callback: types.CallbackQuery, state: FSMContext):
         .get("costs_reference", {})
         .get("image_models", {})
     )
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
+    if model_key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+        await callback.answer("Модель скрыта в интерфейсе.", show_alert=True)
+        return
+
     current_value = image_models.get(model_key)
-    if current_value is None:
+    if current_value is None and model_key not in QUALITY_PRICE_KEYS.values():
         await callback.answer("Модель не найдена", show_alert=True)
         return
 
+    model_label = next((f"Nano Banana 3 — {q}" for q, key in QUALITY_PRICE_KEYS.items() if key == model_key), model_key)
+    current_label = current_value if current_value is not None else "не задана"
     await state.set_state(AdminStates.waiting_price_value)
     await state.update_data(
         price_target="image",
@@ -3617,8 +3707,8 @@ async def admin_price_image(callback: types.CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text(
         f"🖼 <b>Изменение цены фото-модели</b>\n\n"
-        f"Модель: <code>{model_key}</code>\n"
-        f"Текущая стоимость: <code>{current_value}</code> 🍌\n\n"
+        f"Модель: <code>{model_label}</code>\n"
+        f"Текущая стоимость: <code>{current_label}</code> 🍌\n\n"
         "Отправьте новую стоимость одним сообщением.",
         reply_markup=get_back_keyboard("admin_prices_images"),
         parse_mode="HTML",
@@ -3637,7 +3727,7 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
     video_models = _admin_video_price_models()
     model = video_models.get(model_key)
     seedance_spec = SEEDANCE_ADMIN_PRICE_MODELS.get(model_key)
-    if not model and not seedance_spec and model_key != "kling_4":
+    if not model and not seedance_spec and model_key not in {"kling_4", *happywan_settings.MODEL_KEYS}:
         await callback.answer("Модель не найдена", show_alert=True)
         return
     model = model or {}
@@ -3645,7 +3735,14 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
     model_label = VIDEO_MODEL_LABELS.get(model_key, model_key)
     return_to = f"admin_video_model_{model_key}"
 
-    if model_key == "kling_4":
+    if model_key in happywan_settings.MODEL_KEYS:
+        row = next((row for row in happywan_admin.admin_rate_rows(model_key, model) if row[0] == field), None)
+        if row is None:
+            await callback.answer("Параметр тарифа не поддерживается", show_alert=True)
+            return
+        _field, _quality, _direction, param_label, current_value = row
+        hint_text = "Введите новую положительную ставку за секунду."
+    elif model_key == "kling_4":
         row = next((row for row in admin_rate_rows(model) if row[0] == field), None)
         if row is None:
             await callback.answer("Параметр тарифа не поддерживается", show_alert=True)
@@ -3685,7 +3782,7 @@ async def admin_price_video(callback: types.CallbackQuery, state: FSMContext):
         param_label = f"{field} сек"
 
     if current_value is None and not (
-        model_key == "kling_4" or (seedance_spec and field.startswith("q"))
+        model_key in {"kling_4", *happywan_settings.MODEL_KEYS} or (seedance_spec and field.startswith("q"))
     ):
         await callback.answer("Цена не найдена", show_alert=True)
         return
@@ -3727,9 +3824,19 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
     current_value = data.get("current_price_value")
     return_to = data.get("return_to", "admin_prices")
 
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
+    if target == "image" and key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+        await state.clear()
+        await message.answer("Модель скрыта в интерфейсе. Откройте раздел цен заново.")
+        return
+
     try:
         # Astro accepts fractional prices even when the previous price is an integer.
-        new_value = _parse_price_value(message.text or "", None if target == "astro" else current_value)
+        new_value = _parse_price_value(
+            message.text or "",
+            None if target == "astro" or (target == "image" and key in QUALITY_PRICE_KEYS.values()) else current_value,
+        )
         if target == "astro":
             old_value = await update_astro_service_price(
                 preset_manager, key, new_value, expected_old=current_value,
@@ -3738,6 +3845,9 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
                 "astro_admin_price_changed actor_id=%s service=%s old=%s new=%s",
                 message.from_user.id, key, old_value, new_value,
             )
+        elif target == "video" and key in happywan_settings.MODEL_KEYS:
+            old_value = await happywan_admin.update_model_config(preset_manager, key, field=field, value=new_value, expected_old=current_value)
+            logger.info("HappyWan rate updated: actor=%s model=%s field=%s old=%s new=%s", message.from_user.id, key, field, old_value, new_value)
         else:
             old_value = _update_price_value(target, key, field, new_value)
         if target == "video" and key == "kling_4" and field in ADMIN_RATE_FIELDS:
@@ -3751,8 +3861,10 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
                 new_value,
             )
     except ValueError as exc:
-        is_stale = target == "astro" and "changed" in str(exc)
+        is_stale = (target == "astro" or (target == "video" and key in happywan_settings.MODEL_KEYS)) and "changed" in str(exc)
         error_text = "❌ Неверное значение. Отправьте положительное число."
+        if is_stale and target == "video":
+            error_text = "⚠️ Цена уже изменилась. Откройте модель снова."
         if target == "astro":
             error_text = (
                 "⚠️ Цена уже изменилась в другой сессии. Откройте услугу снова."
@@ -5144,3 +5256,29 @@ async def admin_back_to_menu(callback: types.CallbackQuery, state: FSMContext):
         reply_markup=get_admin_keyboard(subscription_required),
         parse_mode="HTML",
     )
+
+
+@router.callback_query(F.data.startswith("admin_hw_public:"))
+async def admin_happywan_public(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа", show_alert=True)
+        return
+    try:
+        _, key, raw = callback.data.split(":")
+        if key not in happywan_settings.MODEL_KEYS or raw not in {"0", "1"}:
+            raise ValueError("Invalid rollout action")
+        enabled = raw == "1"
+        await happywan_admin.update_model_config(preset_manager, key, enabled=enabled)
+    except ValueError:
+        await callback.answer("Заполните все ставки перед открытием модели.", show_alert=True)
+        return
+    except Exception:
+        logger.exception("HappyWan admin rollout failed")
+        await callback.answer("Не удалось сохранить настройку", show_alert=True)
+        return
+    logger.info("HappyWan availability updated: actor=%s model=%s public=%s", callback.from_user.id, key, enabled)
+    await callback.message.edit_text(
+        f"{VIDEO_MODEL_LABELS[key]}: {'открыта пользователям' if enabled else 'закрыта пользователям'}",
+        reply_markup=_admin_video_model_keyboard(key),
+    )
+    await callback.answer("Сохранено")

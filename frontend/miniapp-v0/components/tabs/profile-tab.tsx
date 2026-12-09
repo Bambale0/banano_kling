@@ -1,4 +1,6 @@
 'use client'
+
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
 import { SharedAccountPreview } from '@/components/shared-account-preview'
 
@@ -623,6 +625,7 @@ export function ProfileTab() {
 
   async function handleRemix(item: FeedItem) {
     if (!profileInteractionsEnabled(item)) return
+    if (item.gen_type !== 'video' && isHiddenImageModel(item.model)) return
     if (isLive && item.genjutsu_recipe_id) {
       dismissPreview()
       openGenjutsu({ recipe_id: item.genjutsu_recipe_id })
@@ -1151,6 +1154,7 @@ export function ProfileTab() {
                 </span>
               </Button>
             ) : null}
+            {!(previewItem.gen_type !== 'video' && isHiddenImageModel(previewItem.model)) && (
             <Button
               type="button"
               className="h-10 rounded-full px-4"
@@ -1160,6 +1164,7 @@ export function ProfileTab() {
               <Repeat2 className="h-4 w-4" />
               <span>Повторить · {formatCompactNumber(previewItem.remixes || 0)}</span>
             </Button>
+            )}
           </div>
         </div>
       ) : null}

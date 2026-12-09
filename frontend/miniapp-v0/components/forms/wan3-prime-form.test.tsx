@@ -1,13 +1,13 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { Wan3PrimeForm } from './wan3-prime-form'
+import { MediaField, Wan3PrimeForm } from './wan3-prime-form'
 import { normalizeWan3ImageForRetry } from '@/lib/wan3-image-normalize'
-import { Wan3PrimeApiError, Wan3PrimeUploadCleanupError, fetchWan3PrimeRepeatPlan, generateWan3Prime, importWan3PrimeReference, quoteWan3Prime, uploadWan3PrimeReference } from '@/lib/wan3-prime-api'
+import { Wan3PrimeApiError, Wan3PrimeUploadCleanupError, discardResumableWanReference, fetchWan3PrimeRepeatPlan, generateWan3Prime, importWan3PrimeReference, quoteWan3Prime, uploadWan3PrimeReference } from '@/lib/wan3-prime-api'
 
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
   quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(),
-  uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
+  uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(), discardResumableWanReference: jest.fn(),
   fetchWan3PrimeOwnerRecipe: jest.fn(), fetchWan3PrimeRepeatPlan: jest.fn(), fetchWan3PrimeTrendPlan: jest.fn(),
 }))
 jest.mock('@/lib/wan3-image-normalize', () => ({ ...jest.requireActual('@/lib/wan3-image-normalize'), normalizeWan3ImageForRetry: jest.fn() }))
@@ -19,6 +19,7 @@ const quote = { ok: true, quote_hash: 'quote-1', reserve_cost: 60,
 beforeEach(() => {
   // Reset implementations and queued mockOnce results so a failed test cannot contaminate the next one.
   jest.resetAllMocks()
+  ;(discardResumableWanReference as jest.Mock).mockResolvedValue(undefined)
   ;(normalizeWan3ImageForRetry as jest.Mock).mockImplementation(async (file: File) =>
     new File(['compatible'], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }))
   ;(quoteWan3Prime as jest.Mock).mockResolvedValue(quote)
@@ -222,24 +223,65 @@ test('repeated initial recipe restoration switches the visible optional source a
   })
 })
 
-test('manual slider endpoints invalidate quotes and unknown source duration remains server-validated', async () => {
-  render(<Wan3PrimeForm credits={1000} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Редактирование видео' }))
-  await upload('Загрузить исходное видео', 'Видео.mov', 'video/quicktime')
-  fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: 'Сохранить движения.' } })
+test('server quote limits output duration before the user can exceed 30 seconds total', async () => {
+  const initialRecipe = {
+    model: 'wan_3_prime' as const,
+    scenario: 'edit' as const,
+    prompt: 'Сохранить движения.',
+    resolution: '720P' as const,
+    aspect_ratio: 'adaptive' as const,
+    duration: 5,
+    audio: true,
+    nsfw_checker: false,
+    reference_video_urls: ['https://owned.test/source.mov'],
+  }
+  ;(quoteWan3Prime as jest.Mock).mockResolvedValue({
+    ...quote,
+    source_video_duration_seconds: 12,
+    auto_duration: false,
+  })
+  render(<Wan3PrimeForm credits={1000} initialRecipe={initialRecipe} />)
+
   const slider = screen.getByRole('slider', { name: 'Длительность Wan' })
-  expect(slider).toHaveAttribute('max', '30')
-  fireEvent.change(slider, { target: { value: '2' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
+  await waitFor(() => expect(slider).toHaveAttribute('max', '18'))
+  expect(slider).toHaveValue('5')
+  expect(screen.getByText(/не более 18 сек\. результата/)).toBeInTheDocument()
+})
+
+test('duration_total error clamps an over-limit saved recipe and requotes the safe duration', async () => {
+  const initialRecipe = {
+    model: 'wan_3_prime' as const,
+    scenario: 'edit' as const,
+    prompt: 'Сохранить движения.',
+    resolution: '720P' as const,
+    aspect_ratio: 'adaptive' as const,
+    duration: 30,
+    audio: true,
+    nsfw_checker: false,
+    reference_video_urls: ['https://owned.test/source.mov'],
+  }
+  ;(quoteWan3Prime as jest.Mock)
+    .mockRejectedValueOnce(new Wan3PrimeApiError(
+      'Суммарная длительность исходных видео и результата не должна превышать 30 секунд.',
+      'duration_total',
+      400,
+      {
+        max_total_duration_seconds: 30,
+        source_video_duration_seconds: 12,
+        max_output_duration_seconds: 18,
+        requested_output_duration_seconds: 30,
+      },
+    ))
+    .mockResolvedValue({ ...quote, source_video_duration_seconds: 12, auto_duration: false })
+  render(<Wan3PrimeForm credits={1000} initialRecipe={initialRecipe} />)
+
+  const slider = screen.getByRole('slider', { name: 'Длительность Wan' })
+  await waitFor(() => expect(slider).toHaveAttribute('max', '18'))
+  await waitFor(() => expect(slider).toHaveValue('18'))
+  await waitFor(() => expect(quoteWan3Prime).toHaveBeenCalledTimes(2))
+  expect((quoteWan3Prime as jest.Mock).mock.calls[0][0].recipe.duration).toBe(30)
+  expect((quoteWan3Prime as jest.Mock).mock.calls[1][0].recipe.duration).toBe(18)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Запустить Wan' })).toBeEnabled())
-  expect((quoteWan3Prime as jest.Mock).mock.calls[0][0].recipe.duration).toBe(2)
-  fireEvent.change(slider, { target: { value: '30' } })
-  expect(screen.getByRole('button', { name: 'Запустить Wan' })).toBeDisabled()
-  ;(quoteWan3Prime as jest.Mock).mockRejectedValueOnce(new Error('Видеореференсы + результат: не более 30 секунд.'))
-  fireEvent.click(screen.getByRole('button', { name: 'Рассчитать стоимость' }))
-  await screen.findByRole('alert')
-  expect((quoteWan3Prime as jest.Mock).mock.calls[1][0].recipe.duration).toBe(30)
-  expect(screen.getByRole('button', { name: 'Запустить Wan' })).toBeDisabled()
   expect(generateWan3Prime).not.toHaveBeenCalled()
 })
 
@@ -679,4 +721,40 @@ test('WAN visitor uploads only a face when car outfit cake are configured as cur
     repeat_replacements: { 'image:0': 'https://owned.test/face.jpg' },
     repeat_user_values: { car: 'car', outfit: 'outfit', cake: 'cake' },
   })
+})
+
+function resumableFieldProps() {
+  return { title: 'Видео', label: 'Загрузить видео', prefix: 'Video', kind: 'video' as const, values: [], limit: 1,
+    onChange: jest.fn(), onBusy: jest.fn(), onError: jest.fn(), onUploadIssue: jest.fn(), blockFailedUploads: true, resumeOnTimeout: true }
+}
+
+test.each(['reset', 'unmount'] as const)('leaving a paused HappyWan field by %s releases only the paused File', async action => {
+  const file = new File(['fixture'], 'pause.mp4', { type: 'video/mp4' })
+  const props = resumableFieldProps()
+  ;(uploadWan3PrimeReference as jest.Mock).mockRejectedValueOnce(new TypeError('network fixture'))
+  const { rerender, unmount } = render(<MediaField {...props} resetKey="draft-a" />)
+  fireEvent.change(screen.getByLabelText('Загрузить видео'), { target: { files: [file] } })
+  expect(await screen.findByRole('button', { name: 'Повторить загрузку' })).toBeVisible()
+  expect(discardResumableWanReference).not.toHaveBeenCalled()
+  if (action === 'reset') rerender(<MediaField {...props} resetKey="draft-b" />)
+  else unmount()
+  expect(discardResumableWanReference).toHaveBeenCalledTimes(1)
+  expect(discardResumableWanReference).toHaveBeenCalledWith(file)
+  expect(screen.queryByRole('button', { name: 'Повторить загрузку' })).not.toBeInTheDocument()
+})
+
+test('old discard rejection cannot block a new draft after field reset', async () => {
+  const file = new File(['fixture'], 'pause.mp4', { type: 'video/mp4' })
+  const props = resumableFieldProps()
+  let rejectOld: (error: Error) => void = () => {}
+  ;(discardResumableWanReference as jest.Mock).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject }))
+  ;(uploadWan3PrimeReference as jest.Mock).mockRejectedValueOnce(new TypeError('network fixture'))
+  const { rerender } = render(<MediaField {...props} resetKey="draft-a" />)
+  fireEvent.change(screen.getByLabelText('Загрузить видео'), { target: { files: [file] } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Удалить незагруженные файлы' }))
+  rerender(<MediaField {...props} resetKey="draft-b" />)
+  await act(async () => rejectOld(new Wan3PrimeUploadCleanupError()))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(props.onUploadIssue).toHaveBeenLastCalledWith(expect.any(String), false)
+  expect(props.onBusy).toHaveBeenLastCalledWith(-1)
 })

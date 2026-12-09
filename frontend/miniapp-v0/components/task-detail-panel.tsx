@@ -25,6 +25,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { SeedanceTrendPublisher } from '@/components/seedance-trend-publisher'
 import { Wan3TrendPublisher } from '@/components/wan3-trend-publisher'
+import { isHappyWanModel } from '@/components/forms/happywan-form'
 import type { TrendUserField } from '@/lib/types'
 import { RepeatImageOptionsEditor } from '@/components/repeat-image-options-editor'
 
@@ -523,7 +524,7 @@ export function TaskDetailPanel() {
               {taskDetail.type === 'video' && taskDetail.status === 'completed' && (
                 <GenjutsuButton taskId={taskDetail.task_id} compact />
               )}
-              {state.user.isAdmin && (taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3') && taskDetail.status === 'completed' && taskDetail.prompt_actions_allowed !== false ? (
+              {state.user.isAdmin && (taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3' || isHappyWanModel(taskDetail.model)) && taskDetail.status === 'completed' && taskDetail.prompt_actions_allowed !== false ? (
                 <Wan3TrendPublisher key={taskDetail.task_id} taskId={taskDetail.task_id} />
               ) : null}
               {(taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3') && taskDetail.status !== 'pending' ? (

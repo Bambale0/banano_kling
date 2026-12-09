@@ -1,5 +1,7 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Film, Flame, Loader2, Pencil, Repeat2, Share2, Sparkles, Trash2 } from 'lucide-react'
 import { Button } from './ui/button'
@@ -380,13 +382,15 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
               ) : (
                 <img src={normalizeMiniAppMediaUrl(selected.preview_url)} alt={selected.title} className="max-h-[60dvh] w-full rounded-xl object-contain" />
               ) : null}
-              <Button type="button" className="min-h-11 w-full bg-gold text-primary-foreground" onClick={() => {
-                setSelected(null)
-                onRepeat(selected)
-              }}>
-                <Repeat2 className="h-4 w-4" /> Повторить
-                {formatTrendRepeatPrice(selected) ? ' · ' + formatTrendRepeatPrice(selected) : ''}
-              </Button>
+              {!isHiddenImageModel(selected.generation_settings?.model || selected.model) && (
+                <Button type="button" className="min-h-11 w-full bg-gold text-primary-foreground" onClick={() => {
+                  setSelected(null)
+                  onRepeat(selected)
+                }}>
+                  <Repeat2 className="h-4 w-4" /> Повторить
+                  {formatTrendRepeatPrice(selected) ? ' · ' + formatTrendRepeatPrice(selected) : ''}
+                </Button>
+              )}
               <Button type="button" variant="secondary" className="min-h-11 w-full" onClick={() => {
                 setSelected(null)
                 onShare(selected)
@@ -395,7 +399,7 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
               </Button>
               {onEdit || onRemove ? (
                 <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-3">
-                  {onEdit ? (
+                  {onEdit && !isHiddenImageModel(selected.generation_settings?.model || selected.model) ? (
                     <Button type="button" variant="secondary" className="min-h-11" onClick={() => {
                       setSelected(null)
                       onEdit(selected)

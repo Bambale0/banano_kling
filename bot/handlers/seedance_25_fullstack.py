@@ -1664,6 +1664,11 @@ async def seedance25_webhook(request: web.Request) -> web.Response:
         return web.Response(status=verification_status)
 
     try:
+        from bot.services.seedance_provider_fallback import (
+            persist_seedance_kie_terminal_metadata,
+        )
+
+        await persist_seedance_kie_terminal_metadata(payload["data"])
         await _process_seedance25_payload(request.app, payload)
     except Exception:
         logger.exception("Seedance 2.5 dedicated webhook failed")

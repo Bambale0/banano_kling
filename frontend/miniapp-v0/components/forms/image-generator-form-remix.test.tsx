@@ -181,3 +181,20 @@ describe.each(['seedream_edit', 'grok_imagine_i2i'])('%s server-owned repeat ref
     }))
   })
 })
+
+
+describe.each(['banana_3', 'nano-banana-3'])('hidden model links (%s)', (model) => {
+  it('discards a stale remix preset instead of opening its editor or submitting a substitute', async () => {
+    const onSubmit = jest.fn()
+    const consumed = jest.fn()
+    render(<ImageGeneratorForm models={models} onSubmit={onSubmit}
+      promptPreset={{ ...remixPreset, model, quality: '4K' }}
+      onPromptPresetConsumed={consumed} isSubmitting={false} credits={100} />)
+
+    await waitFor(() => expect(consumed).toHaveBeenCalled())
+    expect(screen.getByTestId('model')).toHaveTextContent('test_image')
+    expect(screen.queryByRole('button', { name: /Повторить образ/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})

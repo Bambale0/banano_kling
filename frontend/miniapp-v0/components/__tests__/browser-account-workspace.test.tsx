@@ -27,6 +27,7 @@ beforeEach(() => {
   mockFetch.mockReset()
   mockFetch.mockImplementation(async (input: string) => {
     const url = String(input)
+    if (url.endsWith('/iteropay/test/packages')) return { ok: false, status: 404 }
     const data = url.includes('/actor') ? responses.actor :
       url.includes('/catalog') ? responses.catalog :
       url.includes('/history') ? responses.history : responses.task
@@ -40,6 +41,7 @@ test('verified browser account sees real shared catalogue and owned history, and
   expect(await screen.findByText('Nano Banana Pro')).toBeInTheDocument()
   expect(screen.getByText('Seedance 2.5')).toBeInTheDocument()
   expect(await screen.findByText('my picture')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'СБП через IteroPay (TEST)' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /создать|генерировать/i })).not.toBeInTheDocument()
   expect(mockFetch.mock.calls.every(([url, opts]) =>
     String(url).startsWith('/mini-app/api/web-auth/') &&
@@ -47,6 +49,21 @@ test('verified browser account sees real shared catalogue and owned history, and
   fireEvent.click(screen.getByRole('button', { name: /открыть задачу/i }))
   expect(await screen.findByText('owned-1')).toBeInTheDocument()
   expect(screen.queryByText('never render this secret')).not.toBeInTheDocument()
+})
+
+test('a linked admin can view IteroPay setup with web generation disabled', async () => {
+  const defaultFetch = mockFetch.getMockImplementation()!
+  mockFetch.mockImplementation(async (input: string) => {
+    if (!input.endsWith('/iteropay/test/packages')) return defaultFetch(input)
+    return { ok: true, status: 200, json: async () => ({
+      ok: true, enabled: false, missing_settings: ['SIGNING_SECRET'], packages: [],
+    }) }
+  })
+
+  render(<BrowserAccountWorkspace />)
+  expect(await screen.findByRole('region', { name: 'СБП через IteroPay (TEST)' })).toBeInTheDocument()
+  expect(screen.getByText(/SIGNING_SECRET/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Создать тестовый счёт' })).not.toBeInTheDocument()
 })
 
 test('revoked web session cannot see catalogue or history and gets sign-in option', async () => {

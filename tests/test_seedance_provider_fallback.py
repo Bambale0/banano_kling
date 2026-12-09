@@ -1367,3 +1367,92 @@ async def test_legacy_completed_neironych_role_remains_unknown():
     record = await resolve_seedance_status(task_id, AsyncMock())
     assert record["provider"] == "neironych"
     assert record["provider_role"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_generation_provider_transaction_reads_latest_route_after_switch(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from bot.services import seedance_provider_fallback as routing
+
+    task_id = "seedance_nr_concurrent_provider_capture"
+    payload = {**primary_payload(), "_seedance_primary_provider": "neironych", "_seedance_fallback_provider": "kie"}
+    await routing._register(task_id, payload, "submitted")
+    await routing._update(task_id, request_id="old-neironych")
+    await _attach(task_id)
+    original_connect = db.connect
+    async with original_connect() as conn:
+        await conn.execute(
+            "UPDATE generation_tasks SET request_data=? WHERE task_id=?",
+            ('{"delivery_status":"pending"}', task_id),
+        )
+        await conn.commit()
+
+    switched = False
+
+    @asynccontextmanager
+    async def connect_with_switch(*args, **kwargs):
+        nonlocal switched
+        async with original_connect(*args, **kwargs) as conn:
+            execute = conn.execute
+
+            async def wrapped(sql, parameters=()):
+                nonlocal switched
+                if sql == "BEGIN IMMEDIATE" and not switched:
+                    switched = True
+                    async with original_connect() as concurrent:
+                        await concurrent.execute(
+                            "UPDATE seedance_provider_routes SET phase='kie_submitted', request_id=?, failure_code=? WHERE task_id=?",
+                            ("new-kie", "neironych_failed", task_id),
+                        )
+                        await concurrent.commit()
+                return await execute(sql, parameters)
+
+            monkeypatch.setattr(conn, "execute", wrapped)
+            yield conn
+
+    monkeypatch.setattr(routing.db_backend, "connect", connect_with_switch)
+    await routing._persist_generation_provider(task_id)
+    async with original_connect() as conn:
+        row = await (await conn.execute("SELECT request_data FROM generation_tasks WHERE task_id = ?", (task_id,))).fetchone()
+    assert switched
+    data = json.loads(row[0])
+    assert data["delivery_status"] == "pending"
+    assert data["seedance_routing"] == {
+        "provider": "kie", "role": "fallback", "request_id": "new-kie", "reason": "neironych_failed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_direct_kie_terminal_metadata_requires_known_route_and_canonical_terminal_state(neironych_primary):
+    from bot.services import seedance_provider_fallback as routing
+
+    payload = primary_payload()
+    payload["input"]["generate_audio"] = False
+    result = await _submit_and_attach(payload, AsyncMock(return_value={"task_id": "known-direct-kie"}))
+    task_id = result["task_id"]
+    async with db.connect() as conn:
+        await conn.execute(
+            "INSERT INTO generation_tasks (id, task_id, status, model) VALUES (2, 'unrouted-kie', 'pending', 'seedance_2_5')"
+        )
+        await conn.execute("CREATE TABLE fixture_provenance_updates (task_id TEXT)")
+        await conn.execute(
+            "CREATE TRIGGER fixture_receipt_seen AFTER UPDATE OF request_data ON generation_tasks "
+            "BEGIN INSERT INTO fixture_provenance_updates (task_id) VALUES (NEW.task_id); END"
+        )
+        await conn.commit()
+    await routing.persist_seedance_kie_terminal_metadata({"taskId": task_id, "state": "generating"})
+    await routing.persist_seedance_kie_terminal_metadata({"taskId": "unrouted-kie", "state": "success"})
+    async with db.connect() as conn:
+        for missing in (task_id, "unrouted-kie"):
+            row = await (await conn.execute("SELECT request_data FROM generation_tasks WHERE task_id=?", (missing,))).fetchone()
+            assert "seedance_routing" not in json.loads(row[0] or "{}")
+    for _ in range(2):
+        await routing.persist_seedance_kie_terminal_metadata({"taskId": task_id, "state": "success"})
+    async with db.connect() as conn:
+        row = await (await conn.execute("SELECT request_data FROM generation_tasks WHERE task_id=?", (task_id,))).fetchone()
+        updates = await (await conn.execute("SELECT task_id FROM fixture_provenance_updates")).fetchall()
+    assert [item[0] for item in updates] == [task_id]
+    assert json.loads(row[0])["seedance_routing"] == {
+        "provider": "kie", "role": "compatibility", "request_id": task_id, "reason": "unsupported_control_generate_audio",
+    }

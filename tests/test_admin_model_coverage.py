@@ -8,12 +8,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot.quality_pricing import SEEDREAM_5_PRO_QUALITY_COSTS, refresh_quality_pricing
+from bot.services import happywan_admin, happywan_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPAT = ROOT / "bot/handlers/banana_resolution_pricing_compat.py"
 
 
 def functions(path, names, namespace):
+    # The isolated AST functions need the same pure HappyWan helpers as admin.py.
+    if path == ROOT / "bot/handlers/admin.py":
+        namespace.setdefault("happywan_admin", happywan_admin)
+        namespace.setdefault("happywan_settings", happywan_settings)
     nodes = []
     for node in ast.parse(path.read_text()).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:

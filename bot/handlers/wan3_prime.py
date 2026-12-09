@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from copy import deepcopy
@@ -22,6 +23,12 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
+from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH
+from bot.services.prompt_fragment_coalescer import PROMPT_FRAGMENT_LONG_QUIET_SECONDS
+from bot.services.telegram_draft_prompt_fragments import (
+    TelegramDraftPromptFragments,
+    prompt_message_identity,
+)
 from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
 from bot.services.wan3_prime_media import Wan3PrimeValidationError
 from bot.services.wan3_prime_service import Wan3PrimeService
@@ -55,6 +62,9 @@ RATIOS = ("adaptive", "16:9", "4:3", "1:1", "3:4", "9:16")
 DURATIONS = (-1,) + tuple(range(2, 31))
 
 _ACTOR_LOCKS: dict[int, asyncio.Lock] = {}
+_HAPPY_PROMPT_FRAGMENTS = TelegramDraftPromptFragments(
+    limit=HAPPYWAN_MAX_PROMPT_LENGTH, quiet=PROMPT_FRAGMENT_LONG_QUIET_SECONDS,
+)
 
 
 class Wan3PrimeStates(StatesGroup):
@@ -106,6 +116,8 @@ class Wan3PrimeDraft:
     repeat_replacements: dict[str, str] = field(default_factory=dict)
     repeat_slots: list[dict[str, Any]] = field(default_factory=list)
     model: str = "wan_3_prime"
+    happywan_result_repeat: bool = False
+    happywan_review_token: str | None = None
 
     def __post_init__(self) -> None:
         # Explicit frame/edit recipes predate auto_mode. Their intent must remain
@@ -124,6 +136,7 @@ def _new_ids(draft: Wan3PrimeDraft) -> None:
 def invalidate_quote(draft: Wan3PrimeDraft) -> None:
     draft.quote_hash = None
     draft.last_quote = None
+    draft.happywan_review_token = None
 
 
 def draft_from_state(data: dict[str, Any] | None) -> Wan3PrimeDraft:
@@ -257,8 +270,7 @@ def build_wan3_payload(draft: Wan3PrimeDraft) -> dict[str, Any]:
         "aspect_ratio": draft.aspect_ratio,
         "duration": draft.duration,
         "audio": draft.audio,
-        "seed": draft.seed,
-        "nsfw_checker": draft.nsfw_checker,
+        **({} if draft.happywan_result_repeat else {"seed": draft.seed, "nsfw_checker": draft.nsfw_checker}),
         "first_frame_url": draft.first_frame_url,
         "last_frame_url": draft.last_frame_url,
         "reference_image_urls": list(draft.reference_image_urls),
@@ -275,7 +287,7 @@ def validate_wan3_draft(draft: Wan3PrimeDraft) -> None:
         required = {slot["key"] for slot in draft.repeat_slots if slot["binding"] == "upload"}
         if not draft.repeat_plan_hash or set(draft.repeat_replacements) != required or any(not value for value in draft.repeat_replacements.values()):
             raise ValueError("Загрузите свои материалы для каждого заменяемого места")
-        if draft.duration not in DURATIONS or (draft.seed is not None and not 0 <= int(draft.seed) <= Wan3PrimeService.MAX_SEED):
+        if draft.duration not in _wan3_durations(draft) or (draft.seed is not None and not 0 <= int(draft.seed) <= Wan3PrimeService.MAX_SEED):
             raise ValueError("Проверьте длительность и Seed")
         return
     if draft.scenario == "edit" and (not draft.reference_video_urls or not draft.reference_video_urls[0]):
@@ -319,6 +331,16 @@ def _draft_identity(data: dict[str, Any]) -> tuple[Any, Any]:
     return (dict(data.get("wan3_prime") or {}).get("client_request_id"), data.get("wan3_reset_token"))
 
 
+
+def _wan_editor_model(data: dict[str, Any]) -> bool:
+    model = data.get("v_model", "wan_3_prime")
+    if model in {"wan_3_prime", "wan_3"}:
+        return True
+    payload = data.get("wan3_prime") or {}
+    return (model in {"happywan", "happywan_prime"} and payload.get("model") == model
+            and payload.get("happywan_result_repeat") is True
+            and bool(payload.get("source_feed_gen_id") or payload.get("trend_id")))
+
 def _serialized_draft_edit(handler):
     @wraps(handler)
     async def wrapped(event, state):
@@ -328,7 +350,7 @@ def _serialized_draft_edit(handler):
         async with _actor_lock(event.from_user.id):
             current_data = await state.get_data()
             left_flow = entered_wan and not await _wan_media_flow_active(state, current_data)
-            other_model = handler.__name__ != "open_wan3_prime" and current_data.get("v_model", "wan_3_prime") not in {"wan_3_prime", "wan_3"}
+            other_model = handler.__name__ != "open_wan3_prime" and not _wan_editor_model(current_data)
             if _draft_identity(current_data) != identity or left_flow or other_model:
                 await event.answer("Задача изменилась. Повторите действие для новой задачи.")
                 return
@@ -373,17 +395,45 @@ def settings_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
                 label = _repeat_slot_label(slot)
                 prefix = "✅ " if draft.repeat_replacements.get(slot["key"]) else "➕ "
                 rows.append([(prefix + label, "wan3_repeat_slot:" + slot["key"])])
+    rows.append([("480P", "wan3_set:resolution:480P"), ("720P", "wan3_set:resolution:720P"),
+                 ("1080P", "wan3_set:resolution:1080P")])
+    if not draft.happywan_result_repeat or draft.scenario not in {"edit", "extend"}:
+        rows.extend([
+            [("adaptive", "wan3_set:ratio:adaptive"), ("16:9", "wan3_set:ratio:16:9"), ("9:16", "wan3_set:ratio:9:16")],
+            [("4:3", "wan3_set:ratio:4:3"), ("1:1", "wan3_set:ratio:1:1"), ("3:4", "wan3_set:ratio:3:4")],
+        ])
+        if draft.happywan_result_repeat:
+            rows.append([("21:9", "wan3_set:ratio:21:9")])
+    if not draft.happywan_result_repeat or draft.scenario != "edit":
+        rows.append([("Длительность · " + ("Auto" if draft.duration == -1 else f"{draft.duration} с"), "wan3_duration")])
+    if draft.happywan_result_repeat:
+        rows.append([("Аудио вкл/выкл", "wan3_toggle:audio")])
+    else:
+        rows.extend([
+            [("Seed", "wan3_seed"), ("Seed Auto", "wan3_set:seed:auto")],
+            [("Аудио вкл/выкл", "wan3_toggle:audio"), ("NSFW check", "wan3_toggle:nsfw")],
+        ])
     rows.extend([
-        [("480P", "wan3_set:resolution:480P"), ("720P", "wan3_set:resolution:720P"), ("1080P", "wan3_set:resolution:1080P")],
-        [("adaptive", "wan3_set:ratio:adaptive"), ("16:9", "wan3_set:ratio:16:9"), ("9:16", "wan3_set:ratio:9:16")],
-        [("4:3", "wan3_set:ratio:4:3"), ("1:1", "wan3_set:ratio:1:1"), ("3:4", "wan3_set:ratio:3:4")],
-        [("Длительность · " + ("Auto" if draft.duration == -1 else f"{draft.duration} с"), "wan3_duration")],
-        [("Seed", "wan3_seed"), ("Seed Auto", "wan3_set:seed:auto")],
-        [("Аудио вкл/выкл", "wan3_toggle:audio"), ("NSFW check", "wan3_toggle:nsfw")],
         [("Проверить стоимость", "wan3_quote")],
         [("Готово · к задаче", "wan3_dashboard")],
     ])
     return _keyboard(rows)
+
+
+def _wan3_durations(draft: Wan3PrimeDraft) -> tuple[int, ...]:
+    return (-1, *range(2, 46)) if draft.happywan_result_repeat else DURATIONS
+
+
+def _wan3_draft_label(draft: Wan3PrimeDraft) -> str:
+    if draft.happywan_result_repeat:
+        return "HappyWan Prime" if draft.model == "happywan_prime" else "HappyWan"
+    return "Wan 3.0 Video Prime" if draft.model == "wan_3_prime" else "Wan 3.0 Video"
+
+
+def _wan3_confirm_button(draft: Wan3PrimeDraft) -> str:
+    if draft.happywan_result_repeat:
+        return f"hw_result_confirm:{draft.happywan_review_token}"
+    return "wan3_confirm"
 
 
 def dashboard_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
@@ -393,10 +443,12 @@ def dashboard_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
         [("📎 Материалы", "wan3_materials"), ("✏️ Промпт", "wan3_prompt")],
         [("− 1 с", f"wan3_quick_duration:{max(2, seconds - 1)}"),
          (duration_label, "wan3_duration_number"),
-         ("+ 1 с", f"wan3_quick_duration:{min(30, seconds + 1)}")],
+         ("+ 1 с", f"wan3_quick_duration:{min(_wan3_durations(draft)[-1], seconds + 1)}")],
         [("🔊 Звук: вкл" if draft.audio else "🔇 Звук: выкл", "wan3_toggle:audio"),
          ("⚙️ Настройки", "wan3_settings")],
     ]
+    if draft.happywan_result_repeat and draft.scenario == "edit":
+        del rows[1]  # HappyWan edit keeps the input clip's duration.
     if draft.scenario in {"first_frame", "first_last"} and not (draft.source_feed_gen_id or draft.trend_id):
         roles = [("Первый кадр", "wan3_media:first")]
         if draft.scenario == "first_last":
@@ -444,12 +496,13 @@ def remove_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
 def build_review_text(draft: Wan3PrimeDraft, quote: dict[str, Any] | None = None) -> str:
     duration = "Auto" if draft.duration == -1 else f"{draft.duration}с"
     lines = [
-        "Wan 3.0 Video Prime" if draft.model == "wan_3_prime" else "Wan 3.0 Video",
+        _wan3_draft_label(draft),
         f"Режим: {WAN3_MODE_LABELS.get(draft.scenario, draft.scenario)}",
         f"Качество: {draft.resolution}; формат: {draft.aspect_ratio}; длительность: {duration}",
         f"Image {len(draft.reference_image_urls)}, Video {len(draft.reference_video_urls)}, Audio {len(draft.reference_audio_urls)}, File {len(draft.reference_file_urls)}, Link {len(draft.reference_link_urls)}",
         f"Первый кадр: {'есть' if draft.first_frame_url else 'нет'}; последний: {'есть' if draft.last_frame_url else 'нет'}",
-        f"Seed: {draft.seed if draft.seed is not None else 'Auto'}; аудио: {'да' if draft.audio else 'нет'}; NSFW: {'да' if draft.nsfw_checker else 'нет'}",
+        (f"Аудио: {'да' if draft.audio else 'нет'}" if draft.happywan_result_repeat else
+         f"Seed: {draft.seed if draft.seed is not None else 'Auto'}; аудио: {'да' if draft.audio else 'нет'}; NSFW: {'да' if draft.nsfw_checker else 'нет'}"),
         f"Client ID: {draft.client_request_id}",
     ]
     if draft.source_feed_gen_id or draft.trend_id:
@@ -478,7 +531,7 @@ def dashboard_text(draft: Wan3PrimeDraft) -> str:
               ("аудио", len(draft.reference_audio_urls)), ("документ", len(draft.reference_file_urls)),
               ("ссылка", len(draft.reference_link_urls))]
     summary = ", ".join(f"{name}: {count}" for name, count in counts if count) or "пока нет"
-    lines = ["Wan 3.0 Video Prime" if draft.model == "wan_3_prime" else "Wan 3.0 Video", "Материалы: " + summary]
+    lines = [_wan3_draft_label(draft), "Материалы: " + summary]
     if draft.first_frame_url or draft.last_frame_url:
         lines.append(f"Первый кадр: {'есть' if draft.first_frame_url else 'нет'} · последний: {'есть' if draft.last_frame_url else 'нет'}")
     lines.append("Промпт: " + (draft.prompt[:700] if draft.prompt else "ещё не добавлен"))
@@ -493,14 +546,16 @@ def dashboard_text(draft: Wan3PrimeDraft) -> str:
     return "\n".join(lines)
 
 
-async def _show_dashboard(target: Any, state: FSMContext, draft: Wan3PrimeDraft) -> None:
+async def _show_dashboard(
+    target: Any, state: FSMContext, draft: Wan3PrimeDraft, *, edit: bool = True,
+) -> None:
     sync_auto_scenario(draft)
     await state.set_state(Wan3PrimeStates.dashboard)
     await state.update_data(**draft_to_state(draft), v_model=draft.model)
     text = dashboard_text(draft)
     from aiogram.exceptions import TelegramBadRequest
 
-    editable = (hasattr(target, "edit_text") and getattr(getattr(target, "from_user", None), "is_bot", True)
+    editable = (edit and hasattr(target, "edit_text") and getattr(getattr(target, "from_user", None), "is_bot", True)
                 and not any(getattr(target, kind, None) for kind in ("photo", "video", "document", "audio")))
     if editable:
         try:
@@ -670,9 +725,12 @@ async def new_wan3_prime(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Создаю новую Wan-задачу")
     async with _actor_lock(callback.from_user.id):
         previous = draft_from_state(await state.get_data())
-        draft = Wan3PrimeDraft(model=previous.model)
-        _new_ids(draft)
-        await _show_dashboard(callback.message, state, draft)
+        if previous.happywan_result_repeat:
+            await _happywan_show(callback.message, state, _happywan_new(previous.model), edit=True)
+        else:
+            draft = Wan3PrimeDraft(model=previous.model)
+            _new_ids(draft)
+            await _show_dashboard(callback.message, state, draft)
 
 
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data == "wan3_modes")
@@ -771,7 +829,7 @@ def _detected_input_kind(message: types.Message) -> str:
 
 async def _wan_media_flow_active(state: FSMContext, data: dict[str, Any]) -> bool:
     current_state = await state.get_state()
-    return bool(current_state and current_state.startswith("Wan3PrimeStates:")) and data.get("v_model", "wan_3_prime") in {"wan_3_prime", "wan_3"}
+    return bool(current_state and current_state.startswith("Wan3PrimeStates:")) and _wan_editor_model(data)
 
 
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data == "video_change_model")
@@ -873,7 +931,9 @@ async def receive_wan3_input(message: types.Message, state: FSMContext):
 async def show_wan3_settings(callback: types.CallbackQuery, state: FSMContext):
     draft = draft_from_state(await state.get_data())
     await state.set_state(Wan3PrimeStates.settings)
-    await callback.message.edit_text(build_review_text(draft) + "\n\nРоли кадров и правка видео выбираются здесь явно. Материалы сохранены.",
+    hint = ("Для замены используйте пронумерованные места." if draft.happywan_result_repeat
+            else "Роли кадров и правка видео выбираются здесь явно. Материалы сохранены.")
+    await callback.message.edit_text(build_review_text(draft) + "\n\n" + hint,
         reply_markup=settings_keyboard(draft), parse_mode=None)
     await callback.answer()
 
@@ -883,6 +943,10 @@ async def show_wan3_settings(callback: types.CallbackQuery, state: FSMContext):
 async def show_wan3_materials(callback: types.CallbackQuery, state: FSMContext):
     draft = draft_from_state(await state.get_data())
     await state.set_state(Wan3PrimeStates.dashboard)
+    if draft.happywan_result_repeat:
+        await callback.message.edit_text("Для замены выберите пронумерованное место.", reply_markup=dashboard_keyboard(draft))
+        await callback.answer()
+        return
     await callback.message.edit_text("Пришлите фото, видео, аудио, документ или альбом прямо в этот чат.\n"
         "Материалы добавятся по порядку. Ненужные можно удалить ниже; для замены удалите материал и пришлите новый.\n"
         "Telegram позволяет боту скачать файл до 20 MB. Для большего файла используйте Mini App.",
@@ -935,15 +999,17 @@ async def set_wan3_option(callback: types.CallbackQuery, state: FSMContext):
                 raise ValueError("Недоступное качество")
             draft.resolution = value
         elif field == "ratio":
-            if value not in RATIOS:
+            ratios = (*RATIOS, "21:9") if draft.happywan_result_repeat else RATIOS
+            if value not in ratios or (draft.happywan_result_repeat and draft.scenario in {"edit", "extend"}):
                 raise ValueError("Недоступный формат")
             draft.aspect_ratio = value
         elif field == "duration":
             duration = int(value)
-            if duration not in DURATIONS:
-                raise ValueError("Auto или 2-30 секунд")
+            if (duration not in _wan3_durations(draft)
+                    or (draft.happywan_result_repeat and draft.scenario == "edit")):
+                raise ValueError(f"Auto или 2–{_wan3_durations(draft)[-1]} секунд")
             draft.duration = duration
-        elif field == "seed" and value == "auto":
+        elif field == "seed" and value == "auto" and not draft.happywan_result_repeat:
             draft.seed = None
         else:
             raise ValueError("Неизвестная настройка")
@@ -962,7 +1028,7 @@ async def toggle_wan3_option(callback: types.CallbackQuery, state: FSMContext):
     field = str(callback.data).split(":", 1)[1]
     if field == "audio":
         draft.audio = not draft.audio
-    elif field == "nsfw":
+    elif field == "nsfw" and not draft.happywan_result_repeat:
         draft.nsfw_checker = not draft.nsfw_checker
     else:
         await callback.answer("Неизвестная настройка", show_alert=True)
@@ -975,6 +1041,9 @@ async def toggle_wan3_option(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data == "wan3_seed")
 @_serialized_draft_edit
 async def ask_wan3_seed(callback: types.CallbackQuery, state: FSMContext):
+    if draft_from_state(await state.get_data()).happywan_result_repeat:
+        await callback.answer("Эта настройка недоступна для HappyWan.", show_alert=True)
+        return
     await state.set_state(Wan3PrimeStates.waiting_seed)
     await callback.message.edit_text("Введите seed целым числом 0..2147483647 или '-' для Auto.", reply_markup=_keyboard([[("Дашборд", "wan3_dashboard")]]), parse_mode=None)
     await callback.answer()
@@ -984,6 +1053,9 @@ async def ask_wan3_seed(callback: types.CallbackQuery, state: FSMContext):
 @_serialized_draft_edit
 async def receive_wan3_seed(message: types.Message, state: FSMContext):
     draft = draft_from_state(await state.get_data())
+    if draft.happywan_result_repeat:
+        await _show_dashboard(message, state, draft)
+        return
     text = str(getattr(message, "text", "") or "").strip()
     try:
         if text == "-":
@@ -1007,7 +1079,7 @@ def duration_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
     return _keyboard([
         [("−", f"wan3_duration_step:{max(2, value - 1)}"),
          (f"{value} с · ввести число", "wan3_duration_number"),
-         ("+", f"wan3_duration_step:{min(30, value + 1)}")],
+         ("+", f"wan3_duration_step:{min(_wan3_durations(draft)[-1], value + 1)}")],
         [("✓ Auto" if draft.duration == -1 else "Auto", "wan3_duration_step:-1")],
         [("Готово · к задаче", "wan3_dashboard")],
     ])
@@ -1033,25 +1105,33 @@ async def _show_duration(callback, state, draft):
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data.in_({"wan3_duration", "wan3_duration_number"}))
 @_serialized_draft_edit
 async def ask_wan3_duration(callback: types.CallbackQuery, state: FSMContext):
+    draft = draft_from_state(await state.get_data())
+    if draft.happywan_result_repeat and draft.scenario == "edit":
+        await callback.answer("Длительность берётся из исходного видео.", show_alert=True)
+        return
     if callback.data == "wan3_duration_number":
+        limit = _wan3_durations(draft)[-1]
         await state.set_state(Wan3PrimeStates.waiting_duration)
-        await callback.message.edit_text("Введите целое число от 2 до 30 секунд. Auto доступно в Настройках.",
+        await callback.message.edit_text(f"Введите целое число от 2 до {limit} секунд. Auto доступно в Настройках.",
             reply_markup=_keyboard([[("Назад к задаче", "wan3_dashboard")]]), parse_mode=None)
         await callback.answer()
         return
-    await _show_duration(callback, state, draft_from_state(await state.get_data()))
+    await _show_duration(callback, state, draft)
 
 
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data.startswith("wan3_duration_step:") | F.data.startswith("wan3_quick_duration:"))
 @_serialized_draft_edit
 async def step_wan3_duration(callback: types.CallbackQuery, state: FSMContext):
     draft = draft_from_state(await state.get_data())
+    if draft.happywan_result_repeat and draft.scenario == "edit":
+        await callback.answer("Длительность берётся из исходного видео.", show_alert=True)
+        return
     try:
         value = int(callback.data.split(":", 1)[1])
-        if value not in DURATIONS:
+        if value not in _wan3_durations(draft):
             raise ValueError
     except (ValueError, TypeError):
-        await callback.answer("Длительность: Auto или 2..30 секунд.", show_alert=True)
+        await callback.answer(f"Длительность: Auto или 2..{_wan3_durations(draft)[-1]} секунд.", show_alert=True)
         return
     if value == draft.duration:
         await callback.answer("Длительность уже выбрана")
@@ -1070,13 +1150,16 @@ async def step_wan3_duration(callback: types.CallbackQuery, state: FSMContext):
 @_serialized_draft_edit
 async def receive_wan3_duration(message: types.Message, state: FSMContext):
     draft = draft_from_state(await state.get_data())
+    if draft.happywan_result_repeat and draft.scenario == "edit":
+        await _show_dashboard(message, state, draft)
+        return
     text = str(getattr(message, "text", "") or "").strip()
     try:
         if not re.fullmatch(r"-?\d+", text):
             raise ValueError("Длительность должна быть целым числом.")
         value = int(text)
-        if value not in DURATIONS:
-            raise ValueError("Длительность: -1 Auto или 2..30 секунд.")
+        if value not in _wan3_durations(draft):
+            raise ValueError(f"Длительность: -1 Auto или 2..{_wan3_durations(draft)[-1]} секунд.")
         draft.duration = value
         invalidate_quote(draft)
     except ValueError as exc:
@@ -1120,21 +1203,25 @@ async def quote_wan3_prime(callback: types.CallbackQuery, state: FSMContext):
         draft = current
         draft.quote_hash = str(quote.get("quote_hash") or "") or None
         draft.last_quote = dict(quote)
+        if draft.happywan_result_repeat:
+            draft.happywan_review_token = uuid.uuid4().hex
         await state.set_state(Wan3PrimeStates.reviewing)
         await state.update_data(**draft_to_state(draft))
         await callback.message.edit_text(
             build_review_text(draft, quote),
-            reply_markup=_keyboard([[("▶️ Подтвердить запуск", "wan3_confirm")], [("Дашборд", "wan3_dashboard")]]),
+            reply_markup=_keyboard([[("▶️ Подтвердить запуск", _wan3_confirm_button(draft))],
+                                    [("Дашборд", "wan3_dashboard")]]),
             parse_mode=None,
         )
     await callback.answer("Проверьте расчёт")
 
 
-@router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data == "wan3_confirm")
+@router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__),
+                       (F.data == "wan3_confirm") | F.data.startswith("hw_result_confirm:"))
 async def confirm_wan3_prime(callback: types.CallbackQuery, state: FSMContext):
     actor_id = callback.from_user.id
     draft = draft_from_state(await state.get_data())
-    if not draft.quote_hash:
+    if not draft.quote_hash or callback.data != _wan3_confirm_button(draft):
         await callback.answer("Сначала обновите расчёт стоимости.", show_alert=True)
         return
     lock = _actor_lock(actor_id)
@@ -1205,8 +1292,9 @@ async def confirm_wan3_prime(callback: types.CallbackQuery, state: FSMContext):
         "failed": "Не удалось создать видео",
     }.get(status, f"Статус: {status}")
     await callback.message.edit_text(
-        f"Wan 3.0\n{status_text}\nTask ID: {internal_task_id}\nClient ID: {draft.client_request_id}",
-        reply_markup=_keyboard([[("Проверить этот запуск", "wan3_confirm")]] if status == "unknown"
+        f"{_wan3_draft_label(draft) if draft.happywan_result_repeat else 'Wan 3.0'}\n{status_text}\n"
+        f"Task ID: {internal_task_id}\nClient ID: {draft.client_request_id}",
+        reply_markup=_keyboard([[("Проверить этот запуск", _wan3_confirm_button(draft))]] if status == "unknown"
             else [[("Новая задача", "wan3_new")], [("Дашборд", "wan3_dashboard")]]),
         parse_mode=None,
     )
@@ -1215,6 +1303,8 @@ async def confirm_wan3_prime(callback: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("wan3_recipe:"))
 async def restore_wan3_owner_recipe(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.happywan_preview import is_happywan_model
+
     task_id = str(callback.data).split(":", 1)[1]
     runtime = await _runtime()
     try:
@@ -1226,6 +1316,9 @@ async def restore_wan3_owner_recipe(callback: types.CallbackQuery, state: FSMCon
             raise ValueError("Incomplete owner recipe")
     except Exception:  # noqa: BLE001 - FSM boundary preserves draft and reports safe failure
         await callback.answer("Не удалось восстановить рецепт.", show_alert=True)
+        return
+    if is_happywan_model(recipe.get("model")):
+        await restore_happywan_owner_recipe(callback, state)
         return
     if recipe.get("source_feed_gen_id") or recipe.get("trend_id"):
         try:
@@ -1361,3 +1454,545 @@ async def open_wan3_curated_trend(callback: types.CallbackQuery, state: FSMConte
     except (ValueError, RuntimeError):
         await callback.answer("Тренд больше недоступен", show_alert=True)
 
+
+
+
+# HappyWan shares storage and durable lifecycle, not WAN3 modes.
+class HappyWanPreviewStates(StatesGroup):
+    editing = State()
+
+
+_HAPPY_MODES = {
+    "reference": "По референсам", "text": "По тексту", "frames": "По кадрам",
+    "edit": "Правка видео", "extend": "Продолжить видео",
+}
+_HAPPY_FIELDS = {
+    "image": "reference_image_urls", "video": "reference_video_urls",
+    "audio": "reference_audio_urls", "first": "first_frame_url", "last": "last_frame_url",
+}
+
+
+def _happywan_admin(user_id):
+    from bot.config import config
+
+    return config.is_admin(user_id)
+
+
+def _happywan_available(model, user_id):
+    from bot.services.happywan_preview import can_use_happywan
+    from bot.services.preset_manager import preset_manager
+
+    return can_use_happywan(model, _happywan_admin(user_id), preset_manager.get_price_config())
+
+
+def _happywan_new(model):
+    from bot.services.happywan_settings import read_model_config
+    from bot.services.preset_manager import preset_manager
+
+    defaults = read_model_config(preset_manager.get_price_config(), model)["defaults"]
+    return {
+        "id": uuid.uuid4().hex, "revision": uuid.uuid4().hex[:12], "recipe": {
+            "model": model, **defaults, "output_format": "mp4", "return_last_frame": False,
+            "nsfw_checker": True, "prompt": "", "reference_image_urls": [],
+            "reference_video_urls": [], "reference_audio_urls": [],
+            "first_frame_url": None, "last_frame_url": None,
+        }, "pro": False, "quote_hash": None, "attempted": False, "status": None,
+        "input_kind": None, "media_order": {},
+    }
+
+
+_HAPPY_RESULT_MEDIA = ("reference_image_urls", "reference_video_urls", "reference_audio_urls")
+_HAPPY_RESULT_FIELDS = (
+    "prompt", "scenario", "duration", "aspect_ratio", "resolution", "audio",
+    "first_frame_url", "last_frame_url",
+)
+
+
+def _happywan_result_draft(model, saved):
+    if saved.get("scenario") not in _HAPPY_MODES or not isinstance(saved.get("prompt"), str):
+        raise ValueError("Incomplete owner recipe")
+    draft = _happywan_new(model)
+    recipe = draft["recipe"]
+    recipe.update({field: saved[field] for field in _HAPPY_RESULT_FIELDS})
+    for media_field in _HAPPY_RESULT_MEDIA:
+        urls = saved[media_field]
+        if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
+            raise ValueError("Incomplete owner media")
+        recipe[media_field] = list(urls)
+
+    # Saved order precedes anything the user attaches to the restored draft.
+    # Saved URLs must sort before positive Telegram message IDs.
+    for media_field in _HAPPY_RESULT_MEDIA:
+        draft["media_order"].update(
+            {url: index - len(recipe[media_field]) for index, url in enumerate(recipe[media_field])}
+        )
+    draft["prompt_locked"] = True
+    draft["pro"] = True
+    return draft
+
+
+@router.callback_query(F.data.startswith("happywan_recipe:"))
+async def restore_happywan_owner_recipe(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.happywan_preview import model_key
+
+    task_id = str(callback.data).split(":", 1)[1]
+    actor_id = callback.from_user.id
+    chat = getattr(callback.message, "chat", None)
+    if (callback.message is None or isinstance(callback.message, types.InaccessibleMessage)
+            or getattr(chat, "type", None) != "private" or chat.id != actor_id):
+        await callback.answer("Откройте результат в личном чате с ботом.", show_alert=True)
+        return
+    async with _actor_lock(actor_id):
+        previous = (await state.get_data()).get("happywan_preview") or {}
+        if previous.get("attempted") and previous.get("status") in {None, "unknown"}:
+            await callback.answer("Сначала проверьте предыдущий запуск.", show_alert=True)
+            return
+        if previous.get("prompt_pending"):
+            await callback.answer("Дождитесь сохранения текущего описания.", show_alert=True)
+            return
+        try:
+            runtime = await _runtime()
+            saved = await runtime.owner_telegram_completed_happywan_recipe(telegram_id=actor_id, task_id=task_id)
+            model = model_key(saved.get("model"))
+            if not _happywan_available(model, actor_id):
+                await callback.answer("Модель недоступна.", show_alert=True)
+                return
+            source_id, trend_id = saved.get("source_feed_gen_id"), saved.get("trend_id")
+            if source_id or trend_id:
+                # A published source may contain consented assets owned by someone else.
+                # Re-enter the existing slot editor; do not copy hidden media or prompts.
+                if source_id and trend_id:
+                    raise ValueError("Ambiguous repeat origin")
+                if trend_id:
+                    plan = await runtime.trend_plan_telegram_wan3_prime(telegram_id=actor_id, trend_id=trend_id)
+                else:
+                    plan = await runtime.repeat_plan_telegram_wan3_prime(telegram_id=actor_id, source_id=source_id)
+                if (plan["repeat_plan_hash"] != saved.get("repeat_plan_hash")
+                        or model_key(plan["recipe"]["model"]) != model):
+                    await callback.answer("Исходник изменился. Откройте повтор заново.", show_alert=True)
+                    return
+                repeat = _draft_from_repeat_plan(plan, saved)
+                repeat.happywan_result_repeat = True
+            else:
+                repeat = None
+                draft = _happywan_result_draft(model, saved)
+        except Exception:  # noqa: BLE001 - do not reveal owner or task state
+            await callback.answer("Не удалось восстановить рецепт.", show_alert=True)
+            return
+        # The result might be a video, a document, or a download link message.
+        # Always open a separate draft and keep the original result intact.
+        if repeat is not None:
+            await _show_dashboard(callback.message, state, repeat, edit=False)
+        else:
+            await _happywan_show(callback.message, state, draft)
+    await callback.answer("Рецепт восстановлен")
+
+
+def _happywan_actions(draft):
+    recipe = draft["recipe"]
+    mode = recipe["scenario"]
+    prefix = f'hw:{draft["revision"]}:'
+
+    def row(*items):
+        return [(label, prefix + action) for label, action in items]
+
+    if draft["attempted"]:
+        if draft["status"] in {None, "unknown"}:
+            return _keyboard([row(("Проверить этот запуск", "launch"))])
+        return _keyboard([row(("Новая генерация", "new")), [("🔙 К моделям", "video_change_model")]])
+    rows = [row(("✏️ Описать видео (промпт)", "prompt"))]
+    if mode == "reference":
+        rows.append(row(("📷 Добавить фото-референсы", "media:image")))
+    elif mode == "frames":
+        rows.append(row(("Первый кадр", "media:first"), ("Последний кадр", "media:last")))
+    elif mode in {"edit", "extend"}:
+        rows.append(row(("📎 Исходное видео", "media:video")))
+    if draft["pro"]:
+        rows.extend(row(*[(label, "mode:" + key) for key, label in list(_HAPPY_MODES.items())[i:i+2]])
+                    for i in range(0, len(_HAPPY_MODES), 2))
+        if mode in {"reference", "edit", "extend"}:
+            if mode != "reference":
+                rows.append(row(("📷 Фото-референсы", "media:image")))
+            if mode == "reference":
+                rows.append(row(("📎 Видео-референс (исходник)", "media:video")))
+            rows.append(row(("🎵 Аудио-референс (исходник)", "media:audio")))
+    if any(recipe.get(field) for field in _HAPPY_FIELDS.values()):
+        rows.append(row(("Удалить материалы", "clear")))
+    rows.append(row(*[(quality, "quality:" + quality) for quality in RESOLUTIONS]))
+    if mode != "edit":
+        rows.append(row(("Длительность", "duration"), ("Auto", "auto")))
+    rows.append(row(("🔊 Звук результата: вкл" if recipe["audio"] else "🔇 Звук результата: выкл", "audio")))
+    if draft["pro"] and mode not in {"edit", "extend"}:
+        ratios = (*RATIOS, "21:9")
+        rows.extend(row(*[(ratio, "ratio:" + ratio) for ratio in ratios[i:i+3]])
+                    for i in range(0, len(ratios), 3))
+    rows.append(row(("⚙️ Свернуть дополнительные настройки" if draft["pro"] else "⚙️ Дополнительные настройки · PRO", "pro")))
+    rows.append(row(("▶️ Создать видео", "launch")) if draft["quote_hash"] else row(("💰 Рассчитать стоимость", "quote")))
+    rows.append([("🔙 К моделям", "video_change_model")])
+    return _keyboard(rows)
+
+
+def _happywan_text(draft):
+    recipe = draft["recipe"]
+    label = "HappyWan Prime" if recipe["model"] == "happywan_prime" else "HappyWan"
+    duration = "Auto" if recipe["duration"] == -1 else str(recipe["duration"]) + " с"
+    mode = recipe["scenario"]
+    ratio = "Автоформат" if recipe["aspect_ratio"] == "adaptive" else recipe["aspect_ratio"]
+    lines = [
+        f"🎬 {label} — создание видео",
+        "Режим: автоматически по фото-референсам" if mode == "reference" else f"Режим: {_HAPPY_MODES[mode]}",
+        f"{recipe['resolution']} · {ratio} · {duration}",
+        "",
+    ]
+    if mode == "reference":
+        lines.extend([
+            "1. Отправьте одно или несколько фото прямо в чат.",
+            "2. Опишите, какое видео создать (можно в подписи к фото).",
+            "3. Рассчитайте стоимость и подтвердите запуск.",
+            "",
+        ])
+    elif mode == "frames":
+        lines.append("Добавьте первый и при необходимости последний кадр.")
+    elif mode in {"edit", "extend"}:
+        lines.append("Добавьте исходное видео, которое нужно изменить или продолжить.")
+    else:
+        lines.append("Опишите словами, какое видео создать.")
+    if mode in {"reference", "edit", "extend"}:
+        lines.append(f"📷 Фото-референсы: {len(recipe['reference_image_urls'])}/50")
+        if draft["pro"] or recipe["reference_video_urls"] or recipe["reference_audio_urls"]:
+            lines.append(f"Доп. референсы: видео — {len(recipe['reference_video_urls'])}, аудио — {len(recipe['reference_audio_urls'])}")
+    elif mode == "frames":
+        lines.append(f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}")
+    lines.append("✏️ Промпт: " + (recipe["prompt"][:350] or "не задан"))
+    if draft.get("prompt_invalid"):
+        lines.append("Промпт не обновлён. Нажмите «Промпт» и пришлите сокращённый текст.")
+    if draft.get("input_kind"):
+        lines.append("Отправьте: " + {
+            "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд", "duration": "целое число 2–45",
+            "image": "фото-референсы или ссылку на изображение",
+            "video": "исходное видео или ссылку на него (не готовый результат)",
+            "audio": "исходное аудио или ссылку на него",
+            "first": "первый кадр", "last": "последний кадр",
+        }[draft["input_kind"]])
+    elif draft["quote_hash"] and not draft["attempted"]:
+        lines.append("Материалы проверены. " + str(draft.get("price_notice") or "Подтвердите запуск."))
+    elif mode == "reference" and not draft["pro"]:
+        lines.append("Видео- и аудио-референсы — в дополнительных настройках.")
+    if draft["attempted"]:
+        lines.append("Задача: " + str(draft.get("task_id") or "подтверждение ещё не получено"))
+        lines.append("Статус: " + str(draft.get("status") or "не подтверждён"))
+    return "\n".join(lines)
+
+
+async def _happywan_show(target, state, draft, *, edit=False):
+    from aiogram.exceptions import TelegramBadRequest
+
+    # Rotate callback version on every render: stale confirmations cannot launch a new draft.
+    draft["revision"] = uuid.uuid4().hex[:12]
+    await state.set_state(HappyWanPreviewStates.editing)
+    await state.update_data(happywan_preview=draft, v_model=draft["recipe"]["model"])
+    kwargs = {"reply_markup": _happywan_actions(draft), "parse_mode": None}
+    if edit:
+        try:
+            await target.edit_text(_happywan_text(draft), **kwargs)
+            return
+        except TelegramBadRequest:
+            pass
+    await target.answer(_happywan_text(draft), **kwargs)
+
+
+@router.callback_query(F.data.startswith("happywan_open:"))
+async def open_happywan_preview(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.happywan_settings import MODEL_KEYS
+
+    model = str(callback.data).split(":", 1)[1]
+    if model not in MODEL_KEYS or not _happywan_available(model, callback.from_user.id):
+        await callback.answer("Модель недоступна", show_alert=True)
+        return
+    async with _actor_lock(callback.from_user.id):
+        previous = (await state.get_data()).get("happywan_preview") or {}
+        if previous.get("attempted") and previous.get("status") in {None, "unknown"}:
+            await _happywan_show(callback.message, state, previous, edit=True)
+        else:
+            await _happywan_show(callback.message, state, _happywan_new(model), edit=True)
+    await callback.answer()
+
+
+def _happywan_media_allowed(recipe, kind):
+    mode = recipe["scenario"]
+    if mode == "frames":
+        return kind in {"first", "last"}
+    return mode in {"reference", "edit", "extend"} and kind in {"image", "video", "audio"}
+
+
+def _happywan_change_mode(draft, mode):
+    recipe = draft["recipe"]
+    if mode == recipe["scenario"]:
+        return
+    for media_field in _HAPPY_FIELDS.values():
+        recipe[media_field] = None if media_field.endswith("_url") else []
+    recipe["scenario"] = mode
+    if mode in {"edit", "extend"}:
+        recipe["aspect_ratio"] = "adaptive"
+    if mode == "edit":
+        recipe["duration"] = -1
+    draft["media_order"] = {}
+    draft["input_kind"] = None
+
+
+@router.callback_query(StateFilter(HappyWanPreviewStates.editing), F.data.startswith("hw:"))
+async def happywan_preview_action(callback: types.CallbackQuery, state: FSMContext):
+    _, revision, action = str(callback.data).split(":", 2)
+    async with _actor_lock(callback.from_user.id):
+        data = await state.get_data()
+        draft = deepcopy(data.get("happywan_preview") or {})
+        if await state.get_state() != HappyWanPreviewStates.editing.state or draft.get("revision") != revision:
+            await callback.answer("Экран устарел. Используйте последнее сообщение.", show_alert=True)
+            return
+        recipe = draft["recipe"]
+        attempted = draft["attempted"]
+        if not _happywan_available(recipe["model"], callback.from_user.id) and not (attempted and action == "launch"):
+            await callback.answer("Модель недоступна", show_alert=True)
+            return
+        if attempted and action not in {"launch", "new"}:
+            await callback.answer("Сначала проверьте текущий запуск.", show_alert=True)
+            return
+        pending = draft.get("prompt_pending")
+        if pending and action != "prompt":
+            await callback.answer("Дождитесь, пока соберу части промпта.", show_alert=True)
+            return
+        if draft.get("input_kind") == "prompt" and action in {"quote", "launch"}:
+            await callback.answer("Сначала отправьте новый промпт.", show_alert=True)
+            return
+        if draft.get("prompt_invalid") and action in {"quote", "launch"}:
+            await callback.answer("Сначала замените слишком длинный промпт.", show_alert=True)
+            return
+        try:
+            if action == "new":
+                if not attempted or draft["status"] in {None, "unknown"}:
+                    raise ValueError("Сначала подтвердите статус текущей задачи.")
+                draft = _happywan_new(recipe["model"])
+            elif action == "launch":
+                if not draft["quote_hash"] or (attempted and draft["status"] not in {None, "unknown"}):
+                    raise ValueError("Сначала проверьте настройки.")
+                draft["attempted"] = True
+                # Persist the frozen request before the external call. Reuse its ID after timeout.
+                await state.update_data(happywan_preview=draft)
+                runtime = await _runtime()
+                result = await runtime.launch_telegram_wan3_prime(
+                    telegram_id=callback.from_user.id, client_request_id=draft["id"],
+                    idempotency_key=draft["id"], quote_hash=draft["quote_hash"], recipe=recipe,
+                )
+                draft["status"] = result["status"]
+                draft["task_id"] = result["internal_task_id"]
+            elif action == "quote":
+                runtime = await _runtime()
+                quote = await runtime.quote_telegram_wan3_prime(
+                    telegram_id=callback.from_user.id, client_request_id=draft["id"], recipe=recipe,
+                )
+                reserve = float(quote["reserve_cost"])
+                if not math.isfinite(reserve) or reserve < 0 or (not quote.get("admin_free") and reserve <= 0):
+                    raise ValueError("Не получена действительная стоимость.")
+                draft["price_notice"] = ("Без списания бананов (админ)." if quote.get("admin_free") else
+                    f"{'Максимальный резерв' if quote.get('auto_duration') else 'Стоимость'}: {reserve:g} 🍌. " +
+                    ("Остаток возвращается после результата." if quote.get("auto_duration") else "При ошибке — возврат."))
+                draft["quote_hash"] = quote["quote_hash"]
+                draft["input_kind"] = None
+            else:
+                draft["quote_hash"] = None
+                draft["input_kind"] = None
+                if action == "pro":
+                    draft["pro"] = not draft["pro"]
+                elif action == "prompt":
+                    if pending:
+                        _HAPPY_PROMPT_FRAGMENTS.cancel(tuple(pending["scope"]), pending["token"])
+                    draft.pop("prompt_pending", None)
+                    draft["prompt_locked"] = False
+                    draft["input_kind"] = "prompt"
+                elif action == "duration" and recipe["scenario"] != "edit":
+                    draft["input_kind"] = "duration"
+                elif action == "auto" and recipe["scenario"] != "edit":
+                    recipe["duration"] = -1
+                elif action == "audio":
+                    recipe["audio"] = not recipe["audio"]
+                elif action == "clear":
+                    for media_field in _HAPPY_FIELDS.values():
+                        recipe[media_field] = None if media_field.endswith("_url") else []
+                    draft["media_order"] = {}
+                elif action.startswith("media:") and _happywan_media_allowed(recipe, action.split(":", 1)[1]):
+                    selected_kind = action.split(":", 1)[1]
+                    if not draft["pro"] and (selected_kind == "audio" or (selected_kind == "video" and recipe["scenario"] == "reference")):
+                        raise ValueError("Видео- и аудио-референсы находятся в дополнительных настройках.")
+                    draft["input_kind"] = selected_kind
+                elif draft["pro"] and action.startswith("mode:") and action.split(":", 1)[1] in _HAPPY_MODES:
+                    _happywan_change_mode(draft, action.split(":", 1)[1])
+                elif action.startswith("quality:") and action.split(":", 1)[1] in RESOLUTIONS:
+                    recipe["resolution"] = action.split(":", 1)[1]
+                elif (action.startswith("ratio:") and action.split(":", 1)[1] in (*RATIOS, "21:9")
+                      and recipe["scenario"] not in {"edit", "extend"}):
+                    recipe["aspect_ratio"] = action.split(":", 1)[1]
+                else:
+                    raise ValueError("Настройка недоступна.")
+        except Wan3PrimeLifecycleError as exc:
+            if action == "launch" and exc.code in {"stale_quote", "missing_quote", "insufficient_credits", "missing_rate"}:
+                draft["attempted"] = False
+                draft["quote_hash"] = None
+                await _happywan_show(callback.message, state, draft, edit=True)
+            await callback.answer("Не удалось подтвердить операцию. Проверьте настройки или повторите этот запуск.", show_alert=True)
+            return
+        except (ValueError, PermissionError) as exc:
+            if action == "launch" and isinstance(exc, Wan3PrimeValidationError):
+                draft["attempted"] = False
+                draft["quote_hash"] = None
+                await _happywan_show(callback.message, state, draft, edit=True)
+            logger.info("HappyWan Telegram rejected: action=%s type=%s", action.split(":")[0], type(exc).__name__)
+            await callback.answer("Проверьте материалы и настройки. Запуск не подтверждён.", show_alert=True)
+            return
+        except Exception as exc:  # noqa: BLE001 - ambiguous submissions retain the frozen idempotency key
+            logger.warning("HappyWan Telegram deferred: action=%s type=%s", action.split(":")[0], type(exc).__name__)
+            await callback.answer("Операция не подтверждена. Используйте тот же запрос.", show_alert=True)
+            return
+        await _happywan_show(callback.message, state, draft, edit=True)
+    await callback.answer()
+
+
+async def _queue_happywan_prompt(message, state, draft, text: str) -> bool:
+    """Buffer text before changing the draft; caller holds this actor's lock."""
+    identity = prompt_message_identity(message)
+    if identity is None:
+        return False
+    scope, message_id = identity
+    previous = draft.get("prompt_last_message") or {}
+    if previous.get("scope") == list(scope) and message_id <= previous.get("id", 0):
+        return True
+    if not _HAPPY_PROMPT_FRAGMENTS.claim(identity):
+        return True
+    pending = draft.get("prompt_pending")
+    if pending and (
+        pending["scope"] != list(scope)
+        or not _HAPPY_PROMPT_FRAGMENTS.is_open(scope, pending["token"])
+    ):
+        await message.answer("Промпт уже собирается. Для нового текста нажмите «Промпт».", parse_mode=None)
+        return True
+    if not pending and draft.get("prompt_locked") and draft.get("input_kind") != "prompt":
+        await message.answer("Промпт уже собран. Чтобы заменить его, нажмите «Промпт».", parse_mode=None)
+        return True
+    if pending is None:
+        pending = {"scope": list(scope), "token": uuid.uuid4().hex}
+        draft["prompt_pending"] = pending
+        draft["quote_hash"] = None
+        await state.update_data(happywan_preview=draft)
+
+    entry_id, token = draft["id"], pending["token"]
+
+    async def commit(target, combined, length, last_id):
+        async with _actor_lock(message.from_user.id):
+            current = deepcopy((await state.get_data()).get("happywan_preview") or {})
+            stored = current.get("prompt_pending") or {}
+            if (
+                await state.get_state() != HappyWanPreviewStates.editing.state
+                or current.get("id") != entry_id
+                or stored.get("token") != token
+                or current.get("attempted")
+            ):
+                return
+            current.pop("prompt_pending", None)
+            current["prompt_last_message"] = {"scope": list(scope), "id": last_id}
+            current["prompt_locked"] = True
+            current["input_kind"] = None
+            current["quote_hash"] = None
+            current["prompt_invalid"] = combined is None
+            if combined is None:
+                await state.update_data(happywan_preview=current)
+                await target.answer(
+                    (f"Промпт слишком длинный: {length:,} символов. Максимум — "
+                     f"{HAPPYWAN_MAX_PROMPT_LENGTH:,}. Текст не обрезан; расчёт и запуск не выполнены.")
+                    .replace(",", " "),
+                    parse_mode=None,
+                )
+                return
+            current["recipe"]["prompt"] = "" if combined.strip() == "-" else combined.strip()
+            await _happywan_show(target, state, current)
+
+    _HAPPY_PROMPT_FRAGMENTS.add(identity, token, message, text, commit)
+    return True
+
+
+@router.message(StateFilter(HappyWanPreviewStates.editing),
+                F.photo | F.video | F.document | F.audio | F.voice | (F.text & ~F.text.startswith("/")))
+async def receive_happywan_preview(message: types.Message, state: FSMContext):
+    entry_id = ((await state.get_data()).get("happywan_preview") or {}).get("id")
+    async with _actor_lock(message.from_user.id):
+        draft = deepcopy((await state.get_data()).get("happywan_preview") or {})
+        if await state.get_state() != HappyWanPreviewStates.editing.state or draft.get("id") != entry_id or not draft:
+            return
+        if draft["attempted"]:
+            await message.answer("Сначала проверьте текущий запуск.", parse_mode=None)
+            return
+        recipe = draft["recipe"]
+        if not _happywan_available(recipe["model"], message.from_user.id):
+            await message.answer("Модель недоступна.", parse_mode=None)
+            return
+        raw_text = str(getattr(message, "text", "") or "")
+        text = raw_text.strip()
+        kind = draft.get("input_kind")
+        if text.startswith("/"):
+            return
+        is_media = bool(_message_file(message)) or (_looks_url(text) and kind != "prompt")
+        if is_media and draft.get("prompt_pending"):
+            await message.answer("Дождитесь сборки промпта, затем отправьте материал ещё раз.", parse_mode=None)
+            return
+        if text and not is_media and kind != "duration" and await _queue_happywan_prompt(message, state, draft, raw_text):
+            return
+        try:
+            if kind == "duration":
+                if not re.fullmatch(r"\d+", text) or not 2 <= int(text) <= 45 or recipe["scenario"] == "edit":
+                    raise ValueError("Длительность: целое число 2–45 секунд.")
+                recipe["duration"] = int(text)
+            elif is_media:
+                if kind not in _HAPPY_FIELDS:
+                    if _looks_url(text):
+                        if recipe["scenario"] == "reference":
+                            kind = "image"
+                        else:
+                            raise ValueError("Выберите тип материала перед отправкой ссылки.")
+                    else:
+                        kind = _detected_input_kind(message)
+                if recipe["scenario"] == "reference" and not draft["pro"] and kind in {"video", "audio"}:
+                    raise ValueError("Для создания видео просто отправьте фото. Чтобы добавить исходное видео или аудио, откройте «Дополнительные настройки».")
+                if not _happywan_media_allowed(recipe, kind):
+                    raise ValueError("Этот материал не поддерживается выбранным режимом.")
+                field = _HAPPY_FIELDS[kind]
+                limit = {"image": 50, "video": 1 if recipe["scenario"] in {"edit", "extend"} else 10, "audio": 10}.get(kind, 1)
+                if field.endswith("_urls") and len(recipe[field]) >= limit:
+                    raise ValueError(f"Достигнут лимит {limit}. Удалите материалы перед добавлением.")
+                url = await _store_or_import_media(message, Wan3PrimeDraft(), kind)
+                latest = (await state.get_data()).get("happywan_preview") or {}
+                if await state.get_state() != HappyWanPreviewStates.editing.state or latest.get("id") != entry_id:
+                    return
+                if field.endswith("_urls"):
+                    if url not in recipe[field]:
+                        recipe[field].append(url)
+                    draft["media_order"][url] = getattr(message, "message_id", 0) or 0
+                    recipe[field].sort(key=lambda value: draft["media_order"].get(value, 0))
+                else:
+                    recipe[field] = url
+                caption = str(getattr(message, "caption", "") or "").strip()
+                if caption and len(caption) <= HAPPYWAN_MAX_PROMPT_LENGTH and not draft.get("prompt_locked"):
+                    recipe["prompt"] = caption
+                    draft["prompt_invalid"] = False
+            else:
+                if not text or len(text) > HAPPYWAN_MAX_PROMPT_LENGTH:
+                    raise ValueError("Введите промпт до 20 000 символов.")
+                recipe["prompt"] = "" if text == "-" else text
+                draft["prompt_invalid"] = False
+        except ValueError as exc:
+            await message.answer(str(exc), parse_mode=None)
+            return
+        except Exception as exc:  # noqa: BLE001 - preserve draft on storage failure
+            logger.warning("HappyWan Telegram upload failed: type=%s", type(exc).__name__)
+            await message.answer("Не удалось сохранить материал. Черновик сохранён.", parse_mode=None)
+            return
+        draft["quote_hash"] = None
+        draft["input_kind"] = None
+        await _happywan_show(message, state, draft)

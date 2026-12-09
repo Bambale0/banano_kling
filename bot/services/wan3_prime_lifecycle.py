@@ -82,6 +82,8 @@ class Wan3PrimeQuote:
     admin_free: bool
     price_configured: bool
     safe_request: dict[str, Any]
+    happywan_input_rate: str | None = None
+    happywan_output_rate: str | None = None
 
     def as_response(self) -> dict[str, Any]:
         return {
@@ -102,6 +104,9 @@ class Wan3PrimeQuote:
             "reserve_credits": self.reserve_credits,
             "admin_free": self.admin_free,
             "price_configured": self.price_configured,
+            **({"happywan_input_rate": self.happywan_input_rate,
+                "happywan_output_rate": self.happywan_output_rate}
+               if self.happywan_input_rate is not None else {}),
         }
 
 
@@ -117,7 +122,19 @@ class LazyWan3PrimeTransport:
             self._service = wan3_prime_service
         return self._service
 
-    async def create_task(self, recipe: Wan3PrimeRecipe, *, callback_url: str | None) -> dict[str, Any]:
+    async def create_task(
+        self, recipe: Wan3PrimeRecipe, *, callback_url: str | None, persist_input=None,
+    ) -> dict[str, Any]:
+        from bot.services.happywan_preview import is_happywan_model
+
+        if is_happywan_model(recipe.model):
+            from bot.services.happywan_transport import submit_happywan
+
+            if not recipe.prepared_input:
+                raise Wan3PrimeValidationError("Provider input was not validated")
+            return await submit_happywan(
+                recipe.provider_model, recipe.prepared_input, callback_url=callback_url, persist_input=persist_input,
+            )
         if recipe.model == WAN3_MODEL_KEY:
             service = self._get_service()
         else:
@@ -383,6 +400,48 @@ class Wan3PrimeLifecycle:
         return rate, revision or f"{recipe.model}:{key}:{rate}", True
 
     def _quote_from_recipe(self, actor: Wan3PrimeActor, recipe: Wan3PrimeRecipe, *, tariff: str = "standard") -> Wan3PrimeQuote:
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_happywan_access,
+        )
+
+        if is_happywan_model(recipe.model):
+            price_config = self.preset_manager.get_price_config()
+            require_happywan_access(recipe.model, actor.is_admin, price_config)
+            from bot.services.happywan_settings import quote_from_config
+
+            try:
+                nominal = quote_from_config(
+                    price_config, key=recipe.model,
+                    resolution=recipe.resolution, duration=recipe.duration,
+                    video_durations=[item.duration_seconds for item in recipe.media.get("reference_video_urls", [])],
+                    tariff=tariff,
+                )
+                rate, revision, configured = float(nominal.output_rate), nominal.revision, True
+            except (TypeError, ValueError) as exc:
+                if not actor.is_admin:
+                    raise Wan3PrimeLifecycleError("HappyWan rate is not configured", status=503, code="missing_rate") from exc
+                nominal = None
+                rate, revision, configured = 0.0, "happywan-admin-preview", False
+            reserve = 0.0 if actor.is_admin else float(nominal.reserve)
+            output = 45 if recipe.duration == -1 else recipe.duration
+            fingerprint = recipe.fingerprint()
+            quote_hash = uuid.uuid5(uuid.NAMESPACE_URL, _json_dumps({
+                "fingerprint": fingerprint, "input": recipe.prepared_input,
+                "revision": revision, "admin_preview": actor.is_admin, "reserve": reserve,
+            })).hex
+            return Wan3PrimeQuote(
+                quote_hash=quote_hash, recipe_fingerprint=fingerprint,
+                rate_per_second=rate, rate_revision=revision,
+                input_video_seconds=recipe.input_video_seconds,
+                requested_output_seconds=None if recipe.duration == -1 else recipe.duration,
+                reserved_output_seconds=float(output),
+                billable_seconds_reserved=recipe.input_video_seconds + output,
+                reserve_credits=reserve, admin_free=actor.is_admin, price_configured=configured,
+                safe_request=recipe.safe_summary(),
+                happywan_input_rate=str(nominal.input_rate) if nominal else None,
+                happywan_output_rate=str(nominal.output_rate) if nominal else None,
+            )
         rate, revision, configured = self._rate_snapshot(recipe, actor, tariff=tariff)
         requested = None if recipe.duration == -1 else recipe.duration
         if recipe.duration == -1:
@@ -424,9 +483,32 @@ class Wan3PrimeLifecycle:
         )
 
     async def _validated_recipe(self, actor: Wan3PrimeActor, body: dict[str, Any]) -> Wan3PrimeRecipe:
+        from bot.services.happywan_preview import (
+            is_happywan_model,
+            require_happywan_access,
+            validate_preview_recipe,
+        )
         from bot.services.wan3_prime_repeat import client_recipe, compile_repeat
 
         request = client_recipe(body)
+
+        if is_happywan_model(request.get("model")):
+            price_config = self.preset_manager.get_price_config()
+            require_happywan_access(request["model"], actor.is_admin, price_config)
+            try:
+                context = {}
+                probe = self.probe.for_actor(actor) if hasattr(self.probe, "for_actor") else self.probe
+                effective = request
+                if request.get("source_feed_gen_id") is not None or request.get("trend_id") is not None:
+                    if "repeat_user_values" in request:
+                        raise Wan3PrimeValidationError("Поля подстановки HappyWan пока не поддерживаются")
+                    effective, probe, context, request = await compile_repeat(actor, request, self.probe)
+                recipe = await validate_preview_recipe(effective, probe=probe, price_config=price_config)
+                return replace(recipe, client_request=request, repeat_context=context)
+            except Wan3PrimeValidationError:
+                raise
+            except ValueError as exc:
+                raise Wan3PrimeValidationError(str(exc)) from exc
         if "repeat_user_values" in request:
             from bot.repeat_personalization import personalization_allowed
             if not personalization_allowed(actor.telegram_id):
@@ -678,8 +760,23 @@ class Wan3PrimeLifecycle:
 
         callback_url = self._callback_url(internal_task_id, nonce)
         logger.info('Wan3 submit: task_id=%s model=%s scenario=%s reserve=%s', internal_task_id, recipe.model, recipe.scenario, server_quote.reserve_credits)
+        async def persist_input(wire: dict[str, Any]) -> None:
+            summary = {**server_quote.safe_request, "prepared_input": wire}
+            async with db_backend.connect(_database_path()) as db:
+                updated = await db.execute(
+                    "UPDATE wan3_prime_intents SET request_summary = ? "
+                    "WHERE internal_task_id = ? AND status = 'submitting' AND lease_until > CURRENT_TIMESTAMP",
+                    (_json_dumps(summary), internal_task_id),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("Submission lease expired before the provider request")
+                await db.commit()
+
         try:
-            result = await self.transport.create_task(recipe, callback_url=callback_url)
+            if type(self.transport) is LazyWan3PrimeTransport:
+                result = await self.transport.create_task(recipe, callback_url=callback_url, persist_input=persist_input)
+            else:
+                result = await self.transport.create_task(recipe, callback_url=callback_url)
         except asyncio.CancelledError:
             await asyncio.shield(self._mark_unknown(internal_task_id, 'submission_interrupted', 'Submission interrupted'))
             raise
@@ -1460,6 +1557,20 @@ class Wan3PrimeLifecycle:
         if not row:
             raise Wan3PrimeLifecycleError("Task not found", status=404, code="not_found")
         return json.loads(row["raw_recipe"])
+
+
+    async def owner_completed_happywan_recipe(
+        self, actor: Wan3PrimeActor, internal_task_id: str,
+    ) -> dict[str, Any]:
+        from bot.services.happywan_preview import is_happywan_model, model_key
+
+        row = await self._intent(internal_task_id, user_id=actor.user_id)
+        if not row or row["status"] != "completed" or not is_happywan_model(row["provider_model"]):
+            raise Wan3PrimeLifecycleError("Task not found", status=404, code="not_found")
+        recipe = json.loads(row["raw_recipe"])
+        if model_key(recipe.get("model")) != model_key(row["provider_model"]):
+            raise Wan3PrimeLifecycleError("Task not found", status=404, code="not_found")
+        return recipe
 
 
 wan3_prime_lifecycle = Wan3PrimeLifecycle()
