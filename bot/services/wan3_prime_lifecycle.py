@@ -628,12 +628,13 @@ class Wan3PrimeLifecycle:
             for inputs in recipe.media.values():
                 for info in inputs:
                     if info.local_repeat_image:
+                        from bot.services.happywan_repeat_choices import (
+                            private_choice_path,
+                        )
                         from bot.services.media_input_utils import (
                             resolve_local_upload_path,
                         )
                         from bot.services.wan3_prime_storage import _sha256_file
-
-                        from bot.services.happywan_repeat_choices import private_choice_path
 
                         local = private_choice_path(info.url or "") or resolve_local_upload_path(info.url or "")
                         if (info.kind != "image" or not local or not info.path

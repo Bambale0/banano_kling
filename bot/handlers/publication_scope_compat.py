@@ -425,7 +425,9 @@ async def share_to_profile(
         if happywan_choice_fields is None:
             await validate_saved_catalog_slots(db, row, repeat_reference_selection)
         else:
-            from bot.services.happywan_repeat_choices import write_choices_in_publication
+            from bot.services.happywan_repeat_choices import (
+                write_choices_in_publication,
+            )
 
             actor_telegram_id, fields = happywan_choice_fields
             await write_choices_in_publication(
@@ -1022,7 +1024,10 @@ async def _miniapp_generation_share_scoped(module, request):
                 return module.web.json_response(
                     {"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400,
                 )
-            from bot.repeat_personalization import public_enabled, repeat_image_mode_supported
+            from bot.repeat_personalization import (
+                public_enabled,
+                repeat_image_mode_supported,
+            )
 
             generation_id = int(owner_task["id"])
             happywan = owner_task.get("model") in {"happywan", "happywan_prime"}

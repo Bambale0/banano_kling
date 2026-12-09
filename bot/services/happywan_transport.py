@@ -16,7 +16,11 @@ async def submit_happywan(model, prepared_input, *, callback_url=None, persist_i
     if not kie_market_service.api_key:
         return {"success": False, "error": "api_error", "message": "Provider is not configured"}
     wire = deepcopy(prepared_input)
-    from bot.services.happywan_repeat_choices import all_choices_still_published, choice_identity, published_path
+    from bot.services.happywan_repeat_choices import (
+        all_choices_still_published,
+        choice_identity,
+        published_path,
+    )
 
     staged = {}
     catalog_choices = set()

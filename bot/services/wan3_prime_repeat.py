@@ -166,7 +166,10 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
     if personalization_allowed(getattr(actor, "telegram_id", 0)):
         fields = await get_repeat_fields(source_id)
         if is_happywan_model(plan["recipe"]["model"]):
-            from bot.services.happywan_repeat_choices import choice_identity, published_path
+            from bot.services.happywan_repeat_choices import (
+                choice_identity,
+                published_path,
+            )
 
             # Only explicit uploaded photos are enabled for HappyWan; historical text-only
             # drafts remain unaffected. No pending or withdrawn catalog authorizations.
@@ -210,9 +213,11 @@ class ConsentedMediaProbe:
             import asyncio
             from dataclasses import replace
 
+            from bot.services.happywan_repeat_choices import (
+                choice_identity,
+                published_path,
+            )
             from bot.services.media_input_utils import resolve_local_upload_path
-
-            from bot.services.happywan_repeat_choices import choice_identity, published_path
 
             identity = choice_identity(url)
             path = str(await published_path(*identity) or "") if identity else resolve_local_upload_path(url)

@@ -180,11 +180,34 @@ async def _exercise_publication(monkeypatch):
     await choices.stage_choice(_photo(), actor_telegram_id=991701)
     assert not expired_path.exists()
     assert (await choices.published_path(*identity)).is_file()  # old but ever-published
-    await database.share_to_feed(
-        source_id, owner.id, happywan_choice_fields=(991701, []),
-        repeat_reference_image_indices=[], repeat_reference_video_indices=[],
+    from bot.services import wan3_prime_repeat as repeat
+
+    monkeypatch.setenv(personalization.PUBLIC_FEATURE_FLAG, "1")
+    monkeypatch.setattr(database, "get_profile_generation_card", AsyncMock(return_value={"id": source_id}))
+    monkeypatch.setattr(repeat, "ensure_repeat_model_available", lambda *_: None)
+    viewer = SimpleNamespace(user_id=owner.id + 1, telegram_id=991702)
+    plan = repeat.public_plan(await repeat.get_repeat_plan(viewer, source_id))
+    _, _, launch_context, _ = await repeat.compile_repeat(
+        viewer, {
+            "model": "happywan", "source_feed_gen_id": source_id, "repeat_plan_hash": plan["repeat_plan_hash"],
+            "repeat_user_values": {"clothes": "coat"},
+            "repeat_replacements": {"image:0": "https://example.test/own-photo.jpg"},
+        }, object(),
     )
+    async with choices.db_backend.connect() as conn:
+        conn.row_factory = choices.db_backend.Row
+        await repeat.verify_repeat_in_transaction(conn, launch_context)  # actual pre-reserve guard
+    assert await choices.all_choices_still_published({identity})
+    assert await publication_scope_compat.remove_publication(source_id, owner.id)
+    async with choices.db_backend.connect() as conn:
+        conn.row_factory = choices.db_backend.Row
+        with pytest.raises(ValueError, match="отозвано"):
+            await repeat.verify_repeat_in_transaction(conn, launch_context)
+    assert await personalization.get_repeat_fields(source_id) == []
     assert await choices.published_path(*identity) is None
+    assert not await choices.all_choices_still_published({identity})
+    assert choices.private_choice_path(fields[0]["image_choices"][0]["image_url"]).is_file()
+
 
 
 @pytest.mark.parametrize(("scenario", "expected"), [("reference", True), ("edit", True), ("frames", False), ("text", False), ("extend", False)])
@@ -243,10 +266,9 @@ async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membersh
 
 @pytest.mark.asyncio
 async def test_withdrawal_during_final_staging_never_calls_provider(monkeypatch, tmp_path):
+    from importlib import import_module
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-
-    from importlib import import_module
 
     from bot.services import happywan_transport
 

@@ -6802,7 +6802,10 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Задача не найдена"}, status=404
             )
         if _repeat_personalization_allowed(telegram_id):
-            from bot.repeat_personalization import public_enabled, repeat_image_mode_supported
+            from bot.repeat_personalization import (
+                public_enabled,
+                repeat_image_mode_supported,
+            )
 
             detail["repeat_personalization_editor_enabled"] = True
             detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail) and (

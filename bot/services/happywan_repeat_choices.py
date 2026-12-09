@@ -152,11 +152,11 @@ async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_i
             if type(field.get("image_slot_index")) is not int:
                 raise ValueError("Выберите, какое фото заменяет каждая группа вариантов")
             if not isinstance(field["image_choices"], list):
-                raise ValueError("Некорректные варианты изображений")
+                raise ValueError("Некорректные варианты изображений")  # noqa: TRY004 - HTTP validation contract
             choices = []
             for item in field["image_choices"]:
                 if not isinstance(item, dict):
-                    raise ValueError("Некорректный вариант изображения")
+                    raise ValueError("Некорректный вариант изображения")  # noqa: TRY004 - HTTP validation contract
                 url = str(item.get("image_url") or "")
                 identity = choice_identity(url)
                 asset = url.removeprefix(_DRAFT) if url.startswith(_DRAFT) else (
@@ -182,7 +182,10 @@ async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_i
 
 async def write_choices_in_publication(db, source, grant, *, actor_telegram_id: int, fields):
     """Called under the canonical source publication lock; never commits on its own."""
-    from bot.repeat_personalization import repeat_image_mode_supported, validate_catalog_slots
+    from bot.repeat_personalization import (
+        repeat_image_mode_supported,
+        validate_catalog_slots,
+    )
 
     source = dict(source)
     source_id = int(source["id"])

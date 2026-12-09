@@ -8705,7 +8705,9 @@ async def share_to_feed(
         if happywan_choice_fields is None:
             await validate_saved_catalog_slots(db, row, repeat_reference_selection)
         else:
-            from bot.services.happywan_repeat_choices import write_choices_in_publication
+            from bot.services.happywan_repeat_choices import (
+                write_choices_in_publication,
+            )
 
             actor_telegram_id, fields = happywan_choice_fields
             await write_choices_in_publication(
