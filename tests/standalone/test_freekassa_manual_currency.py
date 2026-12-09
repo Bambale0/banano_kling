@@ -17,7 +17,7 @@ def test_manual_freekassa_check_requires_explicit_currency(
     monkeypatch, provider_currency, should_complete
 ):
     transaction = SimpleNamespace(
-        provider="freekassa", status="pending", user_id=42, amount_rub=100
+        provider="freekassa", status="pending", user_id=42, amount_rub=100, payment_id="synthetic-order"
     )
     callback = SimpleNamespace(
         data="check_freekassa_synthetic-order",
