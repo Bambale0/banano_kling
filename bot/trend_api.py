@@ -469,8 +469,6 @@ def estimate_trend_repeat_cost(
     path. The client never computes or stores its own trend price.
     """
 
-    from bot import miniapp as miniapp_module
-
     if isinstance(trend, TrustedTrendRun) or hasattr(trend, "settings"):
         settings = dict(getattr(trend, "settings", {}) or {})
         model = str(getattr(trend, "model", "") or "").strip()
@@ -489,6 +487,14 @@ def estimate_trend_repeat_cost(
         kind = str(settings.get("kind") or "").strip().lower()
         model = str(settings.get("model") or trend.get("model") or "").strip()
 
+    from bot.services.happywan_preview import is_happywan_model
+
+    if is_happywan_model(model):
+        # Curated HappyWan uses its own lifecycle, not the generic video rate.
+        if isinstance(trend, Mapping):
+            return _happywan_card_price(trend, tariff=tariff)[0]
+        return None
+
     # Wan bills measured source + output seconds. The catalog has no validated
     # replacement media yet, so only its explicit quote may display a price.
     if model in {"wan_3_prime", "wan_3"}:
@@ -498,6 +504,8 @@ def estimate_trend_repeat_cost(
         return None
 
     try:
+        from bot import miniapp as miniapp_module
+
         if kind == "image":
             quality = str(settings.get("quality") or "basic")
             if tariff == "creator":
@@ -575,6 +583,50 @@ def estimate_trend_repeat_cost(
         return None
 
 
+def _happywan_card_price(
+    trend: Mapping[str, Any], *, tariff: str,
+) -> tuple[float | None, dict[str, Any] | None]:
+    """Price only persisted curated metadata; never stage media or debit."""
+    from bot.services.happywan_preview import can_use_happywan, model_key
+    from bot.services.happywan_settings import quote_from_config
+    from bot.services.preset_manager import preset_manager
+
+    settings = trend.get("generation_settings")
+    if not isinstance(settings, Mapping) or settings.get("wan3_recipe_version") != 1:
+        return None, None
+    slots = settings.get("reference_slots")
+    if not isinstance(slots, list) or any(
+        not isinstance(slot, Mapping) or slot.get("media_type") not in {"image", "audio", "video"}
+        for slot in slots
+    ):
+        return None, None
+    resolution, duration = settings.get("resolution"), settings.get("duration")
+    if not isinstance(resolution, str) or type(duration) is not int:
+        return None, None
+    has_video = any(slot.get("media_type") == "video" for slot in slots)
+    try:
+        key = model_key(settings.get("model"))
+        if model_key(trend.get("model")) != key:
+            return None, None
+        prices = preset_manager.get_price_config()
+        if not can_use_happywan(key, tariff == "admin", prices):
+            return None, None
+        nominal = quote_from_config(
+            prices, key=key, resolution=resolution.strip().upper(), duration=duration,
+            video_durations=[], tariff=tariff,
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None, None
+    if tariff == "admin":
+        return 0.0, None  # The authenticated HappyWan lifecycle does not reserve admin credits.
+    if duration == -1:
+        # Without measured input, an output-only number is not the Auto reserve.
+        return (None, None) if has_video else (None, {"amount": float(nominal.reserve), "kind": "reserve"})
+    if has_video:
+        return None, {"amount": float(nominal.reserve), "kind": "from"}
+    return float(nominal.reserve), None
+
+
 def wan3_trend_price_hint(trend: Mapping[str, Any], *, tariff: str = "standard") -> dict[str, Any] | None:
     """Public, server-priced WAN floor (never an executable/final quote).
 
@@ -627,8 +679,14 @@ def wan3_trend_price_hint(trend: Mapping[str, Any], *, tariff: str = "standard")
 
 def with_trend_repeat_cost(trend: Mapping[str, Any], *, tariff: str = "standard") -> dict[str, Any]:
     enriched = dict(trend)
-    enriched["repeat_cost"] = estimate_trend_repeat_cost(trend, tariff=tariff)
-    hint = wan3_trend_price_hint(trend, tariff=tariff)
+    from bot.services.happywan_preview import is_happywan_model
+
+    if is_happywan_model(trend.get("model")):
+        enriched.pop("repeat_price_hint", None)
+        enriched["repeat_cost"], hint = _happywan_card_price(trend, tariff=tariff)
+    else:
+        enriched["repeat_cost"] = estimate_trend_repeat_cost(trend, tariff=tariff)
+        hint = wan3_trend_price_hint(trend, tariff=tariff)
     if hint is not None:
         enriched["repeat_price_hint"] = hint
     return enriched
