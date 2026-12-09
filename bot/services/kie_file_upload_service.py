@@ -56,6 +56,15 @@ class KieFileUploadService:
                 )
                 return ""
             return source
+        return await self.upload_private_or_local_image_path(
+            local_path, source=source, prefer_stable_public_url=prefer_stable_public_url,
+            fallback_to_source=fallback_to_source,
+        )
+
+    async def upload_private_or_local_image_path(
+        self, local_path: str, *, source: str = "", prefer_stable_public_url: bool = False,
+        fallback_to_source: bool = False,
+    ) -> str:
         if not self.api_key:
             logger.error("KIE file upload skipped because API key is missing")
             return self._fallback_value(source, fallback_to_source=fallback_to_source)
@@ -78,7 +87,7 @@ class KieFileUploadService:
                 return stable_public_url
 
         try:
-            rel_name = os.path.relpath(local_path, os.path.join("static", "uploads"))
+            rel_name = os.path.relpath(local_path, os.path.join("static", "uploads")) if source else os.path.basename(local_path)
             original_filename = rel_name.replace(os.sep, "_")
         except ValueError:
             original_filename = os.path.basename(local_path)

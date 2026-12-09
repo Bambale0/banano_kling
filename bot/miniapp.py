@@ -1183,6 +1183,7 @@ def _validate_gemini_omni_video_inputs(
 
 
 FILE_KIND_MAP.update({
+    "happywan_repeat_choice_image": {"prefix": "image/", "fallback_ext": "jpg", "group": "image", "max_bytes": 20 * 1024**2},
     "repeat_choice_image": {"prefix": "image/", "fallback_ext": "jpg", "group": "image"},
     "image_reference": {"prefix": "image/", "fallback_ext": "png", "group": "image"},
     "video_reference": {"prefix": "video/", "fallback_ext": "mp4", "group": "video"},
@@ -4044,7 +4045,7 @@ async def _miniapp_upload(
         telegram_id, _ctx = await _get_user_context(request.app, init_data)
         _ = telegram_id
 
-        if file_kind == "repeat_choice_image" and not _repeat_personalization_allowed(telegram_id):
+        if file_kind in {"repeat_choice_image", "happywan_repeat_choice_image"} and not _repeat_personalization_allowed(telegram_id):
             return web.json_response({"ok": False, "error": "Загрузка вариантов сейчас недоступна. Попробуйте позже."}, status=403)
 
         if file_kind not in FILE_KIND_MAP:
@@ -4114,6 +4115,15 @@ async def _miniapp_upload(
         stage_started["storage"] = time.monotonic()
         public_url = None
         saved_reference = None
+        if file_kind == "happywan_repeat_choice_image":
+            from bot.services.happywan_repeat_choices import stage_choice
+
+            try:
+                public_url = await stage_choice(bytes(raw), actor_telegram_id=telegram_id)
+                content_type = "image/jpeg"
+                filename = "variant.jpg"
+            except (ValueError, OSError):
+                return web.json_response({"ok": False, "error": "Загрузите корректное изображение"}, status=400)
         if file_kind == "repeat_choice_image":
             from bot.repeat_personalization import save_repeat_choice_image
             try:
@@ -6792,10 +6802,12 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Задача не найдена"}, status=404
             )
         if _repeat_personalization_allowed(telegram_id):
-            from bot.repeat_personalization import repeat_image_mode_supported
+            from bot.repeat_personalization import public_enabled, repeat_image_mode_supported
 
             detail["repeat_personalization_editor_enabled"] = True
-            detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail)
+            detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail) and (
+                detail.get("model") not in {"happywan", "happywan_prime"} or public_enabled()
+            )
             detail["repeat_user_fields"] = await get_repeat_fields(
                 int(detail.get("feed_id") or 0)
             )
@@ -7106,6 +7118,9 @@ def setup_miniapp_routes(app: web.Application):
     app.router.add_get(
         miniapp_root + "/api/media/{task_id}/{index}", miniapp_media
     )
+    from bot.services.happywan_repeat_choices import published_choice_media
+
+    app.router.add_get(miniapp_root + "/api/happywan/repeat-choice/{source_id}/{asset_id}.jpg", published_choice_media)
     app.router.add_route("*", miniapp_root + "/api/{tail:.*}", miniapp_api_not_found)
 
     api_v1_root = "/api/v1"

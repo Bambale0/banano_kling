@@ -163,8 +163,25 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
     from bot.repeat_personalization import get_repeat_fields, personalization_allowed
     from bot.services.happywan_preview import is_happywan_model
 
-    if not is_happywan_model(plan["recipe"]["model"]) and personalization_allowed(getattr(actor, "telegram_id", 0)):
+    if personalization_allowed(getattr(actor, "telegram_id", 0)):
         fields = await get_repeat_fields(source_id)
+        if is_happywan_model(plan["recipe"]["model"]):
+            from bot.services.happywan_repeat_choices import choice_identity, published_path
+
+            # Only explicit uploaded photos are enabled for HappyWan; historical text-only
+            # drafts remain unaffected. No pending or withdrawn catalog authorizations.
+            photo_fields = [field for field in fields if field.get("image_choices")]
+            for field in photo_fields:
+                for option in field["image_choices"]:
+                    identity = choice_identity(option["image_url"])
+                    if not identity or identity[0] != source_id or not await published_path(*identity):
+                        raise Wan3PrimeValidationError("Варианты публикации изменились. Откройте её заново", status=409, code="repeat_plan_changed")
+            if photo_fields:
+                publication_hash = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                plan["source_hash"] = plan["hash"]
+                plan["personalization_hash"] = publication_hash
+                plan["hash"] = hashlib.sha256(f"{plan['hash']}:{publication_hash}".encode()).hexdigest()
+            fields = photo_fields
         if fields:
             from bot.repeat_personalization import assign_catalog_image_slots
 
@@ -195,7 +212,10 @@ class ConsentedMediaProbe:
 
             from bot.services.media_input_utils import resolve_local_upload_path
 
-            path = resolve_local_upload_path(url)
+            from bot.services.happywan_repeat_choices import choice_identity, published_path
+
+            identity = choice_identity(url)
+            path = str(await published_path(*identity) or "") if identity else resolve_local_upload_path(url)
             if not path:
                 raise Wan3PrimeValidationError("Изображение варианта больше недоступно")
             info = await self.viewer.probe_file(path, kind="image")
@@ -224,7 +244,13 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
     else:
         plan = await get_repeat_plan(actor, source_id)
     if public_input.get("repeat_plan_hash") != plan["hash"]:
-        raise Wan3PrimeValidationError("Разрешение изменилось. Откройте повтор заново", status=409)
+        raise Wan3PrimeValidationError(
+            "Разрешение изменилось. Откройте повтор заново", status=409,
+            code="repeat_plan_changed" if (
+                plan.get("personalization_hash")
+                or (plan["recipe"]["model"] in {"happywan", "happywan_prime"} and "repeat_user_values" in public_input)
+            ) else "validation_error",
+        )
     if wan3_model_spec(public_input.get("model")).key != plan["recipe"]["model"]:
         raise Wan3PrimeValidationError("Модель должна соответствовать исходной публикации", status=409)
     replacements = public_input.get("repeat_replacements", {})
@@ -292,14 +318,19 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
                 raise ValueError("Выбор изображений доступен в режиме референсов или редактирования")
             existing = list(compiled.get("reference_image_urls") or [])
             if selected_by_key:
+                positions = {
+                    str(slot["choice_key"]): slot["index"] for slot in plan["slots"]
+                    if slot["binding"] == "choice" and slot["field"] == "reference_image_urls"
+                }
                 indices = []
                 for field in fields:
                     if not field.get("image_choices"):
                         continue
-                    image = selected_by_key[str(field["key"])]
-                    if image not in existing:
-                        raise ValueError("Выбранное фото не попало в повтор")
-                    indices.append(existing.index(image) + 1)
+                    key = str(field["key"])
+                    position = positions.get(key)
+                    if position is None or position >= len(existing) or existing[position] != selected_by_key[key]:
+                        raise ValueError("Выбранное фото не попало в нужное место повтора")
+                    indices.append(position + 1)
             else:
                 indices = append_repeat_images(existing, images)
             original = render_repeat_base(original, fields, public_input["repeat_user_values"], image_indices=indices)
@@ -307,11 +338,13 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
         except ValueError as exc:
             raise Wan3PrimeValidationError(str(exc)) from exc
     compiled["prompt"] = original if not edits.strip() else (original + "\n\nUser requested changes:\n" + edits.strip()).strip()
-    context = {"source_id": plan["source_id"], "owner_id": plan["owner_id"], "source_hash": plan["hash"]}
+    context = {"source_id": plan["source_id"], "owner_id": plan["owner_id"], "source_hash": plan.get("source_hash", plan["hash"])}
     if "repeat_user_values" in public_input:
-        context["personalization_hash"] = hashlib.sha256(
+        context["personalization_hash"] = plan.get("personalization_hash") or hashlib.sha256(
             json.dumps(fields, sort_keys=True, ensure_ascii=False).encode(),
         ).hexdigest()
+    if plan.get("personalization_hash"):
+        context["happywan_choices"] = True
     if plan.get("trend_id"):
         context["trend_id"] = plan["trend_id"]
     return compiled, ConsentedMediaProbe(probe, actor, plan, selected_images), context, public_input
@@ -332,7 +365,10 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
     )).fetchone()
     if (not row or row["status"] != "completed" or not (row["is_public_feed"] or row["is_profile_visible"])
             or build_repeat_plan(dict(row))["hash"] != context["source_hash"]):
-        raise Wan3PrimeValidationError("Разрешение на повтор отозвано или изменилось", status=409)
+        raise Wan3PrimeValidationError(
+            "Разрешение на повтор отозвано или изменилось", status=409,
+            code="repeat_plan_changed" if context.get("happywan_choices") else "validation_error",
+        )
     if context.get("personalization_hash"):
         from bot.repeat_personalization import _decode_fields
         fields_row = await (await db.execute(
@@ -343,7 +379,10 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
         fields = _decode_fields(fields_row["fields_json"]) if fields_row else []
         digest = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         if digest != context["personalization_hash"]:
-            raise Wan3PrimeValidationError("Параметры повтора изменились. Откройте повтор заново", status=409)
+            raise Wan3PrimeValidationError(
+                "Параметры повтора изменились. Откройте повтор заново", status=409,
+                code="repeat_plan_changed" if context.get("happywan_choices") else "validation_error",
+            )
 
 
 def legacy_video_plan(source: dict[str, Any]) -> dict[str, Any]:

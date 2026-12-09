@@ -19,14 +19,23 @@ async def submit_happywan(model, prepared_input, *, callback_url=None, persist_i
     staged = {}
 
     async def stage_image(source):
-        if not is_local_upload_source(source):
+        from bot.services.happywan_repeat_choices import choice_identity, published_path
+
+        identity = choice_identity(source)
+        if not identity and not is_local_upload_source(source):
             return source
         if source not in staged:
             from bot.services.kie_file_upload_service import kie_file_upload_service
 
-            uploaded = await kie_file_upload_service.upload_local_image_source(
-                source, prefer_stable_public_url=False, fallback_to_source=False,
-            )
+            if identity:
+                private_path = await published_path(*identity)
+                if not private_path:
+                    raise ValueError("Selected photo option is no longer published")
+                uploaded = await kie_file_upload_service.upload_private_or_local_image_path(str(private_path))
+            else:
+                uploaded = await kie_file_upload_service.upload_local_image_source(
+                    source, prefer_stable_public_url=False, fallback_to_source=False,
+                )
             if not isinstance(uploaded, str) or not uploaded.startswith("https://") or uploaded == source:
                 raise ValueError("Reference staging failed before submission")
             staged[source] = uploaded

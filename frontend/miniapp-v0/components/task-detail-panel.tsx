@@ -940,7 +940,9 @@ export function TaskDetailPanel() {
                       <div>
                         <h3 className="text-xs font-semibold text-foreground">Что можно изменить при повторе</h3>
                         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                          Выберите, что можно менять при повторе: например, одежду или предмет. Добавьте название и варианты с картинками. Для текстовых вариантов укажите слова, которые нужно заменить.
+                          Выберите, что можно менять при повторе: например, одежду или предмет. {taskDetail.repeat_image_choices_supported
+                            ? 'Загруженные варианты станут доступны после сохранения публикации. Исходные фото останутся закрыты, если вы их отдельно не разрешили.'
+                            : 'Для этой работы доступны только текстовые варианты.'} Для текста укажите слова, которые нужно заменить.
                         </p>
                       </div>
                       {repeatUserFields.map((field, index) => (
@@ -978,6 +980,7 @@ export function TaskDetailPanel() {
                             <X className="h-4 w-4" />
                           </Button>
                           {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
+                            privatePreview={taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime'}
                             onChange={patch => updateRepeatUserField(index, patch)}
                             onBusyChange={busy => setImageOptionUploads(current => ({ ...current, [field.key]: busy }))} /> : null}
                           {taskDetail.type === 'video' && field.image_choices?.length && publicationReferenceImages.length > 0 ? (
@@ -989,11 +992,14 @@ export function TaskDetailPanel() {
                                   image_slot_index: event.target.value === '' ? undefined : Number(event.target.value),
                                 })}
                                 className="block min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground">
-                                <option value="">Автоматически — последние доступные фото</option>
+                                <option value="">{taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime'
+                                  ? 'Выберите фото' : 'Автоматически — последние доступные фото'}</option>
                                 {publicationReferenceImages.map((_, imageIndex) => (
                                   <option key={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
                                     value={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
-                                    disabled={repeatUserFields.some((other, otherIndex) => otherIndex !== index
+                                    disabled={((taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime') &&
+                                      selectedRepeatReferenceImages.has(publicationReferenceImageIndices[imageIndex] ?? imageIndex))
+                                      || repeatUserFields.some((other, otherIndex) => otherIndex !== index
                                       && Boolean(other.image_choices?.length)
                                       && other.image_slot_index === (publicationReferenceImageIndices[imageIndex] ?? imageIndex))}>
                                     Фото {imageIndex + 1}

@@ -1571,6 +1571,9 @@ async def restore_happywan_owner_recipe(callback: types.CallbackQuery, state: FS
                         or model_key(plan["recipe"]["model"]) != model):
                     await callback.answer("Исходник изменился. Откройте повтор заново.", show_alert=True)
                     return
+                if plan.get("repeat_user_fields"):
+                    await callback.answer("Чтобы изменить варианты фото, откройте повтор в мини-приложении.", show_alert=True)
+                    return
                 repeat = _draft_from_repeat_plan(plan, saved)
                 repeat.happywan_result_repeat = True
             else:

@@ -1148,6 +1148,19 @@ async def init_db():
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS generation_repeat_choice_uploads (
+                asset_path TEXT PRIMARY KEY,
+                owner_telegram_id BIGINT NOT NULL,
+                published_generation_id BIGINT NULL,
+                published_once INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_repeat_choice_upload_owner_expiry "
+            "ON generation_repeat_choice_uploads (owner_telegram_id, published_once, created_at)"
+        )
         try:
             await db.execute(
                 "ALTER TABLE generation_repeat_personalization "

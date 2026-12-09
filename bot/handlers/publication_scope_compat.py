@@ -1008,18 +1008,30 @@ async def _miniapp_generation_share_scoped(module, request):
                 return module.web.json_response(
                     {"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400,
                 )
-            pending_repeat_fields = module.normalize_repeat_fields(
-                body.get("repeat_user_fields"), prompt=source_prompt,
-            )
-            from bot.repeat_personalization import repeat_image_mode_supported
+            from bot.repeat_personalization import public_enabled, repeat_image_mode_supported
 
-            if any(field.get("image_choices") for field in pending_repeat_fields) and not repeat_image_mode_supported(owner_task):
+            generation_id = int(owner_task["id"])
+            happywan = owner_task.get("model") in {"happywan", "happywan_prime"}
+            fields_payload = body.get("repeat_user_fields")
+            if happywan:
+                from bot.services.happywan_repeat_choices import prepare_author_choices
+
+                fields_payload = await prepare_author_choices(
+                    fields_payload, source_id=generation_id, actor_telegram_id=telegram_id,
+                )
+                pending_repeat_fields = module.normalize_repeat_fields(
+                    fields_payload, prompt=source_prompt, allow_happywan_choices=True,
+                )
+            else:
+                pending_repeat_fields = module.normalize_repeat_fields(fields_payload, prompt=source_prompt)
+            if any(field.get("image_choices") for field in pending_repeat_fields) and (
+                not repeat_image_mode_supported(owner_task) or (happywan and not public_enabled())
+            ):
                 return module.web.json_response({"ok": False, "error": "Изображения вариантов недоступны в режиме этой работы. Используйте режим референсов."}, status=400)
             _validate_catalog_publication(
                 owner_task, pending_repeat_fields,
                 repeat_reference_image_indices, repeat_reference_video_indices,
             )
-            generation_id = int(owner_task["id"])
             if pending_repeat_fields:
                 write_token, previous_fields = await module.save_repeat_fields(
                     generation_id,
@@ -1048,6 +1060,11 @@ async def _miniapp_generation_share_scoped(module, request):
 
         async def finish_repeat_change(card):
             nonlocal repeat_rollback
+            if repeat_rollback and owner_task and owner_task.get("model") in {"happywan", "happywan_prime"}:
+                from bot.services.happywan_repeat_choices import confirm_publication
+
+                _, generation_id, write_token, _, actor_id = repeat_rollback
+                await confirm_publication(generation_id, actor_id, write_token, pending_repeat_fields or [])
             repeat_rollback = None
             if pending_repeat_fields:
                 card["repeat_user_fields"] = module.public_repeat_fields(pending_repeat_fields)
@@ -1089,8 +1106,8 @@ async def _miniapp_generation_share_scoped(module, request):
                     {"ok": False, "error": "Нельзя добавить эту генерацию в профиль"},
                     status=403,
                 )
-            card = await finish_repeat_change(card)
             card = await with_publication_link(card)
+            card = await finish_repeat_change(card)
             _invalidate_publication_caches()
             return module.web.json_response(
                 {"ok": True, "feed_item": card, "publication_scope": "profile"}
@@ -1120,8 +1137,8 @@ async def _miniapp_generation_share_scoped(module, request):
                 {"ok": False, "error": "Нельзя опубликовать эту генерацию в ленту"},
                 status=403,
             )
-        card = await finish_repeat_change(card)
         card = await with_publication_link(card)
+        card = await finish_repeat_change(card)
         _invalidate_publication_caches()
         return module.web.json_response(
             {"ok": True, "feed_item": card, "publication_scope": "feed"}
