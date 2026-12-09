@@ -75,7 +75,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                                 search="", period="all", now=None):
     """Only call with the internal ID of an authenticated actor.
 
-    Ledger dates are completion/credit dates, not invoice creation dates.
+    Recorded commissions use credit dates; unrecorded purchases use invoice dates.
     Current team membership is distinct from historical ledger attribution.
     The existing user balance remains authoritative for withdrawals.
     """
@@ -124,11 +124,12 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
               AND datetime(t.created_at) >= datetime(team.upstream_at)
               AND NOT EXISTS (
                   SELECT 1 FROM partner_commissions pc
-                  WHERE pc.transaction_id = t.id AND pc.level = team.level
+                  WHERE pc.transaction_id = t.id
+                    AND (pc.level = team.level OR pc.referrer_id = ?)
               )
         )
     """
-    history_args = (user_id, user_id, user_id)
+    history_args = (user_id, user_id, user_id, user_id)
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row
         if db_backend.is_postgres():
