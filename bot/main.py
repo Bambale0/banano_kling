@@ -6271,8 +6271,7 @@ async def main():
             await asyncio.Event().wait()
         finally:
             if operator_publisher is not None:
-                operator_publisher.close()
-                await operator_publisher.wait_closed()
+                await operator_publisher.close()
             await on_shutdown(bot)
             await runner.cleanup()
     else:

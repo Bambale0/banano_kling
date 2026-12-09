@@ -17,6 +17,7 @@ import stat
 import struct
 import sys
 import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -32,7 +33,9 @@ MAX_MESSAGE_BYTES = 4096
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _QUALITIES = tuple(QUALITY_PRICE_KEYS)
-_ACTOR = "production-container-operator"
+_ACTOR = "production-container-root-operator"
+_OPERATOR_UID = 0
+ADMISSION_MAX_AGE_SECONDS = 75
 
 
 class PublishRejected(Exception):
@@ -45,6 +48,21 @@ def _fingerprint(value: bytes) -> str:
 
 def _json_bytes(value: dict) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _release_admitted(path: Path, release: str) -> bool:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            meta = os.fstat(file.fileno())
+            return (
+                stat.S_ISREG(meta.st_mode) and meta.st_uid == _OPERATOR_UID
+                and stat.S_IMODE(meta.st_mode) == 0o444
+                and 0 <= time.time() - meta.st_mtime <= ADMISSION_MAX_AGE_SECONDS
+                and file.read(42) == f"{release}\n".encode()
+            )
+    except OSError:
+        return False
 
 
 def _rate_map(value: Any) -> dict[str, float]:
@@ -95,6 +113,11 @@ def _append_audit(path: Path, record: dict) -> None:
         file.write(_json_bytes(record) + b"\n")
         file.flush()
         os.fsync(file.fileno())
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _replace_if_current(path: Path, before: bytes, next_bytes: bytes) -> None:
@@ -133,6 +156,8 @@ class Nano3OperatorPublisher:
         provider_models: Callable[[], Awaitable[set[str]]],
         reload_configuration: Callable[[], bool],
         runtime_state: Callable[[], dict],
+        publish_lock: asyncio.Lock,
+        is_admitted: Callable[[], bool],
     ) -> None:
         self.release = release
         self.price_path = price_path
@@ -141,15 +166,29 @@ class Nano3OperatorPublisher:
         self.provider_models = provider_models
         self.reload_configuration = reload_configuration
         self.runtime_state = runtime_state
-        self._lock = asyncio.Lock()
+        self._lock = publish_lock
+        self._accepting = True
+        self._is_admitted = is_admitted
+
+    def _require_admission(self) -> None:
+        if not self._accepting:
+            raise PublishRejected("publisher_draining")
+        if not self._is_admitted():
+            raise PublishRejected("operator_target_not_admitted")
 
     async def execute(self, request: dict, *, uid: int) -> dict:
-        if type(uid) is not int or uid != os.geteuid():
+        if type(uid) is not int or uid != _OPERATOR_UID:
             raise PublishRejected("operator_peer_not_authorized")
         if not isinstance(request, dict):
             raise PublishRejected("invalid_request")
         action = request.get("action")
         expected_keys = {"action", "release", "standard", "creator", "enabled"}
+        if action == "reconcile":
+            if set(request) != {"action", "release", "preview"} or request["release"] != self.release:
+                raise PublishRejected("invalid_reconciliation_request")
+            async with self._lock:
+                self._require_admission()
+                return self._reconcile(request["preview"], uid=uid)
         if action == "apply":
             expected_keys.add("preview")
         if action not in {"preview", "apply"} or set(request) != expected_keys or request["enabled"] is not True:
@@ -158,6 +197,7 @@ class Nano3OperatorPublisher:
             raise PublishRejected("release_mismatch")
         standard, creator = _rate_map(request["standard"]), _rate_map(request["creator"])
         async with self._lock:
+            self._require_admission()
             try:
                 if "nano-banana-3" not in await asyncio.wait_for(self.provider_models(), timeout=10):
                     raise PublishRejected("provider_model_unavailable")
@@ -165,6 +205,8 @@ class Nano3OperatorPublisher:
                 raise
             except Exception as exc:
                 raise PublishRejected("provider_catalog_unverified") from exc
+            self._require_admission()
+            self._assert_audit_resolved()
             before = self.price_path.read_bytes()
             updated, plan_kind = _plan(json.loads(before), standard, creator, self.creator_validator)
             fingerprint = _fingerprint(_json_bytes({
@@ -186,12 +228,23 @@ class Nano3OperatorPublisher:
                 if self.runtime_state() != expected_runtime:
                     raise PublishRejected("runtime_configuration_mismatch")
                 return {"status": "already_applied", **result}
+            after = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+            raw_before = json.loads(before)
+            ordinary_before = raw_before["costs_reference"]["image_models"]
+            creator_before = raw_before["creator_tariff"].get("image_models", {}).get(MODEL, {}).get("quality_costs", {})
+            gate_before = raw_before.get("nano_banana_3", {})
             audit = {
+                "prior_cells": {
+                    "standard": {key: ordinary_before[key] for key in QUALITY_PRICE_KEYS.values() if key in ordinary_before},
+                    "creator": {q: creator_before[q] for q in _QUALITIES if q in creator_before},
+                    "enabled": {"enabled": gate_before["enabled"]} if "enabled" in gate_before else {},
+                },
                 "utc": datetime.now(UTC).isoformat(), "principal": _ACTOR, "peer_uid": uid,
                 "release": self.release, "model": MODEL, "preview": fingerprint,
-                "before_fingerprint": _fingerprint(before), "standard": standard, "creator": creator, "enable": True,
+                "before_fingerprint": _fingerprint(before), "after_fingerprint": _fingerprint(after),
+                "before_runtime": self.runtime_state(),
+                "standard": standard, "creator": creator, "enable": True,
             }
-            after = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
             _append_audit(self.audit_path, {**audit, "outcome": "requested"})
             written = False
             try:
@@ -214,6 +267,61 @@ class Nano3OperatorPublisher:
                 raise
             return {"status": "applied", **result}
 
+    def _pending_audit(self) -> dict[str, dict]:
+        try:
+            fd = os.open(self.audit_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return {}
+        pending = {}
+        with os.fdopen(fd, "rb") as file:
+            meta = os.fstat(file.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o077:
+                raise PublishRejected("unsafe_audit_file")
+            for line in file:
+                try:
+                    record = json.loads(line)
+                    fingerprint = record["preview"]
+                    outcome = record["outcome"]
+                    if not line.endswith(b"\n") or not _DIGEST.fullmatch(fingerprint):
+                        raise ValueError
+                    if outcome == "requested":
+                        if fingerprint in pending:
+                            raise ValueError
+                        pending[fingerprint] = record
+                    elif outcome in {"applied", "not_applied", "rolled_back",
+                                     "reconciled_applied", "reconciled_not_applied"}:
+                        pending.pop(fingerprint)
+                    else:
+                        raise ValueError
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise PublishRejected("audit_corrupt_requires_manual_review") from exc
+        return pending
+
+    def _assert_audit_resolved(self) -> None:
+        if self._pending_audit():
+            raise PublishRejected("unresolved_audit_intent")
+
+    def _reconcile(self, preview: Any, *, uid: int) -> dict:
+        if not isinstance(preview, str) or not _DIGEST.fullmatch(preview):
+            raise PublishRejected("invalid_reconciliation_request")
+        record = self._pending_audit().get(preview)
+        if record is None:
+            raise PublishRejected("requested_intent_not_found")
+        disk = _fingerprint(self.price_path.read_bytes())
+        runtime = self.runtime_state()
+        expected = {"standard": record["standard"], "creator": record["creator"], "enabled": True}
+        if disk == record["after_fingerprint"] and runtime == expected:
+            outcome = "reconciled_applied"
+        elif disk == record["before_fingerprint"] and runtime == record["before_runtime"]:
+            outcome = "reconciled_not_applied"
+        else:
+            raise PublishRejected("audit_intent_unresolved_state")
+        _append_audit(self.audit_path, {
+            **record, "utc": datetime.now(UTC).isoformat(), "peer_uid": uid,
+            "reconciled_release": self.release, "outcome": outcome,
+        })
+        return {"status": outcome, "release": self.release, "model": MODEL, "preview": preview}
+
 
 def _peer_uid(writer: asyncio.StreamWriter) -> int:
     peer = writer.get_extra_info("socket")
@@ -226,12 +334,16 @@ def _peer_uid(writer: asyncio.StreamWriter) -> int:
 async def _serve(publisher: Nano3OperatorPublisher, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         uid = _peer_uid(writer)
-        if uid != os.geteuid():
+        if uid != _OPERATOR_UID:
             raise PublishRejected("operator_peer_not_authorized")
         body = await asyncio.wait_for(reader.readline(), timeout=3)
         if not body.endswith(b"\n") or len(body) > MAX_MESSAGE_BYTES:
             raise PublishRejected("invalid_request")
         result = await publisher.execute(json.loads(body), uid=uid)
+    except asyncio.CancelledError:
+        writer.close()
+        await writer.wait_closed()
+        raise
     except PublishRejected as exc:
         result = {"status": "rejected", "code": str(exc)}
     except (ValueError, TimeoutError):
@@ -247,11 +359,41 @@ async def _serve(publisher: Nano3OperatorPublisher, reader: asyncio.StreamReader
         await writer.wait_closed()
 
 
-async def start_nano3_operator_publisher() -> asyncio.AbstractServer | None:
+class OperatorListener:
+    def __init__(self, publisher: Nano3OperatorPublisher) -> None:
+        self.publisher = publisher
+        self.server: asyncio.AbstractServer | None = None
+        self.tasks: set[asyncio.Task] = set()
+
+    def accepted(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self.publisher._accepting:
+            writer.close()
+            return
+        task = asyncio.create_task(_serve(self.publisher, reader, writer))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def close(self) -> None:
+        self.publisher._accepting = False
+        if self.server is not None:
+            self.server.close()
+        # A handler that has only awaited provider/read/lock has not changed
+        # storage. The before/after commit and audit section never yields.
+        tasks = tuple(self.tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self.server is not None:
+            await self.server.wait_closed()
+
+
+async def start_nano3_operator_publisher() -> OperatorListener | None:
     release = os.environ.get("BANANO_APP_REVISION", "")
     if not _SHA.fullmatch(release) or not hasattr(socket, "SO_PEERCRED") or os.geteuid() == 0:
         return None
     from bot.creator_tariff import image_quality_rates, validate_creator_tariff_config
+    from bot.internal_admin_tariffs import _publish_lock
     from bot.services.nano_banana_3_settings import public_enabled
     from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
     from bot.services.preset_manager import preset_manager
@@ -273,6 +415,12 @@ async def start_nano3_operator_publisher() -> asyncio.AbstractServer | None:
             await existing.wait_closed()
             raise PublishRejected("operator_socket_already_in_use")
 
+    def runtime_rates(tariff: str | None = None) -> dict | None:
+        try:
+            return image_quality_rates(MODEL, **({"tariff": tariff} if tariff is not None else {}))
+        except (ValueError, KeyError):
+            return None
+
     publisher = Nano3OperatorPublisher(
         release=release,
         price_path=preset_manager.price_path,
@@ -280,21 +428,21 @@ async def start_nano3_operator_publisher() -> asyncio.AbstractServer | None:
         provider_models=nano_banana_3_provider.api.available_models,
         reload_configuration=preset_manager.reload,
         runtime_state=lambda: {
-            "standard": image_quality_rates(MODEL),
-            "creator": image_quality_rates(MODEL, tariff="creator"),
+            "standard": runtime_rates(),
+            "creator": runtime_rates("creator"),
             "enabled": public_enabled(),
         },
+        publish_lock=_publish_lock(),
+        is_admitted=lambda: _release_admitted(preset_manager.price_path.with_name(".nano3-operator-target"), release),
     )
-    server = await asyncio.start_unix_server(
-        lambda reader, writer: _serve(publisher, reader, writer), path=SOCKET_PATH, limit=MAX_MESSAGE_BYTES,
-    )
+    listener = OperatorListener(publisher)
+    listener.server = await asyncio.start_unix_server(listener.accepted, path=SOCKET_PATH, limit=MAX_MESSAGE_BYTES)
     try:
         SOCKET_PATH.chmod(0o600)
     except OSError:
-        server.close()
-        await server.wait_closed()
+        await listener.close()
         raise
-    return server
+    return listener
 
 
 async def _client(body: bytes) -> int:

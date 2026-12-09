@@ -1,13 +1,59 @@
-# Nano Banana 3: container operator publication
+# Tanya Nano Banana 3 production operator
 
-Scope: Tanya/NEUROMIX only, one operation for Nano Banana 3 (standard and Creator 1K/2K/4K, plus explicit enable). Telegram administrator authorization and its actor-specific audit stay unchanged. No public/admin HTTP endpoint or generation action is added, and rates are never stored in Git or echoed into public CI logs.
+The existing Telegram admin and internal-admin sessions are unchanged; prefer
+the normal Telegram admin route when an authorized operator is present. The
+optional fallback is policy-controlled, no HTTP endpoint, and cannot submit a
+generation. Standard/Creator historical prices are not included in the repository.
 
-## Authority and safety
-- Use only the already authorized production deployment operator's host access. The protected, exact released Linux container starts a local Unix socket under a private per-UID directory. Socket permissions and Linux peer credentials require the container service UID. Authorization is recorded as a production-container operator, never a simulated Telegram user. A standard deployment installs the code; no arbitrary process restart is involved in publishing.
-- First verify the successful normal deploy, host checkout, container revision/health and public revision. The publisher requires the same exact SHA; code release and model activation remain distinct.
-- Send a private JSON request over stdin to `python -m bot.services.nano_banana_3_operator` **inside the verified running container**, using the same service UID. Fields: `action` (start with `preview`), `release` (full deployed SHA), `standard` / `creator` objects with approved `1K`, `2K`, `4K` keys, and `enabled: true`. Do not send customer records or secrets. Do not copy approved rate values into public workflows, comments, or action logs.
-- Check the result before explicitly sending `apply` with the same rates, revision and returned `preview` fingerprint. Revalidates the provider's read-only catalog, all six positive rates, existing Creator rules and CAS. Refuses existing differing Nano Banana 3 rates; preserves every unrelated value. An already-applied result is accepted only with matching persistent and in-process configuration.
-- Both requested and applied/rollback outcomes persist in the container's existing data volume under a separate operator audit file. Compare the returned effective public/Creator rates, live model availability and service health; no paid generation or other tariff changes are part of this action.
+## Provision protected access (once, before using this workflow)
 
-## Verification
-Synthetic tests cover exact peer UID, release and provider gates, stale preview, unrelated config preservation, same-price idempotence, live/disk readback rollback, and a real private Unix-socket round trip. No production config writes during PR testing. Rollback of the publisher code follows the ordinary protected deployment process. Normal authenticated Telegram admin actions remain the route for later price changes or disabling the model.
+- In GitHub configure **production-nano3-operator** with required reviewers,
+  prevent self-review and restrict deployment to protected `tanyapi` only.
+  An implicitly created environment is not authorization. Do not dispatch
+  before these controls are independently verified.
+- Place the private approved request in that environment's
+  `NANO3_OPERATOR_APPROVED_REQUEST`. For preview/publish its fields are
+  `standard`, `creator` (maps for 1K, 2K, 4K), and `enabled: true`; for reconciliation
+  it contains only `preview` (from an unresolved protected audit intent).
+  Do not paste the values into issues, PRs, public workflow inputs or logs.
+- The protected job uses the normal pinned production SSH principal. It must
+  be authorized for Docker root exec; a non-root principal is rejected by the
+  server-side wrapper rather than promoted or impersonated. The app itself
+  remains UID 10001, separate from the privileged local operator UID 0.
+
+## Exact rollout and commands
+
+Use the verified default branch `tanyapi` and the same exact SHA as the successful
+protected deployment. The GitHub job requires that result and checks pinned SSH.
+The installed wrapper refuses a different checkout/container, unhealthy state,
+non-single Python writer or additional RW mounts into the price data, and holds
+the same host flock used by production deploy. Production deployment preserves
+existing price data; normal manual host price-file writes are unsupported.
+The UDS is container-local without external mounts. A healthy app release with
+kernel UID 0 alone does not admit a request: the wrapper installs an exact-SHA
+root-owned mode 0444 marker under the deploy flock, and removes it in an exit trap.
+The app reads the opened fd with no-follow, checking ownership, mode, age and exact
+contents. The marker expires after 75 seconds even if the SSH wrapper crashes.
+The app checks both admission and liveness again after the provider catalog GET
+and serializes through the internal tariff publisher's existing asyncio lock.
+
+1. Dispatch `preview` for a no-write check. No rates or digest are output.
+2. Once exact private rates are confirmed, dispatch `publish`. The app preview
+   computes a full persisted config CAS; apply rechecks it, validates the Creator
+   tariff, and only changes six rate cells and the Nano3-enabled flag. It audits
+   the intent, replaces the file atomically, reloads in the running process, and
+   checks both persisted bytes and the effective rates before committing audit.
+3. Re-check public availability and actual runtime rates through approved read-only
+   surfaces. No paid generation is required or expected.
+4. If interrupted after intent, inspect the private audit. `reconcile` only adds
+   a terminal event where exact persisted fingerprint and effective runtime match
+   the recorded before or after state. It never writes prices. A third writer,
+   incomplete audit or mismatched runtime blocks reconciliation/publish and must
+   be escalated; never restore a whole-file snapshot.
+5. A Git rollback does **not** disable a persisted enabled flag. To stop
+   exposure, an authorized Telegram admin can selectively switch off this model
+   through the existing Nano Banana 3 availability control, not alter prices
+   for other models, and re-check public availability. Normal code rollback is
+   separate and must preserve stored data. Audit recovery is not a reversal.
+
+Repository default branch is main, not tanyapi. GitHub manual dispatch additionally requires an inert same-name workflow registration on main through its own protected PR, with no production behavior when run there. This is a separate provisioning gate and is not included in this PR.
