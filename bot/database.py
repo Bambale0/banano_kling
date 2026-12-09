@@ -2354,6 +2354,8 @@ async def mark_user_paid(telegram_id: int) -> bool:
 
 async def complete_payment_atomic(
     order_id: str,
+    *,
+    freekassa_payment_id: str | None = None,
 ) -> dict:
     """Атомарно завершает платёж в одной транзакции.
 
@@ -2404,11 +2406,27 @@ async def complete_payment_atomic(
                 await db.rollback()
                 return {"ok": False, "reason": f"invalid_status:{txn_row['status']}"}
 
+            # Commit the verified FreeKassa attempt with the winning wallet
+            # credit, never as a separate pre-write from a duplicate callback.
+            winning_id = txn_row["payment_id"]
+            if freekassa_payment_id:
+                if txn_row["provider"] not in {"freekassa", "yookassa"}:
+                    await db.rollback()
+                    return {"ok": False, "reason": "provider_mismatch"}
+                winning_id = freekassa_payment_id
+
             # 2. pending -> processing (защита от двойного начисления)
-            update_result = await db.execute(
-                "UPDATE transactions SET status = 'processing' WHERE order_id = ? AND status = 'pending'",
-                (order_id,),
-            )
+            if freekassa_payment_id:
+                update_result = await db.execute(
+                    "UPDATE transactions SET status = 'processing', payment_id = ? "
+                    "WHERE order_id = ? AND status = 'pending'",
+                    (winning_id, order_id),
+                )
+            else:
+                update_result = await db.execute(
+                    "UPDATE transactions SET status = 'processing' WHERE order_id = ? AND status = 'pending'",
+                    (order_id,),
+                )
             if update_result.rowcount != 1:
                 # Fail closed even if an unexpected concurrent writer changed
                 # the row after our read. Never continue to credit on a lost CAS.
@@ -2419,7 +2437,7 @@ async def complete_payment_atomic(
                 id=txn_row["id"],
                 order_id=txn_row["order_id"],
                 user_id=txn_row["user_id"],
-                payment_id=txn_row["payment_id"],
+                payment_id=winning_id,
                 provider=txn_row["provider"] if "provider" in txn_row.keys() else "cryptobot",
                 credits=txn_row["credits"],
                 amount_rub=txn_row["amount_rub"],
@@ -5483,6 +5501,31 @@ async def update_transaction_status(order_id: str, status: str) -> bool:
         )
         await db.commit()
         return cursor.rowcount > 0
+
+
+async def mark_freekassa_failed_if_pending(order_id: str, *, expected_payment_id: str | None) -> bool:
+    """A provider failure only applies to the exact pending attempt observed."""
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE transactions SET status = 'failed' "
+            "WHERE order_id = ? AND status = 'pending' AND provider IN ('freekassa', 'yookassa') "
+            "AND (payment_id = ? OR (payment_id IS NULL AND CAST(? AS TEXT) IS NULL))",
+            (order_id, expected_payment_id, expected_payment_id),
+        )
+        await db.commit()
+        return cursor.rowcount == 1
+
+
+async def remember_freekassa_pending_attempt(order_id: str, payment_id: str) -> bool:
+    """Save checkout metadata only while the original KASSA order is pending."""
+    async with db_backend.connect(DATABASE_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE transactions SET payment_id = ? "
+            "WHERE order_id = ? AND provider = 'freekassa' AND status = 'pending'",
+            (payment_id, order_id),
+        )
+        await db.commit()
+        return cursor.rowcount == 1
 
 
 async def update_transaction_payment_id(order_id: str, payment_id: str) -> bool:
