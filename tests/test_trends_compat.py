@@ -100,7 +100,9 @@ def test_admin_upload_button_is_added_once_near_top() -> None:
     )
 
 
-def test_text_upload_model_keyboard_uses_canonical_image_models() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_text_upload_model_keyboard_uses_canonical_image_models(monkeypatch, enabled) -> None:
+    monkeypatch.setattr("bot.services.nano_banana_3_settings.public_enabled", lambda: enabled)
     keyboard = _trend_model_keyboard()
     callbacks = [
         button.callback_data
@@ -109,7 +111,11 @@ def test_text_upload_model_keyboard_uses_canonical_image_models() -> None:
         if str(button.callback_data or "").startswith("trend_model:")
     ]
 
-    assert callbacks == [f"trend_model:{model_id}" for model_id, _ in TREND_IMAGE_MODELS]
+    assert callbacks == [
+        f"trend_model:{model_id}" for model_id, _ in TREND_IMAGE_MODELS
+        if enabled or model_id != "banana_3"
+    ]
+    assert ("trend_model:banana_3" in callbacks) is enabled
     assert "trend_model:nanobanana" not in callbacks
     assert keyboard.inline_keyboard[-1][0].callback_data == "trend_add_cancel"
 
@@ -130,3 +136,20 @@ async def test_telegram_trend_caption_counters_require_admin(monkeypatch, actor_
     assert "Keep this description" in caption
     assert "Banana Pro" in caption
     assert "Успешных запусков: 7" in trend["description"]
+
+
+@pytest.mark.asyncio
+async def test_disabled_banana_3_rejects_stale_admin_trend_callback(monkeypatch):
+    from bot.handlers import trend_text_upload
+
+    monkeypatch.setattr(trend_text_upload, "_is_admin_user", lambda user: True)
+    monkeypatch.setattr("bot.services.nano_banana_3_settings.public_enabled", lambda: False)
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=1), data="trend_model:banana_3",
+        message=None, answer=AsyncMock(),
+    )
+    state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+    await trend_text_upload.select_trend_model(callback, state)
+    state.update_data.assert_not_awaited()
+    state.set_state.assert_not_awaited()
+    callback.answer.assert_awaited_once_with("Модель пока недоступна", show_alert=True)

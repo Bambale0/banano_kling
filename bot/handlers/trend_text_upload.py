@@ -25,6 +25,7 @@ TREND_IMAGE_MODELS: tuple[tuple[str, str], ...] = (
     ("banana_pro", "Nano Banana Pro"),
     ("banana_2", "Nano Banana 2.1"),
     ("banana_2_classic", "Nano Banana 2"),
+    ("banana_3", "Nano Banana 3"),
     ("nano-banana-2-lite", "Nano Banana 2 Lite"),
     ("seedream_5_pro", "Seedream 5 Pro"),
     ("seedream_edit", "Seedream 4.5"),
@@ -48,7 +49,7 @@ class TrendTextUploadStates(StatesGroup):
 
 def _build_image_generation_settings(model: str) -> dict[str, Any]:
     normalized_model = str(model or "banana_pro").strip() or "banana_pro"
-    quality = "2K" if normalized_model in {"banana_pro", "banana_2", "banana_2_classic"} else "basic"
+    quality = "2K" if normalized_model in {"banana_pro", "banana_2", "banana_2_classic", "banana_3"} else "basic"
     return {
         "kind": "image",
         "user_input": "photo",
@@ -96,7 +97,11 @@ def _description_keyboard() -> InlineKeyboardMarkup:
 def _trend_model_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     current: list[InlineKeyboardButton] = []
+    from bot.services.nano_banana_3_settings import public_enabled
+
     for model_id, label in TREND_IMAGE_MODELS:
+        if model_id == "banana_3" and not public_enabled():
+            continue
         current.append(
             InlineKeyboardButton(
                 text=label,
@@ -412,6 +417,13 @@ async def select_trend_model(
     if model_id not in _TREND_MODEL_LABELS:
         await callback.answer("Неизвестная модель", show_alert=True)
         return
+
+    if model_id == "banana_3":
+        from bot.services.nano_banana_3_settings import public_enabled
+
+        if not public_enabled():
+            await callback.answer("Модель пока недоступна", show_alert=True)
+            return
 
     await state.update_data(model=model_id)
     await state.set_state(TrendTextUploadStates.waiting_preview)

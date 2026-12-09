@@ -1451,6 +1451,16 @@ def _update_price_value(target: str, key: str, field: str, value):
 
     if target == "image":
         image_models = price_config["costs_reference"]["image_models"]
+        from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+
+        if key in QUALITY_PRICE_KEYS.values():
+            if type(value) not in (int, float) or not 0 < value < float("inf"):
+                raise ValueError("Нужна конечная положительная стоимость")
+            old_value = image_models.get(key)
+            image_models[key] = value
+            if not preset_manager.update_price_config(price_config):
+                raise RuntimeError("price config reload failed")
+            return old_value
         if key not in image_models:
             # Production price.json is volume-backed. New Seedream 5.5 price
             # cells are provided in memory on startup to preserve admin edits,
@@ -3323,6 +3333,42 @@ async def admin_prices_images(callback: types.CallbackQuery):
     )
 
 
+@router.callback_query(F.data == "admin_nb3_toggle")
+async def admin_nb3_toggle(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа")
+        return
+    from bot.services.nano_banana_3_settings import quality_prices
+    from bot.services.neironych_nano_banana_admin_service import NanoLabError
+    from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
+
+    price_config = _read_price_config()
+    enabled = price_config.get("nano_banana_3", {}).get("enabled") is True
+    if not enabled:
+        try:
+            quality_prices()
+            if "nano-banana-3" not in await asyncio.wait_for(
+                nano_banana_3_provider.api.available_models(), timeout=10,
+            ):
+                raise ValueError("model unavailable")
+        except (NanoLabError, TimeoutError, ValueError, TypeError):
+            await callback.answer("Задайте все три цены и убедитесь, что модель доступна.", show_alert=True)
+            return
+    # Re-read after the network boundary to avoid overwriting unrelated edits.
+    price_config = _read_price_config()
+    current = price_config.get("nano_banana_3", {}).get("enabled") is True
+    if current != enabled:
+        await callback.answer("Настройки изменились. Откройте раздел снова.", show_alert=True)
+        return
+    price_config.setdefault("nano_banana_3", {})["enabled"] = not enabled
+    if not preset_manager.update_price_config(price_config):
+        await callback.answer("Не удалось сохранить настройки.", show_alert=True)
+        return
+    logger.info("nano_banana_3_availability actor=%s enabled=%s", callback.from_user.id, not enabled)
+    await callback.answer("Настройки сохранены")
+    await admin_prices_images(callback)
+
+
 @router.callback_query(F.data == "admin_prices_videos")
 async def admin_prices_videos(callback: types.CallbackQuery):
     """Список видео-моделей с ценой за секунду."""
@@ -3629,11 +3675,15 @@ async def admin_price_image(callback: types.CallbackQuery, state: FSMContext):
         .get("costs_reference", {})
         .get("image_models", {})
     )
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+
     current_value = image_models.get(model_key)
-    if current_value is None:
+    if current_value is None and model_key not in QUALITY_PRICE_KEYS.values():
         await callback.answer("Модель не найдена", show_alert=True)
         return
 
+    model_label = next((f"Nano Banana 3 — {q}" for q, key in QUALITY_PRICE_KEYS.items() if key == model_key), model_key)
+    current_label = current_value if current_value is not None else "не задана"
     await state.set_state(AdminStates.waiting_price_value)
     await state.update_data(
         price_target="image",
@@ -3645,8 +3695,8 @@ async def admin_price_image(callback: types.CallbackQuery, state: FSMContext):
 
     await callback.message.edit_text(
         f"🖼 <b>Изменение цены фото-модели</b>\n\n"
-        f"Модель: <code>{model_key}</code>\n"
-        f"Текущая стоимость: <code>{current_value}</code> 🍌\n\n"
+        f"Модель: <code>{model_label}</code>\n"
+        f"Текущая стоимость: <code>{current_label}</code> 🍌\n\n"
         "Отправьте новую стоимость одним сообщением.",
         reply_markup=get_back_keyboard("admin_prices_images"),
         parse_mode="HTML",
@@ -3764,7 +3814,12 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
 
     try:
         # Astro accepts fractional prices even when the previous price is an integer.
-        new_value = _parse_price_value(message.text or "", None if target == "astro" else current_value)
+        from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+
+        new_value = _parse_price_value(
+            message.text or "",
+            None if target == "astro" or (target == "image" and key in QUALITY_PRICE_KEYS.values()) else current_value,
+        )
         if target == "astro":
             old_value = await update_astro_service_price(
                 preset_manager, key, new_value, expected_old=current_value,

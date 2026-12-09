@@ -18,6 +18,7 @@ export interface PromptPreset {
   prompt: string
   model?: string | null
   ratio?: string | null
+  quality?: string | null
   sourceFeedGenId?: number | null
   promptHidden?: boolean
   initialReferences?: UploadedFile[]
@@ -354,6 +355,7 @@ export interface FeedItem {
   task_id: string
   model: string
   gen_type: 'image' | 'video'
+  img_quality?: string | null
   result_url: string
   preview_url?: string | null
   result_urls: string[]
