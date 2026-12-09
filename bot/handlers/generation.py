@@ -2709,9 +2709,9 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
 
 
 def _nano_3_hidden_in_ui(model: str | None) -> bool:
-    from bot.services.nano_banana_3_settings import MODEL, image_ui_enabled
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
 
-    return model in {MODEL, "nano-banana-3"} and not image_ui_enabled()
+    return model_hidden_in_ui(model)
 
 
 async def _show_hidden_image_model_notice(message_or_callback) -> None:

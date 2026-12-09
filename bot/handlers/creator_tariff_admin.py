@@ -401,7 +401,16 @@ async def _handle_callback(callback, state, data, parts):
             await set_creator_tariff_membership(callback.from_user.id, pending["target"], pending["enabled"], expected_enabled=pending["before"])
             return await _member_view(callback, state, pending["target"], "Доступ сохранён.")
         if pending.get("kind") == "config":
-            await save_creator_tariff_config(callback.from_user.id, pending["candidate"], expected_fingerprint=pending["fingerprint"])
+            from bot.services.nano_banana_3_settings import MODEL, image_ui_enabled
+
+            candidate = pending["candidate"]
+            if not image_ui_enabled():
+                missing = object()
+                previous_entry = _raw_tariff().get("image_models", {}).get(MODEL, missing)
+                candidate_entry = candidate.get("image_models", {}).get(MODEL, missing)
+                if candidate_entry != previous_entry:
+                    raise ValueError("Модель скрыта в интерфейсе. Откройте настройки заново.")
+            await save_creator_tariff_config(callback.from_user.id, candidate, expected_fingerprint=pending["fingerprint"])
             return await _home(callback, state, "Настройки сохранены.")
     raise ValueError("Кнопка устарела. Откройте раздел тарифа заново.")
 

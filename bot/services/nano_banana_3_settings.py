@@ -45,6 +45,10 @@ def image_ui_enabled() -> bool:
     return MODEL not in _HIDDEN_FROM_UI and public_enabled()
 
 
+def model_hidden_in_ui(model: str | None) -> bool:
+    return model in {MODEL, "nano-banana-3"} and not image_ui_enabled()
+
+
 def image_metadata() -> dict:
     from bot.services.neironych_nano_banana_provider import NeironychNanoBanana3Service
 
