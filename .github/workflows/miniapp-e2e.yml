@@ -77,6 +77,7 @@ jobs:
           node e2e/payment-browser.mjs
           node e2e/critical-flows.mjs
           node e2e/repeat-personalization.mjs
+          REPEAT_PERSONALIZATION_E2E_BROWSER=webkit REPEAT_PERSONALIZATION_HAPPYWAN_ONLY=1 node e2e/repeat-personalization.mjs
           node e2e/trend-share-clipboard.mjs
           node e2e/trend-category-showcase.mjs
           node e2e/bot-start-gate.mjs
