@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 import { TrendsTab } from '@/components/tabs/trends-tab'
 import { useApp } from '@/lib/app-context'
@@ -125,21 +125,36 @@ describe('TrendsTab repeat pricing', () => {
   })
 
 
-  it.each([40, 16])('renders the server HappyWan price %s on the catalog card', async (price) => {
-    mockedFetchTrendCatalog.mockResolvedValue([{
-      id: 1, title: 'Видео', emoji: '', sort_order: 0, is_visible: true, revision: 1, total: 1,
-      items: [{
-        ...trend,
-        id: 2907,
-        title: 'Цветок',
-        category: 'video',
-        model: undefined,
-        repeat_cost: price,
-        generation_settings: { kind: 'video', model: '', happywan_recipe: true, ratio: '9:16' },
-      }],
-    }])
-    render(<TrendsTab />)
-    expect(await screen.findByText('Цветок')).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Открыть тренд Цветок' })).toHaveTextContent(price + '🍌')
-  })
+  it.each([[40, false], [16, false], [40, true], [16, true]])(
+    'renders the one server HappyWan price %s on the card and repeat modal (admin=%s)',
+    async (price, isAdmin) => {
+      const app = mockedUseApp()
+      mockedUseApp.mockReturnValue({ ...app, state: { ...app.state, user: { ...app.state.user, isAdmin } } })
+
+      mockedFetchTrendCatalog.mockResolvedValue([{
+        id: 1, title: 'Видео', emoji: '', sort_order: 0, is_visible: true, revision: 1, total: 1,
+        items: [{
+          ...trend,
+          id: 2907,
+          title: 'Цветок',
+          category: 'video',
+          model: undefined,
+          repeat_cost: price,
+          generation_settings: { kind: 'video', model: '', happywan_recipe: true, ratio: '9:16' },
+        }],
+      }])
+      render(<TrendsTab />)
+      expect(await screen.findByText('Цветок')).toBeInTheDocument()
+      const card = await screen.findByRole('button', { name: 'Открыть тренд Цветок' })
+      expect(card).toHaveTextContent(price + '🍌')
+      fireEvent.click(card)
+      expect(await screen.findByRole('button', { name: `Повторить · ${price}🍌` })).toBeInTheDocument()
+      expect(screen.queryByText(/бесплатно|админский повтор/i)).not.toBeInTheDocument()
+      if (isAdmin) {
+        expect(screen.getByRole('button', { name: 'Убрать тренд' })).toBeInTheDocument()
+      } else {
+        expect(screen.queryByRole('button', { name: 'Убрать тренд' })).not.toBeInTheDocument()
+      }
+    },
+  )
 })
