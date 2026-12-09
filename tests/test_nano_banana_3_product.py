@@ -175,3 +175,29 @@ async def test_real_task_persists_native_intent_and_all_references(monkeypatch):
     metadata = json.loads(task.request_data)
     assert metadata["reference_images"] == refs
     assert metadata["img_quality"] == "4K"
+
+
+@pytest.mark.asyncio
+async def test_stale_telegram_repeat_actions_are_rejected_before_billing(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import generation
+
+    task = SimpleNamespace(type="image", model="banana_3", request_data="{}")
+    monkeypatch.setattr(generation, "_resolve_repeat_image_task", AsyncMock(return_value=("task", task)))
+    wallet = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(generation, "get_or_create_user", wallet)
+    monkeypatch.setattr(generation, "_start_image_generation_task", submit)
+
+    for prefix, handler in (
+        ("repeat_run_", generation.run_repeat_image_generation),
+        ("repeat_result_", generation.quick_repeat_image_result),
+        ("repeat_run_confirm_", generation.quick_repeat_image_confirm),
+    ):
+        reply = AsyncMock()
+        await handler(SimpleNamespace(data=prefix + "task", answer=reply), AsyncMock())
+        reply.assert_awaited_once()
+        assert "скрыта" in reply.await_args.args[0]
+    wallet.assert_not_awaited()
+    submit.assert_not_awaited()

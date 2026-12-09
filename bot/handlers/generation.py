@@ -2015,6 +2015,8 @@ async def _restore_image_task_to_state(
     except Exception:
         return False, "Данные исходной задачи повреждены."
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     img_service = request_data.get("img_service", task.model or "banana_pro")
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     if getattr(task, "source_feed_gen_id", None):
@@ -2784,6 +2786,8 @@ async def _ensure_repeat_image_state(
     task_id: str,
 ) -> tuple[bool, str | None]:
     task_id, task = await _resolve_repeat_image_task(task_id)
+    if _nano_3_hidden_in_ui(getattr(task, "model", None)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     data = await state.get_data()
     if data.get("repeat_source_task_id") == task_id:
         return True, None
@@ -2959,6 +2963,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     data = await state.get_data()
     state_matches_repeat = data.get("repeat_source_task_id") == task_id
@@ -3219,6 +3226,9 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     if generation_has_private_recipe(task):
         restored, error = await _restore_image_task_to_state(
@@ -9473,12 +9483,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         )
         return
 
-    if img_service == "banana_3":
-        from bot.services.nano_banana_3_settings import image_ui_enabled
-
-        if not image_ui_enabled():
-            await message.answer("Модель пока недоступна.")
-            return
+    if _nano_3_hidden_in_ui(img_service):
+        await _show_hidden_image_model_notice(message)
+        return
     user = await get_or_create_user(message.from_user.id)
     tariff = await get_actor_tariff(message.from_user.id)
     try:
