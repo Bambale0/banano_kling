@@ -164,5 +164,19 @@ async def test_dashboard_lists_historical_purchases_without_fabricating_income()
         assert entry["commission_recorded"] is False
         assert entry["commission_rub"] is None
         assert entry["percent"] is None
+    # A conflicting historical beneficiary must not be reattributed to this owner.
+    async with db_backend.connect() as conn:
+        await conn.execute(
+            """INSERT INTO partner_commissions(transaction_id,order_id,referrer_id,referred_id,level,
+                   base_amount_rub,percent,amount_rub,created_at)
+               SELECT id,order_id,?,?,1,amount_rub,10,10,created_at
+               FROM transactions WHERE order_id='old-direct'""",
+            (outsider.id, direct.id),
+        )
+        await conn.commit()
+    scoped = await get_partner_dashboard(owner.id, now=now, detail="payments", level=1)
+    assert scoped["entries"] == []
+    assert scoped["periods"]["all"]["purchase_count"] == 1
+    assert scoped["available_rub"] == 0
     recent = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
     assert recent["entries"] == []
