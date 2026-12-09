@@ -2002,7 +2002,49 @@ export async function photoToPrompt(payload: {
   }
 }
 
-export async function fetchPartnerOverview(): Promise<{
+export type PartnerPeriod = 'today' | 'week' | 'month' | 'all'
+export type PartnerDetail = 'team' | 'payments' | 'repeats' | 'withdrawals'
+export type PartnerQuery = {
+  dashboard: true
+  detail: PartnerDetail
+  level: 1 | 2
+  offset: number
+  search: string
+  period: PartnerPeriod
+}
+export type PartnerLine = { payments: number; turnover_rub: number; commission_rub: number }
+export type PartnerDashboard = {
+  timezone: string
+  as_of: string
+  periods: Record<PartnerPeriod, {
+    level1: PartnerLine; level2: PartnerLine; turnover_rub: number;
+    commission_rub: number; repeat_rub: number; income_rub: number;
+    purchase_count?: number; repeat_count?: number
+  }>
+  chart: { day: string; level1_rub: number; level2_rub: number; repeat_rub: number }[]
+  team_counts: { level1: number; level2: number }
+  available_rub: number; balance_rub: number; pending_rub: number; withdrawn_rub: number
+  recorded_turnover_rub: number; account_turnover_rub: number; ledger_totals_match: boolean
+  minimum_withdrawal_rub: number
+  history_coverage?: {
+    status: 'matched' | 'incomplete'
+    unmatched_direct_payments: number
+    unmatched_direct_turnover_rub: number
+    first_invoice_at: string | null
+    last_invoice_at: string | null
+    turnover_counter_delta_rub: number
+    repeat_counter_delta_rub: number
+  }
+  detail: PartnerDetail; level: 1 | 2; offset: number; next_offset: number | null
+  entries: {
+    id: string; name?: string; username?: string | null; member_id?: string; joined_at?: string | null;
+    created_at?: string; updated_at?: string; payments?: number; turnover_rub?: number;
+    commission_rub?: number; percent?: number; level?: number; amount_rub?: number; status?: string;
+    credits_spent?: number; source_type?: string
+  }[]
+}
+
+export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortSignal): Promise<{
   is_partner: boolean
   percent?: number
   level2_percent?: number
@@ -2014,6 +2056,7 @@ export async function fetchPartnerOverview(): Promise<{
   channel_url: string
   referral_link: string
   status: string
+  dashboard?: PartnerDashboard
 }> {
   const initData = getInitData()
   if (!initData) {
@@ -2033,9 +2076,11 @@ export async function fetchPartnerOverview(): Promise<{
     channel_url: string
     referral_link: string
     status: string
+  dashboard?: PartnerDashboard
   }>('partner-overview', {
     init_data: initData,
-  })
+    ...query,
+  }, signal)
 
   return {
     is_partner: response.is_partner,
@@ -2049,6 +2094,7 @@ export async function fetchPartnerOverview(): Promise<{
     channel_url: response.channel_url || '',
     referral_link: response.referral_link,
     status: response.status,
+    dashboard: response.dashboard,
   }
 }
 

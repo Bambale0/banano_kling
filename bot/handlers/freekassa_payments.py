@@ -477,7 +477,9 @@ async def check_freekassa_payment(callback: types.CallbackQuery):
         await callback.answer()
         return
 
-    payment = await freekassa_service.get_payment(merchant_order_id=order_id)
+    payment = await freekassa_service.get_payment(
+        merchant_order_id=order_id, provider_order_id=transaction.payment_id,
+    )
     if not payment or payment.get("status") == "webhook_only":
         await callback.answer(
             "Платёж ещё не подтверждён. KASSA уведомит бот автоматически.",

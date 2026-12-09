@@ -32,7 +32,7 @@ def native_model_metadata(
     creator_tariff_display = miniapp.creator_tariff_display
     preset_manager = miniapp.preset_manager
     _runtime_image_model_metadata = miniapp._runtime_image_model_metadata
-    IMAGE_MODELS = miniapp.IMAGE_MODELS
+    IMAGE_MODELS = miniapp.available_image_models()
     VIDEO_MODELS = miniapp.VIDEO_MODELS
     from bot.kling4_api import catalog_entry as official_kling4_catalog
     kling4_catalog_entry = kling4_entry or official_kling4_catalog

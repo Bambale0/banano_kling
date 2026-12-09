@@ -27,7 +27,7 @@ function legacyTagValue(tags: string[], key: string): string {
 
 function firstImageQuality(model?: ImageModel): string {
   if (!model) return 'basic'
-  if (model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic') return '2K'
+  if (model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic' || model.id === 'banana_3') return '2K'
   return model.qualities?.[0] || 'basic'
 }
 
@@ -37,9 +37,14 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-/** Public WAN cards retain only this safe version marker; admin cards may carry a model. */
+export function isHappyWanTrendItem(trend: PromptItem): boolean {
+  return trend.generation_settings?.happywan_recipe === true
+    || trend.model === 'happywan' || trend.model === 'happywan_prime'
+}
+
+/** Public Wan cards retain only safe routing markers; admin cards may carry a model. */
 export function isWanTrendItem(trend: PromptItem): boolean {
-  return trend.generation_settings?.wan3_recipe_version === 1
+  return isHappyWanTrendItem(trend) || trend.generation_settings?.wan3_recipe_version === 1
     || trend.model === 'wan_3' || trend.model === 'wan_3_prime'
 }
 
@@ -75,6 +80,14 @@ export function resolveTrendSettings(
   const video = isVideoTrendItem(trend, videoModels)
 
   if (!video) {
+    const requestedModel = String(stored.model || trend.model || '')
+    if (requestedModel === 'banana_3' && !imageModels.some(item => item.id === requestedModel)) {
+      return {
+        kind: 'image', user_input: 'photo', model: requestedModel,
+        ratio: String(stored.ratio || '1:1'), quality: String(stored.quality || '2K'),
+        count: 1, nsfw_checker: false, nsfw_enabled: false,
+      }
+    }
     const model =
       imageModels.find((item) => item.id === stored.model) ||
       imageModels.find((item) => item.id === trend.model) ||
@@ -84,7 +97,7 @@ export function resolveTrendSettings(
         ? String(stored.ratio)
         : model?.ratios[0] || '1:1'
     const allowedQualities =
-      model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic'
+      model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic' || model?.id === 'banana_3'
         ? ['1K', '2K', '4K']
         : model?.qualities || []
     const configuredQuality = String(stored.quality || '')

@@ -5,6 +5,7 @@ import { useEffect, type ComponentType } from 'react'
 import { useApp } from '@/lib/app-context'
 import { currentAccountPlatform } from '@/lib/account-platform'
 import { ASTRO_TAB_ID, effectiveTabId } from '@/lib/astro-access'
+import { PARTNER_TAB_ID } from '@/lib/partner-navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import { StudioTab } from './tabs/studio-tab'
 
@@ -30,6 +31,7 @@ const FeedTab = dynamicTab(() => import('./tabs/feed-tab').then((module) => ({ d
 const TrendsTab = dynamicTab(() => import('./tabs/trends-tab').then((module) => ({ default: module.TrendsTab })))
 const ServicesTab = dynamicTab(() => import('./tabs/services-tab').then((module) => ({ default: module.ServicesTab })))
 const ProfileTab = dynamicTab(() => import('./tabs/profile-tab').then((module) => ({ default: module.ProfileTab })))
+const PartnerTab = dynamicTab(() => import('./tabs/partner-tab').then((module) => ({ default: module.PartnerTab })))
 const AstroTab = dynamic(() => import('./tabs/astro-tab').then((module) => module.AstroTab), { loading: TabLoading })
 
 function AstroTabContent() {
@@ -45,11 +47,11 @@ export function TabContent() {
   const guardedTab = effectiveTabId(activeTab, state)
   // VK remains independent of Telegram-only Motion and Astro.
   const effectiveTab = isVk && guardedTab === 3 ? 2 : isVk && guardedTab === ASTRO_TAB_ID ? 0 : guardedTab
-  const ActiveComponent = tabComponents[effectiveTab] || StudioTab
+  const ActiveComponent = effectiveTab === PARTNER_TAB_ID && !isVk ? PartnerTab : tabComponents[effectiveTab] || StudioTab
 
   useEffect(() => {
     if (isVk && activeTab === 3) setActiveTab(2)
-    if (isVk && activeTab === ASTRO_TAB_ID) setActiveTab(0)
+    if (isVk && (activeTab === ASTRO_TAB_ID || activeTab === PARTNER_TAB_ID)) setActiveTab(0)
   }, [isVk, activeTab, setActiveTab])
 
   useEffect(() => {

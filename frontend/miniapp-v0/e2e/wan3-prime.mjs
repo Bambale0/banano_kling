@@ -61,7 +61,21 @@ async function setup(width = 375, behavior = {}) {
       if (url.pathname.endsWith('/bootstrap')) result = behavior.ordinary ? { ...bootstrap, video_models: [{ ...wan, id: 'wan_3', label: 'Wan 3.0 Video' }, ...extraModels] } : bootstrap
       else if (url.pathname.endsWith('/genjutsu')) result = body.action === 'recipe_list' ? { ok: true, items: [] } : { ok: true, visible: false }
       else if (url.pathname.endsWith('/feed')) result = { ok: true, feed: [] }
-      else if (url.pathname.endsWith('/prompts')) result = { ok: true, prompts: [] }
+      else if (behavior.happyTrend && url.pathname.endsWith('/prompts/detail')) {
+        assert.equal(body.prompt_id, 731)
+        result = { ok: true, prompt: { id: 731, title: 'Синтетический HappyWan', description: 'QA',
+          model: null, prompt_text: '', category: 'video', tags: ['trend', 'trend-video'], status: 'approved',
+          generation_settings: { kind: 'video', happywan_recipe: true, wan3_recipe_version: 1 } } }
+      } else if (behavior.happyTrend && url.pathname.endsWith('/wan3/repeat-plan')) {
+        assert.equal(body.trend_id, 731)
+        result = { ok: true, trend_id: 731, repeat_plan_hash: 'happy-fixture',
+          recipe: { model: 'happywan', scenario: 'reference', prompt: '', duration: 35, resolution: '1080P',
+            aspect_ratio: '21:9', audio: false, output_format: 'mp4', return_last_frame: false },
+          slots: [
+            { key: 'image:0', kind: 'image', role: 'reference', index: 0, binding: 'fixed' },
+            { key: 'video:0', kind: 'video', role: 'reference', index: 0, binding: 'upload' },
+          ] }
+      } else if (url.pathname.endsWith('/prompts')) result = { ok: true, prompts: [] }
       else if (url.pathname.endsWith('/wan3/upload/init')) {
         const id = body.upload_id; assert.match(id, /^[a-f0-9]{32}$/); uploads.set(id, body)
         result = { ok: true, upload_id: id, chunk_size: 7 * 1024 * 1024 }
@@ -93,9 +107,12 @@ async function setup(width = 375, behavior = {}) {
     if (url.origin === origin) return route.continue()
     return route.abort()
   })
-  await page.goto(base + '?tgWebAppData=query_id%3Dwan3-e2e', { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: 'Видео', exact: true }).click()
-  await page.getByTestId('wan3-prime-form').waitFor()
+  await page.goto(base + '?tgWebAppData=query_id%3Dwan3-e2e' + (behavior.happyTrend ? '&startapp=prompt_731' : ''), { waitUntil: 'networkidle' })
+  if (behavior.happyTrend) await page.getByTestId('happywan-form').waitFor()
+  else {
+    await page.getByRole('button', { name: 'Видео', exact: true }).click()
+    await page.getByTestId('wan3-prime-form').waitFor()
+  }
   return { page, context, errors, quotes, generations, uploads, chunks }
 }
 async function upload(page, label, name, kind = 'image/png', buffer = image) {
@@ -241,6 +258,25 @@ try {
   assert.deepEqual(picker.errors, [])
   await picker.context.close()
   console.log('PASS Android native picker expiry: both photos prepared before network, exact bytes uploaded, zero generation calls')
+  const happy = await setup(375, { happyTrend: true })
+  await happy.page.getByRole('heading', { name: 'HappyWan', exact: true }).waitFor()
+  assert.equal(await happy.page.getByRole('slider', { name: 'Длительность HappyWan' }).inputValue(), '35')
+  assert.equal(await happy.page.getByLabel('Формат кадра').inputValue(), '21:9')
+  assert.equal(await happy.page.getByText('Фото 1: материал автора', { exact: true }).count(), 1)
+  assert.equal(happy.quotes.length, 0)
+  assert.equal(happy.generations.length, 0)
+  assert.equal(await happy.page.getByRole('button', { name: 'Проверить настройки' }).isDisabled(), true)
+  await upload(happy.page, 'Загрузить: Видео 1', 'viewer.mp4', 'video/mp4', video)
+  await happy.page.getByRole('button', { name: 'Проверить настройки' }).click()
+  await happy.page.getByRole('button', { name: 'Создать видео' }).waitFor()
+  assert.equal(happy.quotes.length, 1)
+  assert.equal(happy.generations.length, 0)
+  assert.deepEqual(happy.quotes[0].recipe.repeat_replacements, { 'video:0': 'https://owned.test/viewer.mp4' })
+  assert.equal(happy.quotes[0].recipe.trend_id, 731)
+  assert.equal(happy.quotes[0].recipe.prompt, '')
+  assert.deepEqual(happy.errors, [])
+  await happy.context.close()
+  console.log('PASS HappyWan trend deep link restores original settings and requests no generation')
 } finally {
   if (browser) await browser.close()
   server.kill('SIGTERM')

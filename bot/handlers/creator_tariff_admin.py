@@ -42,6 +42,7 @@ MODEL_LABELS = {
     "happywan": "HappyWan", "happywan_prime": "HappyWan Prime",
     "nano-banana-pro": "Nano Banana Pro",
     "banana_2": "Nano Banana 2.1",
+    "banana_3": "Nano Banana 3",
     "seedream_5_pro": "Seedream 5 Pro",
     "seedream_55": "Seedream 5.5",
     "genjutsu/motion_transfer": "Genjutsu · Motion Transfer",
@@ -53,9 +54,12 @@ MODEL_LABELS = {
 
 
 def _editable_qualities(status):
+    from bot.services.nano_banana_3_settings import MODEL, image_ui_enabled
+
     image_qualities = {
         model: list(qualities)
         for model, qualities in status.get("image_qualities", {}).items()
+        if model != MODEL or image_ui_enabled()
     }
     if "seedream_55" in image_qualities:
         image_qualities["seedream_55"].append("ref")
@@ -423,7 +427,16 @@ async def _handle_callback(callback, state, data, parts):
             await set_creator_tariff_membership(callback.from_user.id, pending["target"], pending["enabled"], expected_enabled=pending["before"])
             return await _member_view(callback, state, pending["target"], "Доступ сохранён.")
         if pending.get("kind") == "config":
-            await save_creator_tariff_config(callback.from_user.id, pending["candidate"], expected_fingerprint=pending["fingerprint"])
+            from bot.services.nano_banana_3_settings import MODEL, image_ui_enabled
+
+            candidate = pending["candidate"]
+            if not image_ui_enabled():
+                missing = object()
+                previous_entry = _raw_tariff().get("image_models", {}).get(MODEL, missing)
+                candidate_entry = candidate.get("image_models", {}).get(MODEL, missing)
+                if candidate_entry != previous_entry:
+                    raise ValueError("Модель скрыта в интерфейсе. Откройте настройки заново.")
+            await save_creator_tariff_config(callback.from_user.id, candidate, expected_fingerprint=pending["fingerprint"])
             return await _home(callback, state, "Настройки сохранены.")
     raise ValueError("Кнопка устарела. Откройте раздел тарифа заново.")
 

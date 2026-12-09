@@ -8,6 +8,7 @@ import base64
 import importlib.util
 import logging
 import sys
+import time
 import types
 import unittest
 from functools import wraps
@@ -51,7 +52,7 @@ class ChunkTransportTests(unittest.IsolatedAsyncioTestCase):
         names = {'_json_ok', '_json_error', '_http_boundary', '_upload_chunk_route', '_read_upload_chunk'}
         selected = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
         self.owner = types.SimpleNamespace(user_id=7, telegram_id=17)
-        namespace = {'web': web, 'Any': object, 'wraps': wraps, 'logger': logging.getLogger('wan-chunk-test'),
+        namespace = {'web': web, 'Any': object, 'time': time, 'wraps': wraps, 'logger': logging.getLogger('wan-chunk-test'),
                      'Wan3PrimeValidationError': ValidationError, 'Wan3PrimeLifecycleError': LifecycleError,
                      'wan3_prime_storage': self.storage, '_actor_from_request': AsyncMock(return_value=self.owner)}
         # Trusted repository AST only; avoids importing application/database modules.

@@ -1,4 +1,4 @@
-import type { HappyWanDefaults, Wan3PrimeRecipe } from './wan3-prime-api'
+import type { HappyWanDefaults, WanTrendRecipe } from './wan3-prime-api'
 
 export type TaskStatus = 'pending' | 'completed' | 'failed'
 export type TaskType = 'image' | 'video' | 'audio' | 'character'
@@ -18,6 +18,7 @@ export interface PromptPreset {
   prompt: string
   model?: string | null
   ratio?: string | null
+  quality?: string | null
   sourceFeedGenId?: number | null
   promptHidden?: boolean
   initialReferences?: UploadedFile[]
@@ -273,7 +274,8 @@ export interface TrendGenerationSettings {
   ratio?: string
   /** Safe dispatch marker; never includes the private recipe or model. */
   wan3_recipe_version?: 1
-  wan3_recipe?: Wan3PrimeRecipe
+  happywan_recipe?: true
+  wan3_recipe?: WanTrendRecipe
   wan3_replacement_keys?: string[]
   preview_type?: 'image' | 'video'
   reference_count?: number
@@ -353,6 +355,7 @@ export interface FeedItem {
   task_id: string
   model: string
   gen_type: 'image' | 'video'
+  img_quality?: string | null
   result_url: string
   preview_url?: string | null
   result_urls: string[]

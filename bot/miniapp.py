@@ -368,6 +368,15 @@ _MINIAPP_INIT_DATA_ERRORS = {
 }
 
 
+_MINIAPP_INIT_DATA_CODES = {
+    "Missing init_data": "telegram_init_missing",
+    "Missing Telegram hash": "telegram_hash_missing",
+    "Invalid Telegram signature": "telegram_signature_invalid",
+    "Expired Telegram session": "telegram_session_expired",
+    "Missing Telegram user": "telegram_user_missing",
+}
+
+
 def _miniapp_expected_error_response(error: Exception) -> web.Response | None:
     unavailable = database_error_response(error)
     if unavailable is not None:
@@ -379,7 +388,11 @@ def _miniapp_expected_error_response(error: Exception) -> web.Response | None:
         message = str(error)
         if message in _MINIAPP_INIT_DATA_ERRORS:
             return web.json_response(
-                {"ok": False, "error": _MINIAPP_INIT_DATA_ERRORS[message]},
+                {
+                    "ok": False,
+                    "error": _MINIAPP_INIT_DATA_ERRORS[message],
+                    "code": _MINIAPP_INIT_DATA_CODES[message],
+                },
                 status=401,
             )
         if (
@@ -447,7 +460,11 @@ def _miniapp_error_response(
 ) -> web.Response:
     expected_response = _miniapp_expected_error_response(error)
     if expected_response is not None:
-        logger.warning("%s: error_type=%s status=%s", log_message, type(error).__name__, expected_response.status)
+        reason = _MINIAPP_INIT_DATA_CODES.get(str(error)) if expected_response.status == 401 else None
+        logger.warning(
+            "%s: error_type=%s status=%s reason=%s",
+            log_message, type(error).__name__, expected_response.status, reason,
+        )
         return expected_response
 
     logger.exception(log_message)
@@ -769,6 +786,17 @@ IMAGE_MODELS = (
 )
 
 
+def available_image_models(*, include_hidden: bool = False) -> tuple:
+    from bot.services.nano_banana_3_settings import (
+        image_metadata,
+        image_ui_enabled,
+        public_enabled,
+    )
+
+    enabled = public_enabled() if include_hidden else image_ui_enabled()
+    return (*IMAGE_MODELS, image_metadata()) if enabled else IMAGE_MODELS
+
+
 def _resolve_image_unit_cost(
     img_service: str,
     img_quality: str,
@@ -777,6 +805,10 @@ def _resolve_image_unit_cost(
     reference_count: int = 0,
     max_images: int = 30,
 ) -> float:
+    if img_service == "banana_3":
+        from bot.creator_tariff import resolve_image_unit_cost
+
+        return resolve_image_unit_cost(img_service, img_quality, tariff=tariff)
     if img_service in {"seedream_55", "seedream_55_layers"}:
         return seedream55_cost(
             img_service, img_quality, reference_count=reference_count,
@@ -4622,7 +4654,7 @@ async def miniapp_prompt_submit(request: web.Request) -> web.Response:
         if policy_error:
             return web.json_response({"ok": False, "error": policy_error}, status=400)
 
-        if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime"}:
+        if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime", "happywan", "happywan_prime"}:
             return await _miniapp_publish_wan_trend(body, telegram_id, user)
 
         raw_generation_settings = body.get("generation_settings")
@@ -5363,7 +5395,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         img_nsfw_checker = bool(body.get("img_nsfw_checker", False))
         nsfw_enabled = bool(body.get("nsfw_enabled", False))
 
-        model_meta = next((item for item in IMAGE_MODELS if item["id"] == img_service), None)
+        model_meta = next((item for item in available_image_models(include_hidden=True) if item["id"] == img_service), None)
         if not model_meta:
             return web.json_response({"ok": False, "error": f"Неизвестная модель: {img_service}"}, status=400)
         if _source_image_references_from_task_payload(source_task) and not references:
@@ -5649,7 +5681,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             )
 
         model_meta = next(
-            (item for item in IMAGE_MODELS if item["id"] == img_service), None
+            (item for item in available_image_models(include_hidden=True) if item["id"] == img_service), None
         )
         if not model_meta:
             return web.json_response(
@@ -6552,6 +6584,19 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
             )
         )
 
+        dashboard = None
+        if body.get("dashboard") is True:
+            from bot.partner_dashboard import get_partner_dashboard
+
+            dashboard = await get_partner_dashboard(
+                user.id, detail=body.get("detail"), level=body.get("level"),
+                offset=body.get("offset"), search=body.get("search"), period=body.get("period"),
+            )
+            dashboard["minimum_withdrawal_rub"] = float(config.PARTNER_MIN_WITHDRAWAL_RUB)
+            if dashboard["history_coverage"]["status"] == "incomplete":
+                logger.info("Partner dashboard history incomplete: user_id=%s unmatched_direct=%s",
+                            user.id, dashboard["history_coverage"]["unmatched_direct_payments"])
+
         return web.json_response(
             {
                 "ok": True,
@@ -6571,7 +6616,9 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
                 "referral_link": referral_link,
                 "referral_bot_link": referral_bot_link_str,
                 "status": "partner" if stats.get("is_partner") else "basic",
-            }
+                **({"dashboard": dashboard} if dashboard is not None else {}),
+            },
+            headers={"Cache-Control": "private, no-store"},
         )
     except Exception as e:
         return _miniapp_error_response(e, log_message="Mini App partner overview failed")

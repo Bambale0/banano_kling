@@ -126,7 +126,7 @@ def _fallback_trend_settings(trend: Mapping[str, Any]) -> dict[str, Any]:
             "user_input": "photo",
             "model": model or "banana_pro",
             "ratio": "1:1",
-            "quality": "2K" if model in {"banana_pro", "banana_2", "banana_2_classic"} else "basic",
+            "quality": "2K" if model in {"banana_pro", "banana_2", "banana_2_classic", "banana_3"} else "basic",
             "count": 1,
             "nsfw_checker": False,
             "nsfw_enabled": False,
@@ -751,7 +751,7 @@ async def _run_image_trend(
     from bot import miniapp as miniapp_module
 
     model_meta = next(
-        (item for item in miniapp_module.IMAGE_MODELS if item["id"] == trend.model),
+        (item for item in miniapp_module.available_image_models(include_hidden=True) if item["id"] == trend.model),
         None,
     )
     if not model_meta:
@@ -767,7 +767,7 @@ async def _run_image_trend(
 
     quality = str(trend.settings.get("quality") or "basic")
     allowed_qualities = list(model_meta.get("qualities") or [])
-    if trend.model in {"banana_pro", "banana_2", "banana_2_classic"}:
+    if trend.model in {"banana_pro", "banana_2", "banana_2_classic", "banana_3"}:
         allowed_qualities = ["1K", "2K", "4K"]
     if allowed_qualities and quality not in allowed_qualities:
         raise TrendRunValidationError("Качество фото-тренда больше не поддерживается")

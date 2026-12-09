@@ -1,8 +1,11 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useApp } from '@/lib/app-context'
 import { DeferredVideoPreview } from '@/components/deferred-video-preview'
+import { isHappyWanModel } from '@/components/forms/happywan-form'
 import { hydrateSeedance25IdentityPreset } from '@/lib/seedance25-repeat'
 import { openGenjutsu } from '@/lib/genjutsu-api'
 import type { FeedComment, FeedItem, ScenarioType, UploadedFile } from '@/lib/types'
@@ -461,6 +464,7 @@ export function FeedTab() {
 
   const handleRemix = async (item: FeedItem) => {
     if (!isLive) return
+    if (item.gen_type !== 'video' && isHiddenImageModel(item.model)) return
     if (item.gen_type === 'video') {
       handleVideoRepeat(item)
       return
@@ -491,6 +495,19 @@ export function FeedTab() {
       return
     }
     const modelExists = state.videoModels.some((model) => model.id === item.model)
+    if (isHappyWanModel(item.model)) {
+      if (!modelExists) {
+        setError('Модель этой публикации сейчас недоступна.')
+        return
+      }
+      setVideoPromptPreset({
+        title: 'Повторить HappyWan из ленты', prompt: '', model: item.model,
+        scenario: 'video', ratio: item.aspect_ratio || '16:9', sourceFeedGenId: item.id,
+      })
+      dismissPreview()
+      setActiveTab(2)
+      return
+    }
     const imageReferences = item.references_hidden
       ? []
       : (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
@@ -1040,6 +1057,7 @@ export function FeedTab() {
               <MessageCircle className="h-4 w-4" />
               {previewItem.comments_count || 0}
             </Button>
+            {!(previewItem.gen_type !== 'video' && isHiddenImageModel(previewItem.model)) && (
             <Button
               type="button"
               className="h-10 rounded-full px-4"
@@ -1049,6 +1067,7 @@ export function FeedTab() {
               <Repeat2 className="h-4 w-4" />
               <span>Повторить</span>
             </Button>
+            )}
 
           </div>
         </div>

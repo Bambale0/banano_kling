@@ -128,7 +128,7 @@ def source_request(task: dict[str, Any]) -> dict[str, Any]:
 def active_video_recipe(task: dict[str, Any]) -> dict[str, Any]:
     data = source_request(task)
     model = str(task.get("model") or data.get("v_model") or "")
-    if model in {"wan_3_prime", "wan_3"}:
+    if model in {"wan_3_prime", "wan_3", "happywan", "happywan_prime"}:
         from bot.services.wan3_prime_repeat import legacy_video_plan
 
         return legacy_video_plan(task)
@@ -220,7 +220,7 @@ def build_video_repeat_plan(
     task: dict[str, Any], *, replaced_kinds: set[str] | None = None,
     allow_audio_replacement: bool = False,
 ) -> dict[str, Any] | None:
-    if str(task.get("model") or "") in {"wan_3_prime", "wan_3"}:
+    if str(task.get("model") or "") in {"wan_3_prime", "wan_3", "happywan", "happywan_prime"}:
         from bot.services.wan3_prime_repeat import legacy_video_plan
 
         try:

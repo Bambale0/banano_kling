@@ -561,6 +561,10 @@ async def _resolve_kie_fallback(route: dict) -> dict:
             return _record(route, "generating")
         state = str(data.get("state") or "").lower()
         if state in FAILURES:
+            logger.warning(
+                "Seedance provider terminal: task_id=%s provider=kie request_id=%s status=failed",
+                task_id, route["request_id"],
+            )
             await _fail_route(
                 task_id, json.loads(route["payload"])["model"], "kie_generation_failed"
             )
@@ -576,6 +580,10 @@ async def _resolve_kie_fallback(route: dict) -> dict:
             result_url=urls[0],
             lease_until=0,
             payload=json.dumps({"model": json.loads(route["payload"])["model"]}),
+        )
+        logger.info(
+            "Seedance provider terminal: task_id=%s provider=kie request_id=%s status=completed",
+            task_id, route["request_id"],
         )
         return _record(route, "success", url=urls[0])
     except Exception as exc:  # noqa: BLE001 - outage must not become a refund
@@ -653,6 +661,10 @@ async def resolve_seedance_status(
         record = await neironych_seedance_admin_service.get_status(route["request_id"])
         state = str(record.get("status") or "").lower()
         if state in {"failed", "expired"}:
+            logger.warning(
+                "Seedance provider terminal: task_id=%s provider=neironych request_id=%s status=%s",
+                task_id, route["request_id"], state,
+            )
             await _neironych_failed(
                 task_id, json.loads(route["payload"]), "neironych_" + state
             )

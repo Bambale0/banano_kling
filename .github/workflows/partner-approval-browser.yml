@@ -5,6 +5,8 @@ on:
     branches: [tanyapi]
     paths:
       - 'frontend/miniapp-v0/components/partner-approval-sheet.tsx'
+      - 'frontend/miniapp-v0/components/partner-dashboard-view.tsx'
+      - 'frontend/miniapp-v0/lib/api.ts'
       - 'frontend/miniapp-v0/components/mini-app-shell.tsx'
       - 'frontend/miniapp-v0/scripts/partner-approval-browser-smoke.mjs'
       - '.github/workflows/partner-approval-browser.yml'
@@ -43,8 +45,8 @@ jobs:
       - name: Build production Mini App
         run: npm run build
 
-      - name: Install Chromium runtime
-        run: npx playwright install --with-deps chromium
+      - name: Install Chromium and WebKit runtimes
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Prepare basePath static root
         run: |
@@ -68,7 +70,23 @@ jobs:
       - name: Run partner cabinet Chromium flow
         env:
           PARTNER_BROWSER_URL: http://127.0.0.1:4173/mini-app/
+          PARTNER_BROWSER_SCREENSHOTS: /tmp/partner-cabinet-screenshots
         run: node scripts/partner-approval-browser-smoke.mjs
+
+      - name: Run partner cabinet WebKit flow
+        env:
+          PARTNER_BROWSER_URL: http://127.0.0.1:4173/mini-app/
+          PARTNER_BROWSER_ENGINE: webkit
+          PARTNER_BROWSER_SCREENSHOTS: /tmp/partner-cabinet-screenshots
+        run: node scripts/partner-approval-browser-smoke.mjs
+
+      - name: Upload cabinet screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: partner-cabinet-screenshots
+          path: /tmp/partner-cabinet-screenshots
+          if-no-files-found: warn
 
       - name: Show static server log on failure
         if: failure()

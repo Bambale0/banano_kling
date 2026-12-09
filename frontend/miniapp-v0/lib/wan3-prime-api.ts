@@ -264,6 +264,10 @@ export type HappyWanScenario = 'reference' | 'text' | 'frames' | 'edit' | 'exten
 export type HappyWanRatio = Wan3PrimeAspectRatio | '21:9'
 export interface HappyWanRecipe {
   model: HappyWanModel
+  source_feed_gen_id?: number
+  trend_id?: number
+  repeat_plan_hash?: string
+  repeat_replacements?: Record<string, string>
   scenario: HappyWanScenario
   prompt: string
   duration: number
@@ -674,7 +678,7 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
       const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize), contentType)
       const sendJsonChunk = () => mediaRequest(async activeSignal => {
         const chunk_base64 = await chunkToBase64(chunk, activeSignal)
-        return wan3PostJson<{ ok: true }>('upload/chunk', { upload_id: init.upload_id, index, total, chunk_base64 }, activeSignal, initData, trend)
+        return wan3PostJson<{ ok: true }>('upload/chunk', { upload_id: init.upload_id, index, total, chunk_base64 }, activeSignal, initData, true)
       }, signal, trend ? TREND_PREVIEW_REQUEST_TIMEOUT_MS : undefined)
       if (trendPolicy) {
         await retryTrendPreviewChunk(sendJsonChunk, trendPolicy, signal)
@@ -701,14 +705,15 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
               credentials: 'same-origin',
               signal: activeSignal,
             })
-            return parseWan3Json<{ ok: true }>(response, 'Wan 3.0: не удалось загрузить часть файла.')
+            return parseWan3Json<{ ok: true }>(response, 'Wan 3.0: не удалось загрузить часть файла.', true)
           }, signal)
         }
       } catch (error) {
         if (signal?.aborted) throw error
         const interrupted = error instanceof TypeError || (error instanceof Wan3PrimeApiError && error.status === 499 && error.code === 'upload_interrupted')
         const malformedMultipart = error instanceof Wan3PrimeApiError && error.status === 400 && error.code === 'invalid_upload_multipart'
-        if (!interrupted && !malformedMultipart) throw error
+        const timedOut = error instanceof Wan3PrimeApiError && [408, 504, 524].includes(error.status)
+        if (!interrupted && !malformedMultipart && !timedOut) throw error
         // One retry of the same idempotent chunk; never recreate a reservation,
         // retry authorization/validation failures, or restart an aborted upload.
         jsonChunks = true
@@ -768,20 +773,21 @@ export interface Wan3PrimeRepeatSlot {
   index: number
   binding: 'fixed' | 'upload' | 'choice'
 }
-export interface Wan3PrimeRepeatPlan {
+export type WanTrendRecipe = Wan3PrimeRecipe | HappyWanRecipe
+export interface Wan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3PrimeRecipe> {
   ok: true
   source_feed_gen_id?: number
   trend_id?: number
   repeat_plan_hash: string
-  recipe: Wan3PrimeRecipe
+  recipe: T
   slots: Wan3PrimeRepeatSlot[]
   repeat_user_fields?: TrendUserField[]
 }
-export async function fetchWan3PrimeRepeatPlan(sourceId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan> {
+export async function fetchWan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3PrimeRecipe>(sourceId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan<T>> {
   return wan3PostJson('repeat-plan', { source_feed_gen_id: sourceId }, signal)
 }
 
-export async function fetchWan3PrimeTrendPlan(trendId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan> {
+export async function fetchWan3PrimeTrendPlan<T extends WanTrendRecipe = Wan3PrimeRecipe>(trendId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan<T>> {
   return wan3PostJson('repeat-plan', { trend_id: trendId }, signal)
 }
 export async function fetchWan3PrimeTrendRecipe(taskId: string): Promise<{ ok: true; recipe: Wan3PrimeRecipe; slots: Array<Wan3PrimeRepeatSlot & { url: string }> }> {

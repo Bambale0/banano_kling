@@ -29,6 +29,7 @@ CREATOR_MODELS = (*LEGACY_CREATOR_MODELS, 'wan_3', 'wan_3_prime')
 CREATOR_IMAGE_QUALITIES = {
     "nano-banana-pro": ("1K", "2K", "4K"),
     "banana_2": ("1K", "2K", "4K"),
+    "banana_3": ("1K", "2K", "4K"),
     "seedream_5_pro": ("basic", "high"),
     "seedream_55": ("1K", "1.5K", "2K"),
 }
@@ -37,6 +38,8 @@ CREATOR_IMAGE_ALIASES = {
     "nano_banana_pro": "nano-banana-pro",
     "nano-banana-pro": "nano-banana-pro",
     "banana_2": "banana_2",
+    "banana_3": "banana_3",
+    "nano-banana-3": "banana_3",
     "banana_2_classic": "banana_2",
     "nano_banana_2": "banana_2",
     "nano-banana-2": "banana_2",
@@ -270,6 +273,10 @@ def _ordinary_image_quality_rates(model: str) -> dict[str, float]:
             quality: float(QUALITY_COSTS[quality])
             for quality in CREATOR_IMAGE_QUALITIES[normalized]
         }
+    if normalized == "banana_3":
+        from bot.services.nano_banana_3_settings import quality_prices
+
+        return quality_prices()
     if normalized == "seedream_5_pro":
         return {
             quality: float(SEEDREAM_5_PRO_QUALITY_COSTS[quality])
@@ -336,6 +343,11 @@ def resolve_image_unit_cost(
             tariff=tariff,
         )
     rates = image_quality_rates(normalized, tariff=tariff)
+    if normalized == "banana_3":
+        requested = str(quality or "2K").strip().upper()
+        if requested not in rates:
+            raise ValueError("Неподдерживаемое качество Nano Banana 3")
+        return rates[requested]
     if rates:
         requested = str(quality or "").strip()
         if normalized in {"nano-banana-pro", "banana_2"}:
