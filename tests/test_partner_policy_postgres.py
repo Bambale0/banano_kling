@@ -265,3 +265,33 @@ async def test_concurrent_duplicate_payment_completion_credits_once(monkeypatch)
         for result in results
         if not result.get("already_completed") and not result.get("already_processing")
     ) == 1
+
+
+@pytest.mark.asyncio
+async def test_freekassa_verified_attempt_wins_wallet_and_blocks_late_checkout_writer():
+    await _bootstrap_policy_schema()
+    buyer = await database.get_or_create_user(98100091)
+    before = float(buyer.credits or 0)
+    order_id = "pg-freekassa-receipt-cas"
+    assert await database.create_transaction(
+        order_id, buyer.id, order_id, "freekassa", 37, 370,
+    )
+
+    # No provider calls; two application writers settle the same synthetic order
+    # on the real PostgreSQL adapter, with the winning receipt persisted once.
+    results = await asyncio.gather(*(
+        database.complete_payment_atomic(order_id, freekassa_payment_id=payment_id)
+        for payment_id in ("verified-1", "verified-2")
+    ))
+    assert all(result["ok"] for result in results)
+    winners = [result for result in results if not result.get("already_completed")]
+    assert len(winners) == 1
+    winner = winners[0]["transaction"].payment_id
+    assert winner in {"verified-1", "verified-2"}
+    assert all(result["transaction"].payment_id == winner for result in results)
+
+    assert not await database.remember_freekassa_pending_attempt(order_id, "late-unpaid-checkout")
+    assert not await database.mark_freekassa_failed_if_pending(order_id, expected_payment_id=None)
+    row = await database.get_transaction_by_order(order_id)
+    assert row.status == "completed" and row.payment_id == winner
+    assert float((await database.get_or_create_user(buyer.telegram_id)).credits) == before + 37

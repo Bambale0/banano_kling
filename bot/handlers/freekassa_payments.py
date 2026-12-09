@@ -24,8 +24,8 @@ from bot.database import (
     get_or_create_user,
     get_telegram_id_by_user_id,
     get_transaction_by_order,
-    update_transaction_payment_id,
-    update_transaction_status,
+    mark_freekassa_failed_if_pending,
+    remember_freekassa_pending_attempt,
 )
 from bot.handlers.payments import (
     _build_bonus_text,
@@ -130,10 +130,33 @@ async def handle_freekassa_checkout(request: web.Request) -> web.Response:
         customer_ip=customer_ip,
         payment_system_id=method_id,
     )
-    if not result.get("ok"):
+    if result.get("ok") and await remember_freekassa_pending_attempt(order_id, str(result["payment_id"])):
+        raise web.HTTPSeeOther(location=str(result["payment_url"]))
+
+    # The verified payment for an earlier attempt may have completed while
+    # awaiting checkout creation. Never return another payable link or rewrite
+    # its receipt; render the final local state without asking the provider again.
+    current = await get_transaction_by_order(order_id)
+    if current and current.provider == "freekassa" and current.status == "completed":
+        return web.Response(
+            text=_payment_return_page(
+                title="Оплата уже подтверждена",
+                message="Платёж зачислен. Вернитесь в бота, чтобы увидеть баланс.",
+            ),
+            content_type="text/html",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    if current and current.provider == "freekassa" and current.status == "pending" and not result.get("ok"):
         return web.Response(text=_checkout_form(order_id, method_id, signature, "KASSA временно не создала платёж. Попробуйте ещё раз."), content_type="text/html", status=502)
-    await update_transaction_payment_id(order_id, str(result["payment_id"]))
-    raise web.HTTPSeeOther(location=str(result["payment_url"]))
+    return web.Response(
+        text=_payment_return_page(
+            title="Статус платежа изменился",
+            message="Вернитесь в бота и проверьте статус перед новой попыткой.",
+        ),
+        status=409,
+        content_type="text/html",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 def _payment_return_page(*, title: str, message: str) -> str:
@@ -453,6 +476,12 @@ async def initiate_freekassa_payment(
     await callback.answer()
 
 
+async def _complete_verified_freekassa(order_id: str, bot, payment_id: str | None):
+    if payment_id:
+        return await _complete_transaction(order_id, bot=bot, freekassa_payment_id=payment_id)
+    return await _complete_transaction(order_id, bot=bot)
+
+
 @router.callback_query(F.data.startswith("check_freekassa_"))
 async def check_freekassa_payment(callback: types.CallbackQuery):
     order_id = callback.data.replace("check_freekassa_", "", 1)
@@ -487,8 +516,17 @@ async def check_freekassa_payment(callback: types.CallbackQuery):
         )
         return
     if payment.get("failed"):
-        await update_transaction_status(order_id, "failed")
-        await callback.answer("Платёж отменён или не прошёл", show_alert=True)
+        if await mark_freekassa_failed_if_pending(order_id, expected_payment_id=transaction.payment_id):
+            await callback.answer("Платёж отменён или не прошёл", show_alert=True)
+            return
+        current = await get_transaction_by_order(order_id)
+        if current and current.status == "completed":
+            await _render_completed_payment(callback.message, current, _transaction_promo_text(current))
+            await callback.answer()
+        elif current and current.status == "failed":
+            await callback.answer("Платёж отменён или не прошёл", show_alert=True)
+        else:
+            await callback.answer("Платёж ещё в обработке", show_alert=True)
         return
     if not payment.get("paid"):
         await callback.answer("Платёж ещё в обработке", show_alert=True)
@@ -513,10 +551,7 @@ async def check_freekassa_payment(callback: types.CallbackQuery):
         return
 
     provider_payment_id = str(payment.get("id") or "").strip()
-    if provider_payment_id:
-        await update_transaction_payment_id(order_id, provider_payment_id)
-
-    completion = await _complete_transaction(order_id, bot=callback.bot)
+    completion = await _complete_verified_freekassa(order_id, callback.bot, provider_payment_id)
     if not completion.get("ok"):
         await callback.answer("Не удалось завершить оплату", show_alert=True)
         return
@@ -580,10 +615,7 @@ async def handle_freekassa_webhook(request: web.Request) -> web.Response:
         return web.Response(text="Amount mismatch", status=400)
 
     provider_payment_id = str(payload.get("intid") or "").strip()
-    if provider_payment_id:
-        await update_transaction_payment_id(order_id, provider_payment_id)
-
-    completion = await _complete_transaction(order_id, bot=request.app.get("bot"))
+    completion = await _complete_verified_freekassa(order_id, request.app.get("bot"), provider_payment_id)
     if completion.get("already_completed"):
         logger.info("FreeKassa webhook already processed: order=%s", order_id)
         return web.Response(text="YES")
@@ -649,8 +681,8 @@ async def _reconcile_loop(app: web.Application) -> None:
             results = await freekassa_service.poll_pending_transactions(
                 limit=FREEKASSA_RECONCILE_BATCH_SIZE,
                 providers=("freekassa",),
-                complete_order=lambda order_id: _complete_transaction(
-                    order_id, bot=app.get("bot")
+                complete_verified_order=lambda order_id, provider_id: _complete_verified_freekassa(
+                    order_id, app.get("bot"), provider_id
                 ),
             )
             if results:
