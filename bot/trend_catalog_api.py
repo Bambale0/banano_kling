@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class TrendCatalogReadCache:
-    """Short-lived, role/tariff-scoped catalog; coalesce bursty identical reads.
+    """Short-lived, role/display-tariff-scoped catalog; coalesce bursty identical reads.
 
     The cache contains only sanitized public DTOs, never initData, private
     prompts or actor identity. Admin writes invalidate it immediately.
@@ -109,7 +109,7 @@ def _failure(exc: Exception) -> web.Response:
 
 async def miniapp_trend_catalog(request: web.Request) -> web.Response:
     try:
-        from bot.creator_tariff import get_actor_tariff
+        from bot.trend_api import get_trend_display_tariff
 
         payload = await _request(request)
         actor_id, _ = await _context(request, payload)
@@ -121,7 +121,7 @@ async def miniapp_trend_catalog(request: web.Request) -> web.Response:
         catalog = await request.app[_CATALOG_CACHE].get(
             is_admin=is_admin,
             limit=payload.get("limit", 6),
-            tariff=await get_actor_tariff(actor_id),
+            tariff=await get_trend_display_tariff(actor_id),
         )
         return web.json_response(
             {"ok": True, "categories": catalog}, headers={"Cache-Control": "no-store"}
@@ -132,7 +132,7 @@ async def miniapp_trend_catalog(request: web.Request) -> web.Response:
 
 async def miniapp_trend_category(request: web.Request) -> web.Response:
     try:
-        from bot.creator_tariff import get_actor_tariff
+        from bot.trend_api import get_trend_display_tariff
 
         payload = await _request(request)
         actor_id, _ = await _context(request, payload)
@@ -141,7 +141,7 @@ async def miniapp_trend_category(request: web.Request) -> web.Response:
             is_admin=config.is_admin(actor_id),
             page=payload.get("page", 1),
             limit=payload.get("limit", 24),
-            tariff=await get_actor_tariff(actor_id),
+            tariff=await get_trend_display_tariff(actor_id),
         )
         return web.json_response(
             {"ok": True, **category}, headers={"Cache-Control": "no-store"}

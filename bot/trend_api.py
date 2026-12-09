@@ -677,16 +677,44 @@ def wan3_trend_price_hint(trend: Mapping[str, Any], *, tariff: str = "standard")
     return {"amount": minimum, "kind": "reserve" if duration == -1 else "from"}
 
 
+# Internal display profile; distinct from the effective admin billing tariff.
+_ADMIN_CREATOR_TREND_DISPLAY = "admin:creator"
+
+
+async def get_trend_display_tariff(telegram_id: int) -> str:
+    """Keep the billable role and the admin's catalog display price separate."""
+    from bot.creator_tariff import creator_tariff_status
+    from bot.creator_tariff_membership import get_creator_tariff_membership
+
+    effective = await get_actor_tariff(telegram_id)
+    if effective != "admin":
+        return effective
+    status = creator_tariff_status()
+    if not status["enabled"] or not status["configured"]:
+        return effective
+    try:
+        if await get_creator_tariff_membership(telegram_id):
+            return _ADMIN_CREATOR_TREND_DISPLAY
+    except Exception:  # noqa: BLE001 - optional lookup must not take down the catalog
+        logger.warning("Admin trend display Creator membership unavailable")
+    return effective
+
+
 def with_trend_repeat_cost(trend: Mapping[str, Any], *, tariff: str = "standard") -> dict[str, Any]:
     enriched = dict(trend)
     from bot.services.happywan_preview import is_happywan_model
 
     if is_happywan_model(trend.get("model")):
         enriched.pop("repeat_price_hint", None)
-        enriched["repeat_cost"], hint = _happywan_card_price(trend, tariff=tariff)
+        price_tariff = {
+            "admin": "standard",
+            _ADMIN_CREATOR_TREND_DISPLAY: "creator",
+        }.get(tariff, tariff)
+        enriched["repeat_cost"], hint = _happywan_card_price(trend, tariff=price_tariff)
     else:
-        enriched["repeat_cost"] = estimate_trend_repeat_cost(trend, tariff=tariff)
-        hint = wan3_trend_price_hint(trend, tariff=tariff)
+        existing_tariff = "admin" if tariff == _ADMIN_CREATOR_TREND_DISPLAY else tariff
+        enriched["repeat_cost"] = estimate_trend_repeat_cost(trend, tariff=existing_tariff)
+        hint = wan3_trend_price_hint(trend, tariff=existing_tariff)
     if hint is not None:
         enriched["repeat_price_hint"] = hint
     return enriched

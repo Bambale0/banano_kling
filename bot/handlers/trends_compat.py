@@ -324,9 +324,8 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
             )
             trends = await database.get_prompts_by_tag(TREND_TAG, limit)
             from bot import trend_api
-            from bot.creator_tariff import get_actor_tariff
 
-            tariff = await get_actor_tariff(telegram_id)
+            tariff = await trend_api.get_trend_display_tariff(telegram_id)
             priced_trends = [
                 trend_api.with_trend_repeat_cost(trend, tariff=tariff)
                 for trend in trends
@@ -359,9 +358,8 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
                     status=404,
                 )
             from bot import trend_api
-            from bot.creator_tariff import get_actor_tariff
 
-            tariff = await get_actor_tariff(telegram_id)
+            tariff = await trend_api.get_trend_display_tariff(telegram_id)
             return miniapp_module.web.json_response(
                 {
                     "ok": True,
@@ -445,9 +443,8 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
             if prompt:
                 prompt = await database.approve_prompt(prompt["id"])
             from bot import trend_api
-            from bot.creator_tariff import get_actor_tariff
 
-            tariff = await get_actor_tariff(telegram_id)
+            tariff = await trend_api.get_trend_display_tariff(telegram_id)
             priced_prompt = (
                 trend_api.with_trend_repeat_cost(prompt, tariff=tariff)
                 if prompt

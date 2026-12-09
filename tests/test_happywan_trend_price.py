@@ -2,6 +2,7 @@ from copy import deepcopy
 
 import pytest
 
+from bot import creator_tariff, creator_tariff_membership, trend_api, trend_catalog_api
 from bot.services.preset_manager import preset_manager
 from bot.trend_api import estimate_trend_repeat_cost, with_trend_repeat_cost
 from bot.trend_visibility import sanitize_prompt_for_public
@@ -47,12 +48,12 @@ def card(model="happywan", duration=8, resolution="720P", media=("image",)):
     }
 
 
-@pytest.mark.parametrize(("tariff", "expected"), [("standard", 40), ("creator", 16), ("admin", 0)])
+@pytest.mark.parametrize(("tariff", "expected"), [("standard", 40), ("creator", 16), ("admin", 40)])
 def test_happywan_card_uses_authenticated_profile(prices, tariff, expected):
     trend = card()
     priced = with_trend_repeat_cost(trend, tariff=tariff)
     assert priced["repeat_cost"] == expected
-    assert estimate_trend_repeat_cost(trend, tariff=tariff) == expected
+    assert estimate_trend_repeat_cost(trend, tariff=tariff) == (0 if tariff == "admin" else expected)
     assert "repeat_price_hint" not in priced
     public = sanitize_prompt_for_public(priced)
     assert public["repeat_cost"] == expected
@@ -65,7 +66,7 @@ def test_happywan_creator_falls_back_to_configured_standard_not_generic(prices):
     assert with_trend_repeat_cost(card(), tariff="creator")["repeat_cost"] == 40
 
 
-@pytest.mark.parametrize("role", ["standard", "creator"])
+@pytest.mark.parametrize("role", ["standard", "creator", "admin", "admin:creator"])
 def test_happywan_prime_preview_does_not_show_public_price(prices, role):
     trend = card(model="happywan_prime")
     trend["repeat_cost"] = 8
@@ -118,3 +119,63 @@ def test_unrelated_wan_still_uses_its_own_floor(prices, monkeypatch):
     priced = with_trend_repeat_cost(card(model="wan_3", media=("video",)))
     assert priced["repeat_cost"] is None
     assert priced["repeat_price_hint"] == {"amount": 24, "kind": "from"}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("effective", "membership", "enabled", "expected", "checked"),
+    [
+        ("standard", True, True, 40, False),
+        ("creator", False, True, 16, False),
+        ("admin", True, True, 16, True),
+        ("admin", False, True, 40, True),
+        ("admin", OSError("lookup failed"), True, 40, True),
+        ("admin", False, False, 40, False),
+    ],
+)
+async def test_display_underlying_role_is_read_only_and_falls_back(
+    prices, monkeypatch, effective, membership, enabled, expected, checked,
+):
+    calls = []
+
+    async def effective_role(actor):
+        return effective
+
+    async def creator_member(actor):
+        calls.append(actor)
+        if isinstance(membership, Exception):
+            raise membership
+        return membership
+
+    monkeypatch.setattr(trend_api, "get_actor_tariff", effective_role)
+    monkeypatch.setattr(creator_tariff, "creator_tariff_status", lambda: {"enabled": enabled, "configured": True})
+    monkeypatch.setattr(creator_tariff_membership, "get_creator_tariff_membership", creator_member)
+    profile = await trend_api.get_trend_display_tariff(7)
+    assert bool(calls) is checked
+    assert with_trend_repeat_cost(card(), tariff=profile)["repeat_cost"] == expected
+    assert await trend_api.get_actor_tariff(7) == effective
+
+
+@pytest.mark.asyncio
+async def test_admin_creator_catalog_cache_does_not_replace_other_viewer_prices(prices, monkeypatch):
+    misses = []
+
+    async def list_catalog(*, is_admin, tariff, per_category):
+        misses.append((is_admin, tariff))
+        return [with_trend_repeat_cost(card(), tariff=tariff)]
+
+    monkeypatch.setattr(trend_catalog_api.trend_catalog, "list_catalog", list_catalog)
+    cache = trend_catalog_api.TrendCatalogReadCache(ttl_seconds=60)
+    for is_admin, tariff, expected in (
+        (True, "admin", 40), (True, "admin:creator", 16),
+        (False, "creator", 16), (False, "standard", 40),
+        (True, "admin", 40),
+    ):
+        (price_card,) = await cache.get(is_admin=is_admin, tariff=tariff, limit=6)
+        assert price_card["repeat_cost"] == expected
+    assert len(misses) == 4
+
+
+def test_admin_creator_wan_does_not_change_its_existing_floor(prices, monkeypatch):
+    monkeypatch.setattr(preset_manager, "get_video_quality_costs", lambda model: {"720p": 3})
+    trend = card(model="wan_3", media=("video",))
+    assert with_trend_repeat_cost(trend, tariff="admin:creator") == with_trend_repeat_cost(trend, tariff="admin")
