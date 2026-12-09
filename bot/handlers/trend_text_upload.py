@@ -418,6 +418,13 @@ async def select_trend_model(
         await callback.answer("Неизвестная модель", show_alert=True)
         return
 
+    if model_id == "banana_3":
+        from bot.services.nano_banana_3_settings import public_enabled
+
+        if not public_enabled():
+            await callback.answer("Модель пока недоступна", show_alert=True)
+            return
+
     await state.update_data(model=model_id)
     await state.set_state(TrendTextUploadStates.waiting_preview)
     if callback.message:
