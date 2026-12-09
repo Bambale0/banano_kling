@@ -8042,6 +8042,9 @@ def _generation_row_to_card(
         "task_id": row["task_id"],
         "model": resolve_feed_model(row["model"], row["preset_id"], request_data),
         "gen_type": row["type"],
+        **({"img_quality": request_data.get("img_quality")}
+           if row["type"] == "image" and row["model"] == "banana_3"
+           and request_data.get("img_quality") in {"1K", "2K", "4K"} else {}),
         "result_url": feed_urls[0] if feed_urls else "",
         "preview_url": preview_url,
         "result_urls": feed_urls,

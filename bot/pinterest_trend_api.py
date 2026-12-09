@@ -237,7 +237,7 @@ def _supported_image_ratios(model: str) -> list[str]:
         from bot import miniapp as miniapp_module
 
         meta = next(
-            (item for item in miniapp_module.IMAGE_MODELS if item["id"] == model),
+            (item for item in miniapp_module.available_image_models() if item["id"] == model),
             None,
         )
     except Exception:  # noqa: BLE001 - catalog lookup must never break runs

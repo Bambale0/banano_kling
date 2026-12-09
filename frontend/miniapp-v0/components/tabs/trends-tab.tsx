@@ -258,7 +258,7 @@ export function TrendsTab() {
   const selectedGenjutsuRecipe = genjutsuRecipes.find((item) => item.id === genjutsuRecipeId)
   const trendImageQualities = useMemo(
     () => (
-      selectedTrendImageModel?.id === 'banana_pro' || selectedTrendImageModel?.id === 'banana_2' || selectedTrendImageModel?.id === 'banana_2_classic'
+      selectedTrendImageModel?.id === 'banana_pro' || selectedTrendImageModel?.id === 'banana_2' || selectedTrendImageModel?.id === 'banana_2_classic' || selectedTrendImageModel?.id === 'banana_3'
         ? ['1K', '2K', '4K']
         : selectedTrendImageModel?.qualities?.length
           ? selectedTrendImageModel.qualities

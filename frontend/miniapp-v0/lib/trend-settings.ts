@@ -27,7 +27,7 @@ function legacyTagValue(tags: string[], key: string): string {
 
 function firstImageQuality(model?: ImageModel): string {
   if (!model) return 'basic'
-  if (model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic') return '2K'
+  if (model.id === 'banana_pro' || model.id === 'banana_2' || model.id === 'banana_2_classic' || model.id === 'banana_3') return '2K'
   return model.qualities?.[0] || 'basic'
 }
 
@@ -80,6 +80,14 @@ export function resolveTrendSettings(
   const video = isVideoTrendItem(trend, videoModels)
 
   if (!video) {
+    const requestedModel = String(stored.model || trend.model || '')
+    if (requestedModel === 'banana_3' && !imageModels.some(item => item.id === requestedModel)) {
+      return {
+        kind: 'image', user_input: 'photo', model: requestedModel,
+        ratio: String(stored.ratio || '1:1'), quality: String(stored.quality || '2K'),
+        count: 1, nsfw_checker: false, nsfw_enabled: false,
+      }
+    }
     const model =
       imageModels.find((item) => item.id === stored.model) ||
       imageModels.find((item) => item.id === trend.model) ||
@@ -89,7 +97,7 @@ export function resolveTrendSettings(
         ? String(stored.ratio)
         : model?.ratios[0] || '1:1'
     const allowedQualities =
-      model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic'
+      model?.id === 'banana_pro' || model?.id === 'banana_2' || model?.id === 'banana_2_classic' || model?.id === 'banana_3'
         ? ['1K', '2K', '4K']
         : model?.qualities || []
     const configuredQuality = String(stored.quality || '')
