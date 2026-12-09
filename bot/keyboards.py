@@ -791,7 +791,7 @@ def get_image_model_selection_keyboard(
     if image_ui_enabled():
         from bot.creator_tariff import resolve_image_unit_cost
 
-        model_rows.insert(0, ("banana_3", "model_banana_3", "🍌 Nano Banana 3",
+        model_rows.insert(0, ("banana_3", "model_banana_3", "🍌 Nano Banana 3 🔥 HOT",
                               resolve_image_unit_cost("banana_3", "2K", tariff=tariff)))
     for model_row in model_rows:
         model_key, callback_data, label, cost = model_row[:4]

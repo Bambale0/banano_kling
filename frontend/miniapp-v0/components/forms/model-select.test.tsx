@@ -91,3 +91,23 @@ test('HappyWan promotion appears first with fire badges and has its own family, 
   fireEvent.click(menu.getByRole('button', { name: /^HappyWan Prime/ }))
   expect(onChange).toHaveBeenCalledWith('happywan_prime')
 })
+
+test('adds HOT only to Nano Banana 3 in the selected control and popup without changing price or selection', () => {
+  const available = [
+    { id: 'banana_3', label: 'Nano Banana 3', description: 'Photo', cost: 2 },
+    { id: 'banana_2', label: 'Nano Banana 2.1', description: 'Photo', cost: 2 },
+    { id: 'happywan', label: 'HappyWan', description: 'Video' },
+  ]
+  const onChange = jest.fn()
+  render(<ModelSelect models={available} value="banana_3" onChange={onChange} />)
+  const trigger = screen.getByRole('button', { name: /^Nano Banana 3 HOT/ })
+  expect(within(trigger).getByText('2')).toBeInTheDocument()
+  fireEvent.click(trigger)
+  const menu = within(screen.getByTestId('model-select-menu'))
+  expect(menu.getAllByText('HOT')).toHaveLength(1)
+  expect(menu.getByRole('button', { name: /^Nano Banana 3 HOT/ })).toBeVisible()
+  expect(menu.getByRole('button', { name: /^Nano Banana 2\.1 Photo/ })).toBeVisible()
+  expect(menu.getByRole('button', { name: /^HappyWan 🔥 NEW/ })).toBeVisible()
+  fireEvent.click(menu.getByRole('button', { name: /^Nano Banana 3 HOT/ }))
+  expect(onChange).toHaveBeenCalledWith('banana_3')
+})
