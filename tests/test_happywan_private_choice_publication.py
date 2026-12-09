@@ -47,6 +47,10 @@ async def test_choice_draft_owner_publish_and_revoke_postgres(monkeypatch, tmp_p
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS feed_reference_selection TEXT")
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS feed_repeat_reference_selection TEXT")
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS is_profile_visible BOOLEAN DEFAULT FALSE")
+            await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS prompt_text TEXT")
+            await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS author_id BIGINT")
+            await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS tags TEXT")
+            await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT FALSE")
             await connection.commit()
         await _exercise_publication(monkeypatch)
 
@@ -70,6 +74,7 @@ async def _exercise_publication(monkeypatch):
     }
     monkeypatch.setattr(feed_persist, "persist_feed_result_urls", AsyncMock(return_value=[url]))
     monkeypatch.setattr(database, "get_feed_generation_card", AsyncMock(return_value={"id": 1}))
+    monkeypatch.setattr(publication_scope_compat, "_profile_card", AsyncMock(return_value={"id": 1}))
     async with choices.db_backend.connect() as conn:
         cur = await conn.execute(
             "INSERT INTO generation_tasks (user_id, telegram_id, task_id, type, preset_id, model, status, result_url, "

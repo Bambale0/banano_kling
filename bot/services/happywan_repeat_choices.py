@@ -237,9 +237,13 @@ async def _published_paths(identities: set[tuple[int, str]]) -> dict[tuple[int, 
             parameters,
         )).fetchall()
     result = {}
-    for source_id, asset_id, fields_json in rows:
+    from bot.repeat_personalization import _decode_fields
+
+    for row in rows:
+        source_id, asset_id = int(row[0]), str(row[1])
+        fields = _decode_fields(row[2])
         expected = choice_url(source_id, asset_id)
-        if any(item.get("image_url") == expected for field in json.loads(fields_json) for item in field.get("image_choices") or ()):
+        if any(item.get("image_url") == expected for field in fields for item in field.get("image_choices") or ()):
             path = _ROOT / f"{asset_id}.jpg"
             if path.is_file():
                 result[(source_id, asset_id)] = path
