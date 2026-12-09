@@ -751,7 +751,7 @@ async def _run_image_trend(
     from bot import miniapp as miniapp_module
 
     model_meta = next(
-        (item for item in miniapp_module.available_image_models() if item["id"] == trend.model),
+        (item for item in miniapp_module.available_image_models(include_hidden=True) if item["id"] == trend.model),
         None,
     )
     if not model_meta:

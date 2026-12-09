@@ -2532,7 +2532,9 @@ async def _build_feed_keyboard(
                 build_remix_start_param(gen_id, author_referral_code)
             )),
         )])
-    if task_id and gen_type == "image":
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    if task_id and gen_type == "image" and not model_hidden_in_ui(card.get("model")):
         if username and gen_id:
             rows.append(
                 [

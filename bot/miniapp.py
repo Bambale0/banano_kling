@@ -786,10 +786,15 @@ IMAGE_MODELS = (
 )
 
 
-def available_image_models() -> tuple:
-    from bot.services.nano_banana_3_settings import image_metadata, public_enabled
+def available_image_models(*, include_hidden: bool = False) -> tuple:
+    from bot.services.nano_banana_3_settings import (
+        image_metadata,
+        image_ui_enabled,
+        public_enabled,
+    )
 
-    return (*IMAGE_MODELS, image_metadata()) if public_enabled() else IMAGE_MODELS
+    enabled = public_enabled() if include_hidden else image_ui_enabled()
+    return (*IMAGE_MODELS, image_metadata()) if enabled else IMAGE_MODELS
 
 
 def _resolve_image_unit_cost(
@@ -5390,7 +5395,7 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         img_nsfw_checker = bool(body.get("img_nsfw_checker", False))
         nsfw_enabled = bool(body.get("nsfw_enabled", False))
 
-        model_meta = next((item for item in available_image_models() if item["id"] == img_service), None)
+        model_meta = next((item for item in available_image_models(include_hidden=True) if item["id"] == img_service), None)
         if not model_meta:
             return web.json_response({"ok": False, "error": f"Неизвестная модель: {img_service}"}, status=400)
         if _source_image_references_from_task_payload(source_task) and not references:
@@ -5676,7 +5681,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             )
 
         model_meta = next(
-            (item for item in available_image_models() if item["id"] == img_service), None
+            (item for item in available_image_models(include_hidden=True) if item["id"] == img_service), None
         )
         if not model_meta:
             return web.json_response(

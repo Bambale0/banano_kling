@@ -786,9 +786,9 @@ def get_image_model_selection_keyboard(
         ("wan_27", "model_wan_27", "🧪 Wan 2.7 Pro", preset_manager.get_generation_cost("wan_27")),
         ("flux_pro", "model_flux_pro", "🧩 GPT Image 2", preset_manager.get_generation_cost("flux_pro")),
     ]
-    from bot.services.nano_banana_3_settings import public_enabled
+    from bot.services.nano_banana_3_settings import image_ui_enabled
 
-    if public_enabled():
+    if image_ui_enabled():
         from bot.creator_tariff import resolve_image_unit_cost
 
         model_rows.insert(0, ("banana_3", "model_banana_3", "🍌 Nano Banana 3",

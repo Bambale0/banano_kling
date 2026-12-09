@@ -130,20 +130,21 @@ def _patched_image_prices_keyboard() -> types.InlineKeyboardMarkup:
         text="Seedream 5 Pro • Basic / High",
         callback_data="admin_seedream_quality_prices",
     ))
-    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
 
-    for quality, key in QUALITY_PRICE_KEYS.items():
-        value = image_models.get(key)
-        price_label = f"{value:g}🍌" if type(value) in (int, float) and 0 < value < float("inf") else "не задана"
+    if image_ui_enabled():
+        for quality, key in QUALITY_PRICE_KEYS.items():
+            value = image_models.get(key)
+            price_label = f"{value:g}🍌" if type(value) in (int, float) and 0 < value < float("inf") else "не задана"
+            buttons.append(types.InlineKeyboardButton(
+                text=f"Nano Banana 3 · {quality} • {price_label}",
+                callback_data=f"admin_price_image_{key}",
+            ))
+        enabled = preset_manager.get_price_config().get("nano_banana_3", {}).get("enabled") is True
         buttons.append(types.InlineKeyboardButton(
-            text=f"Nano Banana 3 · {quality} • {price_label}",
-            callback_data=f"admin_price_image_{key}",
+            text="Выключить Nano Banana 3" if enabled else "Включить Nano Banana 3",
+            callback_data="admin_nb3_toggle",
         ))
-    enabled = preset_manager.get_price_config().get("nano_banana_3", {}).get("enabled") is True
-    buttons.append(types.InlineKeyboardButton(
-        text="Выключить Nano Banana 3" if enabled else "Включить Nano Banana 3",
-        callback_data="admin_nb3_toggle",
-    ))
     for key, value in image_models.items():
         if key in (*_BANANA_MODEL_KEYS, "seedream_5_pro", *QUALITY_PRICE_KEYS.values()):
             continue

@@ -2015,6 +2015,8 @@ async def _restore_image_task_to_state(
     except Exception:
         return False, "Данные исходной задачи повреждены."
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     img_service = request_data.get("img_service", task.model or "banana_pro")
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     if getattr(task, "source_feed_gen_id", None):
@@ -2706,6 +2708,24 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
     )
 
 
+def _nano_3_hidden_in_ui(model: str | None) -> bool:
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    return model_hidden_in_ui(model)
+
+
+async def _show_hidden_image_model_notice(message_or_callback) -> None:
+    text = "Эта фото-модель скрыта. Выберите другую модель."
+    if isinstance(message_or_callback, types.CallbackQuery):
+        if message_or_callback.message:
+            try:
+                await message_or_callback.message.edit_text(text, reply_markup=get_main_menu_button_keyboard())
+            except TelegramBadRequest:
+                pass
+    else:
+        await message_or_callback.answer(text, reply_markup=get_main_menu_button_keyboard())
+
+
 async def _show_repeat_image_screen(
     message_or_callback,
     state: FSMContext,
@@ -2713,6 +2733,9 @@ async def _show_repeat_image_screen(
     edit: bool = False,
 ) -> None:
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     task_id = str(data.get("repeat_source_task_id") or "")
     actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
     if actor_id is not None and task_id:
@@ -2763,6 +2786,8 @@ async def _ensure_repeat_image_state(
     task_id: str,
 ) -> tuple[bool, str | None]:
     task_id, task = await _resolve_repeat_image_task(task_id)
+    if _nano_3_hidden_in_ui(getattr(task, "model", None)):
+        return False, "Эта фото-модель скрыта. Выберите другую модель."
     data = await state.get_data()
     if data.get("repeat_source_task_id") == task_id:
         return True, None
@@ -2938,6 +2963,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     data = await state.get_data()
     state_matches_repeat = data.get("repeat_source_task_id") == task_id
@@ -3198,6 +3226,9 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
     if generation_has_private_recipe(task):
         restored, error = await _restore_image_task_to_state(
@@ -3281,6 +3312,9 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
         return
 
+    if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
+        await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
+        return
     user = await get_or_create_user(callback.from_user.id)
 
     if generation_has_private_recipe(task):
@@ -3627,9 +3661,9 @@ async def show_main_img_banana_2(callback: types.CallbackQuery, state: FSMContex
 
 @router.callback_query(F.data == "main_img_banana_3")
 async def show_main_img_banana_3(callback: types.CallbackQuery, state: FSMContext):
-    from bot.services.nano_banana_3_settings import public_enabled
+    from bot.services.nano_banana_3_settings import image_ui_enabled
 
-    if not public_enabled():
+    if not image_ui_enabled():
         await callback.answer("Модель пока недоступна.", show_alert=True)
         return
     await state.set_data({
@@ -4691,6 +4725,9 @@ async def _show_image_references_screen(
     current_count: int = 0,
 ):
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     current_service = data.get("img_service", "banana_pro")
     user_id = (
         message_or_callback.from_user.id
@@ -4772,6 +4809,9 @@ async def _show_image_creation_screen(
     intro_text: str = "",
 ):
     data = await state.get_data()
+    if _nano_3_hidden_in_ui(data.get("img_service")):
+        await _show_hidden_image_model_notice(message_or_callback)
+        return
     user_id = (
         message_or_callback.from_user.id
         if hasattr(message_or_callback, "from_user")
@@ -6172,9 +6212,9 @@ async def handle_model_banana_2(callback: types.CallbackQuery, state: FSMContext
 
 @router.callback_query(F.data == "model_banana_3")
 async def handle_model_banana_3(callback: types.CallbackQuery, state: FSMContext):
-    from bot.services.nano_banana_3_settings import public_enabled
+    from bot.services.nano_banana_3_settings import image_ui_enabled
 
-    if not public_enabled():
+    if not image_ui_enabled():
         await callback.answer("Модель пока недоступна.", show_alert=True)
         return
     await state.update_data(img_service="banana_3", img_ratio="1:1", img_quality="2K")
@@ -9443,12 +9483,9 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
         )
         return
 
-    if img_service == "banana_3":
-        from bot.services.nano_banana_3_settings import public_enabled
-
-        if not public_enabled():
-            await message.answer("Модель пока недоступна.")
-            return
+    if _nano_3_hidden_in_ui(img_service):
+        await _show_hidden_image_model_notice(message)
+        return
     user = await get_or_create_user(message.from_user.id)
     tariff = await get_actor_tariff(message.from_user.id)
     try:

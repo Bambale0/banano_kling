@@ -101,7 +101,7 @@ def test_admin_upload_button_is_added_once_near_top() -> None:
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_text_upload_model_keyboard_uses_canonical_image_models(monkeypatch, enabled) -> None:
+def test_text_upload_model_keyboard_keeps_hidden_model_out_for_both_execution_settings(monkeypatch, enabled) -> None:
     monkeypatch.setattr("bot.services.nano_banana_3_settings.public_enabled", lambda: enabled)
     keyboard = _trend_model_keyboard()
     callbacks = [
@@ -113,9 +113,9 @@ def test_text_upload_model_keyboard_uses_canonical_image_models(monkeypatch, ena
 
     assert callbacks == [
         f"trend_model:{model_id}" for model_id, _ in TREND_IMAGE_MODELS
-        if enabled or model_id != "banana_3"
+        if model_id != "banana_3"
     ]
-    assert ("trend_model:banana_3" in callbacks) is enabled
+    assert "trend_model:banana_3" not in callbacks
     assert "trend_model:nanobanana" not in callbacks
     assert keyboard.inline_keyboard[-1][0].callback_data == "trend_add_cancel"
 

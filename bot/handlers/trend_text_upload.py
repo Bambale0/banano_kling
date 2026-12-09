@@ -97,10 +97,10 @@ def _description_keyboard() -> InlineKeyboardMarkup:
 def _trend_model_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     current: list[InlineKeyboardButton] = []
-    from bot.services.nano_banana_3_settings import public_enabled
+    from bot.services.nano_banana_3_settings import image_ui_enabled
 
     for model_id, label in TREND_IMAGE_MODELS:
-        if model_id == "banana_3" and not public_enabled():
+        if model_id == "banana_3" and not image_ui_enabled():
             continue
         current.append(
             InlineKeyboardButton(
@@ -419,9 +419,9 @@ async def select_trend_model(
         return
 
     if model_id == "banana_3":
-        from bot.services.nano_banana_3_settings import public_enabled
+        from bot.services.nano_banana_3_settings import image_ui_enabled
 
-        if not public_enabled():
+        if not image_ui_enabled():
             await callback.answer("Модель пока недоступна", show_alert=True)
             return
 
@@ -510,6 +510,14 @@ async def publish_trend_from_text_bot(
         return
 
     data = await state.get_data()
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    if model_hidden_in_ui(data.get("model")):
+        await state.set_state(TrendTextUploadStates.waiting_model)
+        await callback.answer("Модель скрыта. Выберите другую модель.", show_alert=True)
+        if callback.message:
+            await callback.message.answer("Выберите фото-модель:", reply_markup=_trend_model_keyboard())
+        return
     required = ("title", "model", "preview_url", "prompt_text")
     if any(not str(data.get(key) or "").strip() for key in required):
         await callback.answer(

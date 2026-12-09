@@ -7,6 +7,7 @@ from bot.services.preset_manager import preset_manager
 
 MODEL = "banana_3"
 QUALITY_PRICE_KEYS = {"1K": "banana_3_1k", "2K": "banana_3_2k", "4K": "banana_3_4k"}
+_HIDDEN_FROM_UI = frozenset({MODEL})
 
 
 def quality_prices() -> dict[str, float]:
@@ -37,6 +38,15 @@ def public_enabled() -> bool:
         )
     except (AttributeError, TypeError, ValueError):
         return False
+
+
+def image_ui_enabled() -> bool:
+    """Keep the persisted execution setting independent of UI exposure."""
+    return MODEL not in _HIDDEN_FROM_UI and public_enabled()
+
+
+def model_hidden_in_ui(model: str | None) -> bool:
+    return model in {MODEL, "nano-banana-3"} and not image_ui_enabled()
 
 
 def image_metadata() -> dict:

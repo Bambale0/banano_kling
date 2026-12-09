@@ -1,4 +1,5 @@
 """Public product contract for independent pricing and rollout."""
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -74,24 +75,68 @@ async def test_web_recovery_uses_existing_native_id(monkeypatch):
     release.assert_not_awaited()
 
 
-def test_catalog_keyboard_and_independent_prices(monkeypatch):
-    from bot import miniapp
-    from bot.keyboards import (
-        get_create_image_keyboard,
-        get_image_model_selection_keyboard,
-    )
+def test_model_hidden_in_user_catalog_without_removing_execution_metadata(monkeypatch):
+    from bot import miniapp, web_generation
+    from bot.keyboards import get_image_model_selection_keyboard
 
     monkeypatch.setattr(settings, "public_enabled", lambda: True)
     monkeypatch.setattr(settings, "quality_prices", lambda: {"1K": 3, "2K": 4, "4K": 5})
-    meta = next(row for row in miniapp.available_image_models() if row["id"] == "banana_3")
+    assert settings.public_enabled()
+    assert not settings.image_ui_enabled()
+    assert all(row["id"] != "banana_3" for row in miniapp.available_image_models())
+    assert all(row["id"] != "banana_3" for row in web_generation._models())
+    kind, meta = web_generation._model_meta("banana_3")
+    assert kind == "image"
     assert len(meta["ratios"]) == 14
     assert meta["max_references"] == 14
     assert meta["quality_costs"] == {"1K": 3, "2K": 4, "4K": 5}
     keyboard = get_image_model_selection_keyboard()
-    assert any(btn.callback_data == "model_banana_3" for row in keyboard.inline_keyboard for btn in row)
-    creation = get_create_image_keyboard(current_service="banana_3", img_quality="4K")
-    callbacks = {btn.callback_data for row in creation.inline_keyboard for btn in row}
-    assert {"img_ratio_1_8", "img_ratio_8_1", "img_quality_4k"} <= callbacks
+    assert all(btn.callback_data != "model_banana_3" for row in keyboard.inline_keyboard for btn in row)
+    assert any(btn.callback_data == "model_banana_2" for row in keyboard.inline_keyboard for btn in row)
+
+
+@pytest.mark.asyncio
+async def test_hidden_admin_price_controls_and_stale_callbacks_preserve_rates(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import (
+        admin,
+        banana_resolution_pricing_compat,
+        creator_tariff_admin,
+    )
+
+    monkeypatch.setattr(admin, "is_admin", lambda actor: True)
+    monkeypatch.setattr(banana_resolution_pricing_compat, "_admin_module", admin)
+    monkeypatch.setattr(admin, "_read_price_config", lambda: pytest.fail("hidden toggle read config"))
+    for markup in (
+        admin._admin_image_prices_keyboard(),
+        banana_resolution_pricing_compat._patched_image_prices_keyboard(),
+    ):
+        callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
+        assert "admin_nb3_toggle" not in callbacks
+        assert not any(value.startswith("admin_price_image_banana_3_") for value in callbacks)
+    assert creator_tariff_admin._editable_qualities({
+        "required_qualities": {},
+        "image_qualities": {"banana_3": ["1K"], "banana_2": ["1K"]},
+    })["banana_2"] == ["1K"]
+    assert "banana_3" not in creator_tariff_admin._editable_qualities({
+        "required_qualities": {}, "image_qualities": {"banana_3": ["1K"]},
+    })
+    response = AsyncMock()
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=1), data="admin_price_image_banana_3_4k", answer=response,
+    )
+    state = AsyncMock()
+    await admin.admin_price_image(callback, state)
+    await admin.admin_nb3_toggle(callback)
+    assert response.await_count == 2
+    state.set_state.assert_not_awaited()
+    state.get_data.return_value = {"price_target": "image", "price_key": "banana_3_4k"}
+    await admin.admin_process_price_value(
+        SimpleNamespace(from_user=callback.from_user, text="99", answer=response), state,
+    )
+    state.clear.assert_awaited_once()
+    assert response.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -135,3 +180,181 @@ async def test_real_task_persists_native_intent_and_all_references(monkeypatch):
     metadata = json.loads(task.request_data)
     assert metadata["reference_images"] == refs
     assert metadata["img_quality"] == "4K"
+
+
+@pytest.mark.asyncio
+async def test_stale_telegram_repeat_actions_are_rejected_before_billing(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import generation
+
+    task = SimpleNamespace(type="image", model="banana_3", request_data="{}")
+    monkeypatch.setattr(generation, "_resolve_repeat_image_task", AsyncMock(return_value=("task", task)))
+    wallet = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(generation, "get_or_create_user", wallet)
+    monkeypatch.setattr(generation, "_start_image_generation_task", submit)
+
+    for prefix, handler in (
+        ("repeat_run_", generation.run_repeat_image_generation),
+        ("repeat_result_", generation.quick_repeat_image_result),
+        ("repeat_run_confirm_", generation.quick_repeat_image_confirm),
+    ):
+        reply = AsyncMock()
+        await handler(SimpleNamespace(data=prefix + "task", answer=reply), AsyncMock())
+        reply.assert_awaited_once()
+        assert "скрыта" in reply.await_args.args[0]
+    wallet.assert_not_awaited()
+    submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_name", ["miniapp_generate_image", "miniapp_feed_remix"])
+async def test_hidden_image_still_reaches_direct_backend_price_without_charge(monkeypatch, route_name):
+    from types import SimpleNamespace
+
+    from bot import miniapp, trend_task_privacy
+
+    monkeypatch.setattr(settings, "public_enabled", lambda: True)
+    monkeypatch.setattr(settings, "quality_prices", lambda: {"1K": 2, "2K": 2, "4K": 3})
+    monkeypatch.setattr(miniapp.config, "is_admin", lambda actor: False)
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(123, {
+        "user": SimpleNamespace(id=1, credits=0),
+    })))
+    quote = AsyncMock(return_value=3)
+    wallet = AsyncMock(return_value=False)
+    debit = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(miniapp, "_resolve_actor_image_unit_cost", quote)
+    monkeypatch.setattr(miniapp, "check_can_afford", wallet)
+    monkeypatch.setattr(miniapp, "deduct_credits", debit)
+    monkeypatch.setattr(miniapp, "_start_image_generation_task_lazy", submit)
+    data = {"init_data": "fixture", "img_service": "banana_3", "img_quality": "4K",
+            "img_ratio": "1:1", "prompt": "Synthetic prompt", "gen_id": 42}
+    request = SimpleNamespace(app={}, json=AsyncMock(return_value=data))
+    if route_name == "miniapp_feed_remix":
+        monkeypatch.setattr(miniapp, "_miniapp_payload", AsyncMock(return_value=data))
+        monkeypatch.setattr(miniapp, "_get_feed_remix_source_card", AsyncMock(return_value={
+            "id": 42, "gen_type": "image", "model": "banana_3",
+        }))
+        payload = {"prompt": "Synthetic source"}
+        monkeypatch.setattr(miniapp, "get_generation_task_payload", AsyncMock(return_value=payload))
+        monkeypatch.setattr(trend_task_privacy, "recipe_privacy_rows", AsyncMock(return_value=[payload]))
+        monkeypatch.setattr(miniapp, "_merge_remix_image_references", lambda *args: ([], 0))
+        monkeypatch.setattr(miniapp, "_filter_foreign_feed_source_references", lambda *args, **kwargs: [])
+        monkeypatch.setattr(miniapp, "_merge_private_repeat_references", lambda *args: [])
+        monkeypatch.setattr(miniapp, "_repeat_personalized_source_prompt", AsyncMock(return_value="Synthetic source"))
+    response = await getattr(miniapp, route_name)(request)
+    assert response.status == 400
+    assert "Недостаточно бананов" in json.loads(response.text)["error"]
+    assert quote.await_args.args[:3] == (123, "banana_3", "4K")
+    wallet.assert_awaited_once()
+    debit.assert_not_awaited()
+    submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stale_creator_confirmation_cannot_change_hidden_prices(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import creator_tariff_admin as admin
+
+    persisted = {"image_models": {"banana_3": {"quality_costs": {"4K": 3}}}}
+    state = AsyncMock()
+    state.get_state.return_value = admin.CreatorTariffAdminStates.confirmation.state
+    monkeypatch.setattr(admin, "_raw_tariff", lambda: persisted)
+    save = AsyncMock()
+    monkeypatch.setattr(admin, "save_creator_tariff_config", save)
+    monkeypatch.setattr(admin, "_home", AsyncMock())
+    callback = SimpleNamespace(from_user=SimpleNamespace(id=1))
+    pending = {"kind": "config", "fingerprint": "fixture", "candidate": {
+        "image_models": {"banana_3": {"quality_costs": {"4K": 999}}},
+    }}
+    with pytest.raises(ValueError, match="скрыта"):
+        await admin._handle_callback(callback, state, {"creator_pending": pending}, ["creator", "confirm", "t"])
+    save.assert_not_awaited()
+    pending["candidate"] = {**persisted, "enabled": False}
+    await admin._handle_callback(callback, state, {"creator_pending": pending}, ["creator", "confirm", "t"])
+    save.assert_awaited_once_with(1, pending["candidate"], expected_fingerprint="fixture")
+
+
+@pytest.mark.asyncio
+async def test_stale_trend_publish_requires_other_model_without_database_write(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import trend_text_upload as upload
+
+    monkeypatch.setattr(upload, "_is_admin_user", lambda actor: True)
+    user = AsyncMock()
+    create = AsyncMock()
+    monkeypatch.setattr(upload.database, "get_or_create_user", user)
+    monkeypatch.setattr(upload.database, "create_prompt", create)
+    mock_reply = AsyncMock()
+    state = AsyncMock()
+    state.get_data.return_value = {"model": "banana_3", "title": "fixture"}
+    callback = SimpleNamespace(from_user=SimpleNamespace(id=1), message=None, answer=mock_reply)
+    await upload.publish_trend_from_text_bot(callback, state)
+    user.assert_not_awaited()
+    create.assert_not_awaited()
+    state.set_state.assert_awaited_once_with(upload.TrendTextUploadStates.waiting_model)
+    assert "другую модель" in mock_reply.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_feed_and_profile_keep_historic_actions_but_remove_hidden_repeat(monkeypatch):
+    from bot.handlers import common
+
+    monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="FixtureBot"))
+    card = {"id": 1, "task_id": "fixture", "gen_type": "image", "model": "banana_3"}
+    for profile in (None, "ABC"):
+        kwargs = {
+            "bot": object(), "index": 0, "total": 1, "photo_index": 0, "photos_count": 1,
+            "source_code": "a", "profile_code": profile,
+        }
+        hidden = await common._build_feed_keyboard(card=card, **kwargs)
+        ordinary = await common._build_feed_keyboard(card={**card, "model": "banana_2"}, **kwargs)
+        other_actions = {b.text for row in ordinary.inline_keyboard for b in row if "Повторить" not in b.text}
+        hidden_actions = {b.text for row in hidden.inline_keyboard for b in row}
+        assert hidden_actions == other_actions
+        assert any("Повторить" in b.text for row in ordinary.inline_keyboard for b in row)
+
+
+@pytest.mark.asyncio
+async def test_admin_and_creator_price_pages_render_without_hidden_nano3_controls(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import (
+        admin,
+        banana_resolution_pricing_compat,
+        creator_tariff_admin,
+    )
+
+    monkeypatch.setattr(admin, "is_admin", lambda actor: True)
+    monkeypatch.setattr(banana_resolution_pricing_compat, "_admin_module", admin)
+    monkeypatch.setattr(admin, "_admin_image_prices_keyboard",
+                        banana_resolution_pricing_compat._patched_image_prices_keyboard)
+    edit = AsyncMock()
+    callback = SimpleNamespace(from_user=SimpleNamespace(id=1), message=SimpleNamespace(edit_text=edit), answer=AsyncMock())
+    await admin.admin_prices_images(callback)
+    html = edit.await_args.args[0]
+    buttons = edit.await_args.kwargs["reply_markup"].inline_keyboard
+    assert "Цены на фото" in html
+    assert "Nano Banana 3" not in html
+    assert all("Nano Banana 3" not in button.text for row in buttons for button in row)
+    assert any("Nano Banana Pro / 2.1" in button.text for row in buttons for button in row)
+
+    monkeypatch.setattr(creator_tariff_admin, "_raw_tariff", dict)
+    monkeypatch.setattr(creator_tariff_admin, "_screen", AsyncMock(return_value="fixture"))
+    present = AsyncMock()
+    monkeypatch.setattr(creator_tariff_admin, "_present", present)
+    monkeypatch.setattr(creator_tariff_admin, "creator_tariff_status", lambda: {
+        "enabled": True, "configured": True, "required_qualities": {}, "video_models": {},
+        "image_qualities": {"banana_2": ["1K"], "banana_3": ["1K", "2K", "4K"]},
+        "image_models": {"banana_2": {"quality_costs": {"1K": 2}}},
+    })
+    await creator_tariff_admin._prices(callback, AsyncMock())
+    _, creator_html, creator_buttons = present.await_args.args
+    assert "Цены креатора" in creator_html
+    assert "Nano Banana 3" not in creator_html
+    assert all("Nano Banana 3" not in button.text for row in creator_buttons for button in row)
+    assert any("Nano Banana 2" in button.text for row in creator_buttons for button in row)

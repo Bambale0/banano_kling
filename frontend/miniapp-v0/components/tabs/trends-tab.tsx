@@ -1,5 +1,7 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { ChristmasBow } from '../christmas-theme'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
@@ -424,6 +426,7 @@ export function TrendsTab() {
   }
 
   const openEditTrend = (trend: PromptItem) => {
+    if (isHiddenImageModel(trend.generation_settings?.model || trend.model)) return
     editUploadAttemptRef.current += 1
     editUploadAbort.current?.abort()
     setRetryEditPreviewFile(null)
@@ -435,6 +438,7 @@ export function TrendsTab() {
   }
 
   const applyTrend = (trend: PromptItem) => {
+    if (isHiddenImageModel(trend.generation_settings?.model || trend.model)) return
     const recipeId = trend.generation_settings?.genjutsu_recipe_id
     if (recipeId) {
       openGenjutsu({ recipe_id: recipeId })
@@ -980,10 +984,10 @@ export function TrendsTab() {
                   <div><h4 className="line-clamp-2 text-sm font-semibold text-foreground">{trend.title}</h4>{trendCardDescription(trend) ? <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{trendCardDescription(trend)}</p> : null}</div>
                   {isAdmin && Number.isSafeInteger(trend.successful_runs_count) && (trend.successful_runs_count ?? -1) >= 0 ? <p className="text-xs" aria-label={'Успешных повторов: ' + trend.successful_runs_count}>✅ Успешных повторов: {trend.successful_runs_count}</p> : null}
                   <div className="truncate rounded-lg bg-secondary/55 px-2 py-1.5 text-[10px] text-muted-foreground">{modelLabel || trend.model}</div>
-                  <Button type="button" size="sm" className="w-full bg-gold text-primary-foreground hover:bg-gold/90" onClick={() => applyTrend(trend)}><Repeat2 className="h-3.5 w-3.5" />{repeatPrice ? 'Повторить · ' + repeatPrice : 'Повторить'}</Button>
+                  {!isHiddenImageModel(trend.generation_settings?.model || trend.model) && <Button type="button" size="sm" className="w-full bg-gold text-primary-foreground hover:bg-gold/90" onClick={() => applyTrend(trend)}><Repeat2 className="h-3.5 w-3.5" />{repeatPrice ? 'Повторить · ' + repeatPrice : 'Повторить'}</Button>}
                   <div className={isAdmin ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2' : 'grid'}>
                     <Button type="button" size="sm" variant="secondary" onClick={() => openShareLink(trend)}>{copiedId === trend.id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{copiedId === trend.id ? 'Скопировано' : 'Ссылка'}</Button>
-                    {isAdmin ? <Button type="button" variant="secondary" size="sm" className="min-w-0 px-2 text-xs" onClick={() => openEditTrend(trend)} aria-label="Редактировать тренд"><Pencil className="h-3.5 w-3.5" /><span className="truncate">Редактировать</span></Button> : null}
+                    {isAdmin && !isHiddenImageModel(trend.generation_settings?.model || trend.model) ? <Button type="button" variant="secondary" size="sm" className="min-w-0 px-2 text-xs" onClick={() => openEditTrend(trend)} aria-label="Редактировать тренд"><Pencil className="h-3.5 w-3.5" /><span className="truncate">Редактировать</span></Button> : null}
                     {isAdmin ? <Button type="button" variant="secondary" size="icon" onClick={() => void handleRemove(trend)} disabled={removingId === trend.id} aria-label="Убрать тренд">{removingId === trend.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}</Button> : null}
                   </div>
                 </div>
@@ -1537,7 +1541,7 @@ export function TrendsTab() {
 
       <TrendRunnerDialog
         trend={trendToRun}
-        open={Boolean(trendToRun)}
+        open={Boolean(trendToRun && !isHiddenImageModel(trendToRun.generation_settings?.model || trendToRun.model))}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setTrendToRun(null)
         }}
