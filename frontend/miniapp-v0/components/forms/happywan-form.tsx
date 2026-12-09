@@ -193,7 +193,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     } finally { setSending(false); lock.current = false }
   }
   const mediaProps = {
-    disabled: locked, resetKey: recipe.scenario, blockFailedUploads: true, allowImport: !draftOnly && !repeat,
+    disabled: locked, resetKey: recipe.scenario, blockFailedUploads: true, resumeOnTimeout: true, allowImport: !draftOnly && !repeat,
     onBusy, onUploadIssue, onError: setError,
   }
   if (repeat && !plan) return <section className={CARD}>

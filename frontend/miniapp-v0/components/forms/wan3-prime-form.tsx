@@ -10,7 +10,7 @@ import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-pers
 import { normalizeWan3ImageForRetry, Wan3ImagePreparationError } from '@/lib/wan3-image-normalize'
 import {
   fetchWan3PrimeOwnerRecipe, fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateWan3Prime, importWan3PrimeReference,
-  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, wan3SafeError, Wan3ImageReadError, Wan3PrimeApiError,
+  quoteWan3Prime, prepareWan3Image, uploadWan3PrimeReference, discardResumableWanReference, wan3SafeError, Wan3ImageReadError, Wan3PrimeApiError,
   type Wan3PrimeGenerateRequest, type Wan3PrimeGenerateResponse,
   type Wan3PrimeQuoteResponse, type Wan3PrimeRecipe, type Wan3PrimeScenario,
   type Wan3PrimeUploadKind, type Wan3PrimeRepeatPlan, type Wan3PrimeRepeatSlot,
@@ -72,11 +72,19 @@ function recipeIssue(recipe: Wan3PrimeRecipe): string | null {
 interface MediaFieldProps {
   title: string; label: string; prefix: string; kind: Wan3PrimeUploadKind | 'link'; values: string[]
   limit: number; offset?: number; disabled?: boolean; hint?: string; resetKey: string; resetRecipe?: Wan3PrimeRecipe | null
-  allowImport?: boolean; blockFailedUploads?: boolean
+  allowImport?: boolean; blockFailedUploads?: boolean; resumeOnTimeout?: boolean
   onUploadIssue: (fieldId: string, blocked: boolean) => void
   onChange: (values: string[]) => void; onBusy: (delta: number) => void; onError: (message: string) => void
 }
-export function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
+function discardPausedReferences(files: File[]): void {
+  for (const file of files) {
+    // Cleanup can overlap an in-flight abort or a navigation. The client
+    // releases only the matching signed owner's upload; server expiry remains.
+    void discardResumableWanReference(file).catch(() => {})
+  }
+}
+
+export function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, resumeOnTimeout = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
   const fieldId = useId()
   const [external, setExternal] = useState('')
   const [names, setNames] = useState<Record<string, string>>({})
@@ -89,11 +97,21 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
   const input = useRef<HTMLInputElement | null>(null)
   const lock = useRef(false)
   const active = useRef<AbortController | null>(null)
+  const pausedFiles = useRef<File[]>([])
+  const lifecycleEpoch = useRef(0)
   useEffect(() => {
     setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); setProgress(''); setExternal(''); onUploadIssue(fieldId, false)
-    return () => { const previous = active.current; active.current = null; previous?.abort() }
-  }, [resetKey, resetRecipe, fieldId, onUploadIssue])
+    return () => {
+      lifecycleEpoch.current += 1
+      const previous = active.current; active.current = null; previous?.abort()
+      if (resumeOnTimeout) discardPausedReferences(pausedFiles.current)
+      pausedFiles.current = []
+    }
+  }, [resetKey, resetRecipe, fieldId, onUploadIssue, resumeOnTimeout])
   const fail = (message: string) => { onUploadIssue(fieldId, true); setFieldError(message); onError(message) }
+  const uploadReference: typeof uploadWan3PrimeReference = resumeOnTimeout
+    ? (fileKind, file, signal, progress) => uploadWan3PrimeReference(fileKind, file, signal, progress, { resumeOnTimeout: true })
+    : uploadWan3PrimeReference
   const upload = async (files: File[], retry = false) => {
     if (!files.length || lock.current || disabled || (blockFailedUploads && retryFiles.length > 0 && !retry)) return
     if (files.length + values.length > limit) { setRetryFiles([]); fail(`Можно добавить максимум ${limit}. Выбранные файлы не загружены.`); return }
@@ -122,7 +140,7 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
         }
         let stored
         try {
-          stored = await uploadWan3PrimeReference(kind as Wan3PrimeUploadKind, file, controller.signal, progress)
+          stored = await uploadReference(kind as Wan3PrimeUploadKind, file, controller.signal, progress)
         } catch (error) {
           // If complete rejected the original photo, releaseUpload has already
           // cancelled its owned session. Retry once using a local JPEG export.
@@ -131,21 +149,26 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
           setProgress('Подготавливаю совместимый JPEG из ' + caption + '…')
           const normalized = await normalizeWan3ImageForRetry(file, controller.signal)
           if (controller.signal.aborted || active.current !== controller) return
-          stored = await uploadWan3PrimeReference('image', normalized, controller.signal, progress)
+          if (resumeOnTimeout) files[index] = normalized
+          stored = await uploadReference('image', normalized, controller.signal, progress)
         }
         if (controller.signal.aborted || active.current !== controller) return
         next = [...next, stored.url]
         setNames(old => ({ ...old, [stored.url]: file.name }))
         onChange(next)
       }
+      pausedFiles.current = []
       if (input.current) input.current.value = ''
     } catch (error) {
+      const remaining = files.slice(index)
       if (active.current === controller) {
         if (preparing) controller.abort()
         const unreadablePickerFile = kind === 'image' && error instanceof Wan3ImageReadError
         // Retrying an expired iOS picker handle cannot work. Require a new
         // selection rather than retaining the inaccessible original File.
-        setRetryFiles(unreadablePickerFile ? [] : files.slice(index))
+        const retryable = unreadablePickerFile ? [] : remaining
+        if (resumeOnTimeout) pausedFiles.current = retryable
+        setRetryFiles(retryable)
         setNeedsFreshImage(unreadablePickerFile)
         if (unreadablePickerFile && input.current) input.current.value = ''
         const imageRejected = kind === 'image' && (
@@ -156,8 +179,22 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
           ? 'Фото не прошло проверку даже после преобразования. Сохраните его как обычный JPEG или PNG и попробуйте снова.'
           : wan3SafeError(error, 'Не удалось загрузить файл. Повторите загрузку.')
         fail((preparing ? 'Выбранные фото' : '«' + files[index].name + '»') + ': ' + reason)
-      }
+      } else if (resumeOnTimeout) discardPausedReferences(remaining)
     } finally { if (active.current === controller) { active.current = null; setProgress('') }; lock.current = false; onBusy(-1) }
+  }
+  const discardFailed = async () => {
+    if (lock.current || disabled) return
+    const epoch = lifecycleEpoch.current
+    lock.current = true
+    if (resumeOnTimeout) onBusy(1)
+    try {
+      if (resumeOnTimeout) for (const file of retryFiles) await discardResumableWanReference(file)
+      if (lifecycleEpoch.current !== epoch) return
+      pausedFiles.current = []
+      setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
+    } catch (error) {
+      if (lifecycleEpoch.current === epoch) fail(wan3SafeError(error, 'Не удалось отменить незавершённую загрузку.'))
+    } finally { lock.current = false; if (resumeOnTimeout) onBusy(-1) }
   }
   const importUrl = async () => {
     if (lock.current || disabled || !external.trim()) return
@@ -196,9 +233,7 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
     {fieldError ? <p role="alert" className="break-words text-xs text-destructive">{fieldError}</p> : null}
     {needsFreshImage ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => input.current?.click()}>Выбрать фото заново</Button> : null}
     {retryFiles.length ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { void upload(retryFiles, true) }}>Повторить загрузку</Button> : null}
-    {blockFailedUploads && blocked ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
-      setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
-    }}>Удалить незагруженные файлы</Button> : null}
+    {blockFailedUploads && blocked ? <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { void discardFailed() }}>Удалить незагруженные файлы</Button> : null}
     {allowImport ? <details className="text-xs"><summary className="cursor-pointer py-1 text-muted-foreground">{kind === 'link' ? 'Добавить адрес страницы' : 'Импортировать по ссылке'}</summary>
       <div className="mt-2 flex min-w-0 gap-2"><Input aria-label={`Ссылка: ${title}`} value={external} onChange={e => setExternal(e.target.value)} placeholder="https://…" disabled={disabled} className="min-w-0 text-xs" />
         <Button type="button" variant="outline" size="sm" disabled={disabled || (blockFailedUploads && retryFiles.length > 0) || !external.trim()} onClick={() => { void importUrl() }}>Добавить</Button></div>
