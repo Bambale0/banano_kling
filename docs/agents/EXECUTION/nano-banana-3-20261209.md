@@ -17,3 +17,7 @@ Mocked provider contract tests: generation/edit paths, all qualities and ratios,
 - Wire Telegram FSM, Mini App and web catalog/forms with user-facing Russian copy.
 - Preserve model, references and quality in feed, trends, repeat, history and publication.
 - Full regression, browser E2E, CI, provider smoke, protected release and exact production SHA verification.
+
+## Slice 2
+Runtime-controlled independent ordinary price cells and Creator overlay; missing/invalid rates close the public catalog. Admin price screen and explicit availability toggle. Canonical model catalog, Telegram FSM and queue, native web submission/recovery, result polling/archive, feed filter, repeat quality, trend creation/run and UI selectors wired. Model availability observed in public Neironych /v1/models (read only). No production debit or configuration changes.
+Verification: 206 relevant existing and new tests passed, then 6/6 product-specific tests including real isolated DB task/intent persistence and fourteen ordered references. Independent browser reference count remains configurable; existing default cap 10, permitted upper bound raised to 14. Single output matches the existing standard generation product flow.

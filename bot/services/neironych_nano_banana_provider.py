@@ -207,3 +207,6 @@ class NeironychNanoBanana3Provider(NeironychNanoBananaProvider):
             return {"error": "provider_unavailable", "retryable": False,
                     "provider": "neironych", "provider_model": self.model}
         return result
+
+
+nano_banana_3_provider = NeironychNanoBanana3Provider()

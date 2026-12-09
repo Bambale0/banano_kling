@@ -912,6 +912,7 @@ def _get_task_model_label(model: str | None, task_type: str | None = None) -> st
         "banana_pro": "Banana Pro",
         "banana_2": "Banana 2.1",
         "banana_2_classic": "Banana 2",
+        "banana_3": "Nano Banana 3",
         "nano-banana-2-lite": "Nano Banana 2 Lite 🔥",
         "seedream_edit": "Seedream 4.5",
         "seedream_5_pro": "Seedream 5 Pro",
@@ -2112,7 +2113,12 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
         provider_model = str(
             request_data.get("provider_model") or getattr(task, "model", "") or ""
         ).strip().lower()
-        if provider_model == "nano-banana-pro":
+        if provider_model == "nano-banana-3":
+            from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
+
+            service = nano_banana_3_provider
+            service_name = "Nano Banana 3"
+        elif provider_model == "nano-banana-pro":
             service = nano_banana_pro_service
             service_name = "Nano Banana Pro"
         else:
@@ -2130,7 +2136,7 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
         if status == "completed":
             provider_name = str(request_data.get("provider") or "").strip().lower()
             provider_candidates = (
-                [getattr(service, "neironych_provider", None)]
+                [service if provider_model == "nano-banana-3" else getattr(service, "neironych_provider", None)]
                 if provider_name == "neironych"
                 else [
                     getattr(service, "primary_provider", None),
@@ -2197,7 +2203,7 @@ async def _poll_single_image_provider_task(bot_instance: Bot, task_row: dict[str
                 from bot.services.neironych_nano_banana_provider import native_client_id
                 from bot.web_media_delivery import archive_web_result
 
-                key = native_client_id(provider_task_id)
+                key = service.client_id(provider_task_id) if provider_model == "nano-banana-3" else native_client_id(provider_task_id)
                 if not key:
                     return
                 try:
