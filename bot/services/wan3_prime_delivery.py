@@ -85,16 +85,17 @@ def _receipt(message: Any, status: str = "delivered") -> DeliveryOutcome:
     return DeliveryOutcome("uncertain", error="missing_telegram_receipt")
 
 
-def _markup(task_id: str, url: str | None, *, preview: bool = False) -> InlineKeyboardMarkup:
+def _markup(task_id: str, url: str | None, *, preview: bool = False, completed: bool = False) -> InlineKeyboardMarkup:
     from bot.services.original_download import original_download_url
 
     rows = []
     if url and urlsplit(url).scheme in {"http", "https"}:
         rows.append([InlineKeyboardButton(text="📥 Скачать оригинал", url=original_download_url(url))])
-    if not preview:
-        rows.append([InlineKeyboardButton(text="🔁 Повторить / изменить", callback_data=f"wan3_recipe:{task_id}")])
-        if url:
-            rows.append([InlineKeyboardButton(text="🎞 В ленту", callback_data=f"feedpub_{task_id}")])
+    if not preview or completed:
+        prefix = "happywan_recipe" if preview else "wan3_recipe"
+        rows.append([InlineKeyboardButton(text="🔁 Повторить / изменить", callback_data=f"{prefix}:{task_id}")])
+    if not preview and url:
+        rows.append([InlineKeyboardButton(text="🎞 В ленту", callback_data=f"feedpub_{task_id}")])
     rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="back_main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -156,7 +157,7 @@ async def deliver_wan_result(bot: Any, record: dict[str, Any]) -> DeliveryOutcom
     seconds = record.get("result_seconds")
     if seconds is not None:
         caption += f"\nДлительность: <b>{float(seconds):g} с</b>"
-    markup = _markup(task_id, url, preview=preview)
+    markup = _markup(task_id, url, preview=preview, completed=record["status"] == "completed")
     kwargs = {"caption": caption, "parse_mode": "HTML", "reply_markup": markup}
     # Use the dimensions of the actual persisted video, not the requested ratio.
     video_kwargs = dict(kwargs)

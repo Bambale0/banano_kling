@@ -1559,5 +1559,19 @@ class Wan3PrimeLifecycle:
         return json.loads(row["raw_recipe"])
 
 
+    async def owner_completed_happywan_recipe(
+        self, actor: Wan3PrimeActor, internal_task_id: str,
+    ) -> dict[str, Any]:
+        from bot.services.happywan_preview import is_happywan_model, model_key
+
+        row = await self._intent(internal_task_id, user_id=actor.user_id)
+        if not row or row["status"] != "completed" or not is_happywan_model(row["provider_model"]):
+            raise Wan3PrimeLifecycleError("Task not found", status=404, code="not_found")
+        recipe = json.loads(row["raw_recipe"])
+        if model_key(recipe.get("model")) != model_key(row["provider_model"]):
+            raise Wan3PrimeLifecycleError("Task not found", status=404, code="not_found")
+        return recipe
+
+
 wan3_prime_lifecycle = Wan3PrimeLifecycle()
 

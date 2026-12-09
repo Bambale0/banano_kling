@@ -659,6 +659,10 @@ async def owner_telegram_wan3_prime_recipe(*, telegram_id: int, task_id: str) ->
     return await wan3_prime_lifecycle.owner_recipe(await _telegram_actor(telegram_id), task_id)
 
 
+async def owner_telegram_completed_happywan_recipe(*, telegram_id: int, task_id: str) -> dict:
+    return await wan3_prime_lifecycle.owner_completed_happywan_recipe(await _telegram_actor(telegram_id), task_id)
+
+
 async def store_telegram_wan3_prime_media(*, telegram_id: int, bot, file_id: str, filename: str, kind: str, declared_size: int | None) -> dict:
     import asyncio
     import io
