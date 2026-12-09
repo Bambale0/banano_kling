@@ -77,6 +77,16 @@ describe('PartnerApprovalSheet', () => {
     },
   )
 
+  it('keeps the conditions and support copy available before a support contact is provided', async () => {
+    mockedFetchPartnerOverview.mockResolvedValue(overview())
+    render(<PartnerApprovalSheet />)
+    const copy = await screen.findByText('Хотите увеличить процент? Напишите в поддержку. Каждую заявку рассматриваем индивидуально.')
+    expect(copy).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'поддержку' })).not.toBeInTheDocument()
+    expect(screen.getByText(/1 уровня: 30%/)).toBeVisible()
+    expect(screen.getByText(/2 уровня: 7%/)).toBeVisible()
+  })
+
   it('never falls back to a Telegram link or an untrusted URL for malformed platform referral', async () => {
     mockedFetchPartnerOverview.mockResolvedValue({
       ...overview(), referral_link: 'https://t.me/other_bot?startapp=bad_token',

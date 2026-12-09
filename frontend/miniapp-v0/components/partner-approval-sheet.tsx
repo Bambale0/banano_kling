@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { useApp } from '@/lib/app-context'
 import { fetchPartnerOverview, type PartnerQuery } from '@/lib/api'
 import { initialPartnerQuery, PartnerDashboardView } from '@/components/partner-dashboard-view'
+import { PartnerRateSupport } from '@/components/partner-rate-support'
 import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 
 type PartnerOverview = Awaited<ReturnType<typeof fetchPartnerOverview>>
@@ -173,6 +174,7 @@ function PartnerCabinet({
           {partner.level2_has_branch_overrides && (
             <p className="mt-1 text-muted-foreground">Для отдельных реферальных веток действуют индивидуальные ставки.</p>
           )}
+          <PartnerRateSupport />
         </div>
       )}
 

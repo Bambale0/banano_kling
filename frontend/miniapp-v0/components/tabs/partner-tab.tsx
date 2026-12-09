@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { BarChart3, BriefcaseBusiness, Coins, Copy, CreditCard, Info, Link2, Network, Percent, RefreshCw, Repeat2, ShoppingCart, Users, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { PartnerEventDetails } from '@/components/partner-event-details'
+import { PartnerRateSupport } from '@/components/partner-rate-support'
 import { executeMiniAppAction, fetchPartnerOverview, type PartnerDetail, type PartnerPeriod, type PartnerQuery } from '@/lib/api'
 import { webReferralFromPlatformLink } from '@/lib/web-public-links'
 
@@ -24,11 +26,6 @@ const initialQuery: PartnerQuery = { dashboard: true, detail: 'team', period: 'a
 const money = (value?: number | null) => typeof value === 'number' && Number.isFinite(value)
   ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(value) : '—'
 const count = (value?: number) => typeof value === 'number' ? value.toLocaleString('ru-RU') : '—'
-const stamp = (value?: string | null) => {
-  const d = value ? new Date(value) : null
-  return d && Number.isFinite(d.getTime()) ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Moscow' }).format(d) : 'Не зафиксирована'
-}
-const statusLabels: Record<string, string> = { requested: 'На рассмотрении', completed: 'Выплачено', approved: 'Одобрено', cancelled: 'Отменено' }
 const panel = 'min-w-0 rounded-[1.4rem] border border-gold/20 bg-card/60 p-4 sm:p-5'
 const activeClass = (active: boolean) => 'min-h-10 rounded-full border px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline focus-visible:outline-gold ' + (active ? 'border-gold/50 bg-gold text-primary-foreground' : 'border-border/65 bg-secondary/30 text-foreground hover:bg-secondary/60')
 
@@ -106,6 +103,7 @@ export function PartnerTab() {
     <div className="flex items-center justify-between gap-2"><span>С покупок 2 уровня:</span><strong className="text-xl text-gold">{typeof snapshot?.level2_percent === 'number' ? snapshot.level2_percent + '%' : '—'}</strong></div></div>
     {snapshot?.level2_has_branch_overrides && <p className="mt-3 text-xs text-muted-foreground">Для отдельных веток действуют индивидуальные ставки.</p>}
     <p className="mt-3 text-xs text-muted-foreground">Действующие ставки. Исторические начисления рассчитывались по условиям платежа.</p>
+    <PartnerRateSupport />
   </section>
   return <section aria-label="Полноценный партнёрский кабинет" className="min-w-0 space-y-4 px-3 pb-8 pt-4 sm:px-5 lg:px-6">
     <header className="flex items-start gap-3">
@@ -157,11 +155,25 @@ export function PartnerTab() {
             <h2 className="font-serif text-xl">{section === 'referrals' ? 'Моя команда' : section === 'repeats' ? 'Начисления за повторы' : 'История выплат'}</h2>
             {section !== 'withdrawals' && <div className="mt-3">{periodControl}</div>}
             {section === 'referrals' && <><div className="mt-3 flex flex-wrap gap-2">{([['team','Рефералы'],['payments','Покупки']] as const).map(([detail,label]) => <button key={detail} className={activeClass(query.detail === detail)} aria-pressed={query.detail === detail} onClick={() => update({ detail })}>{label}</button>)}{([1,2] as const).map(level => <button key={level} className={activeClass(query.level === level)} aria-pressed={query.level === level} onClick={() => update({ level })}>{level} линия</button>)}</div>
-            {query.detail === 'team' && <form className="mt-3 flex gap-2" onSubmit={event => {event.preventDefault(); update({search})}}><input aria-label="Поиск реферала" className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm" placeholder="Имя, username или номер" maxLength={80} value={search} onChange={event => setSearch(event.target.value)}/><Button type="submit" variant="outline">Найти</Button></form>}<p className="mt-2 text-xs text-muted-foreground">{query.detail === 'team' ? 'Текущая команда, подтверждённые покупки и сохранённые начисления за всё время.' : 'Подтверждённые покупки за выбранный период, включая старые операции без записи комиссии.'}</p></>}
+            {query.detail === 'team' && <form className="mt-3 flex gap-2" onSubmit={event => {event.preventDefault(); update({search})}}><input aria-label="Поиск реферала" className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm" placeholder="Имя, username или номер" maxLength={80} value={search} onChange={event => setSearch(event.target.value)}/><Button type="submit" variant="outline">Найти</Button></form>}<p className="mt-2 text-xs text-muted-foreground">{query.detail === 'team' ? 'Текущая команда, подтверждённые покупки и сохранённые начисления за всё время.' : 'Подтверждённые покупки за выбранный период. При наличии записи берём дату начисления комиссии, иначе дату счёта.'}</p></>}
             {section === 'repeats' && <p className="mt-3 text-sm">Повторов: <strong>{count(selected?.repeat_count)}</strong> · Доход: <strong className="text-gold">{money(selected?.repeat_rub)}</strong></p>}
             {stale ? <p className="py-5 text-sm text-muted-foreground">Ожидаем актуальные записи</p> : <div className="mt-3 divide-y divide-border/55">
               {!data?.entries.length && <p className="py-6 text-sm text-muted-foreground">Нет записей за выбранный период.</p>}
-              {data?.entries.map(entry => <div key={entry.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm"><div className="min-w-0 flex-1"><p className="break-words font-medium">{section === 'withdrawals' ? 'Заявка #' + entry.id : entry.name || 'Пользователь'}</p>{entry.username && <p className="break-all text-xs text-muted-foreground">@{entry.username}</p>}<p className="mt-1 text-xs text-muted-foreground">{query.detail === 'team' ? 'Привязка: ' + stamp(entry.joined_at) : stamp(entry.created_at)}</p>{query.detail === 'team' && <p className="text-xs text-muted-foreground">Покупок: {count(entry.payments)}{Boolean(entry.unrecorded_payments) && ` · Без записи комиссии: ${count(entry.unrecorded_payments)}`}</p>}{query.detail === 'payments' && <p className="text-xs text-muted-foreground">{entry.commission_recorded === false ? 'Историческая покупка: комиссия не зафиксирована' : `Ставка: ${entry.percent}%`}</p>}{query.detail === 'payments' && entry.invoice_at && entry.commission_recorded !== false && <p className="text-xs text-muted-foreground">Счёт: {stamp(entry.invoice_at)}</p>}{section === 'withdrawals' && <p className="text-xs text-muted-foreground">{statusLabels[entry.status || ''] || entry.status || 'Неизвестный статус'}</p>}</div><div className="max-w-full text-right tabular-nums"><p>{money(section === 'withdrawals' || section === 'repeats' ? entry.amount_rub : entry.turnover_rub)}</p>{section === 'referrals' && <p className="mt-1 text-xs text-emerald-400">{entry.commission_recorded === false ? 'Нет записи комиссии' : `Начислено: ${money(entry.commission_rub)}`}</p>}</div></div>)}
+              {data?.entries.map(entry => <div key={entry.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="break-words font-medium">{query.detail === 'withdrawals' ? 'Заявка #' + entry.id : query.detail === 'repeats' ? 'Начисление за повтор' : entry.name || 'Пользователь'}</p>
+                  {(query.detail === 'team' || query.detail === 'payments') && entry.username && <p className="break-all text-xs text-muted-foreground">@{entry.username}</p>}
+                  <PartnerEventDetails detail={query.detail} entry={entry} />
+                  {query.detail === 'team' && <p className="text-xs text-muted-foreground">Покупок: {count(entry.payments)}{Boolean(entry.unrecorded_payments) && ` · Без записи комиссии: ${count(entry.unrecorded_payments)}`}</p>}
+                  {query.detail === 'payments' && <p className="text-xs text-muted-foreground">{entry.commission_recorded === false ? 'Историческая покупка: комиссия не зафиксирована' : `Ставка: ${entry.percent ?? 'нет данных'}${entry.percent == null ? '' : '%'}`}</p>}
+                </div>
+                <div className="max-w-full text-right tabular-nums">
+                  {query.detail === 'repeats' && <p className="text-xs text-muted-foreground">Начислено вам</p>}
+                  {query.detail === 'payments' && <p className="text-xs text-muted-foreground">Сумма покупки</p>}
+                  <p>{money(query.detail === 'withdrawals' || query.detail === 'repeats' ? entry.amount_rub : entry.turnover_rub)}</p>
+                  {section === 'referrals' && <p className="mt-1 text-xs text-emerald-400">{entry.commission_recorded === false ? 'Нет записи комиссии' : `Начислено: ${money(entry.commission_rub)}`}</p>}
+                </div>
+              </div>)}
             </div>}
             <div className="mt-3 flex justify-between gap-2"><Button variant="outline" disabled={stale || !data || data.offset === 0} onClick={() => update({offset: Math.max(0,(data?.offset || 0)-20)})}>Назад</Button><Button variant="outline" disabled={stale || data?.next_offset == null} onClick={() => update({offset:data?.next_offset ?? 0})}>Далее</Button></div>
           </section>
