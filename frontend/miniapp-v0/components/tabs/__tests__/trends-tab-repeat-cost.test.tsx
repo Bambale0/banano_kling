@@ -135,7 +135,7 @@ describe('TrendsTab repeat pricing', () => {
         category: 'video',
         model: undefined,
         repeat_cost: price,
-        generation_settings: { kind: 'video', happywan_recipe: true, ratio: '9:16' },
+        generation_settings: { kind: 'video', model: '', happywan_recipe: true, ratio: '9:16' },
       }],
     }])
     render(<TrendsTab />)
