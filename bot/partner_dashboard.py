@@ -325,7 +325,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                     "username": row["username"] or None,
                     "created_at": _iso(row["created_at"], source_zone),
                     "amount_rub": _number(row["amount_rub"]),
-                    "credits_spent": float(row["credits_spent"] or 0),
+                    "credits_spent": float(row["credits_spent"]) if row["credits_spent"] is not None else None,
                     "source_type": row["source_type"],
                 } for row in rows[:PAGE_SIZE]]
             else:

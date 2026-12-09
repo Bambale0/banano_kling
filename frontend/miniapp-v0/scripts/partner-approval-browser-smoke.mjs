@@ -8,6 +8,10 @@ let partnerStatus = 'partner'
 let firstLinePercent = 30
 let secondLinePercent = 7
 let hasBranchOverrides = false
+const supportContact = '@partner_fixture_support'
+const supportDestination = 'https://t.me/partner_fixture_support'
+const rateSupportCopy = 'Хотите увеличить процент? Напишите в поддержку. Каждую заявку рассматриваем индивидуально.'
+
 let applyCalls = 0
 let overviewCalls = 0
 let expandedDashboard = false
@@ -17,9 +21,9 @@ const recentLine1 = { payments: 1, turnover_rub: 568, commission_rub: 170.4 }
 const line1 = { ...recentLine1, payments: 2, turnover_rub: 1234 }
 const line2 = { payments: 1, turnover_rub: 100, commission_rub: 7 }
 const recentPeriod = { level1: recentLine1, level2: { payments: 0, turnover_rub: 0, commission_rub: 0 }, turnover_rub: 568, commission_rub: 170.4, repeat_rub: 5, income_rub: 175.4, purchase_count: 1, repeat_count: 1 }
-const allTime = { ...recentPeriod, level1: line1, level2: line2, turnover_rub: 1334, commission_rub: 177.4, income_rub: 182.4, purchase_count: 3 }
-const recentPurchase = { id: 'P1', name: 'Покупатель первой линии', created_at: '2026-12-08T10:00:00Z', turnover_rub: 568, commission_rub: 170.4, percent: 30, commission_recorded: true, level: 1 }
-const unrecordedPurchase = { id: 'P2', name: 'Исторический покупатель первой линии', created_at: '2026-09-08T10:00:00Z', turnover_rub: 666, commission_rub: null, percent: null, commission_recorded: false, level: 1 }
+const allTime = { ...recentPeriod, level1: line1, level2: line2, turnover_rub: 1334, commission_rub: 177.4, repeat_rub: 12, repeat_count: 2, income_rub: 189.4, purchase_count: 3 }
+const recentPurchase = { id: 'P1', name: 'Покупатель первой линии', created_at: '2026-12-08T10:00:00Z', invoice_at: '2026-12-08T09:00:00Z', turnover_rub: 568, commission_rub: 170.4, percent: 30, commission_recorded: true, level: 1 }
+const unrecordedPurchase = { id: 'P2', name: 'Исторический покупатель первой линии', created_at: '2026-09-08T10:00:00Z', invoice_at: '2026-09-08T10:00:00Z', turnover_rub: 666, commission_rub: null, percent: null, commission_recorded: false, level: 1 }
 const secondLinePurchase = { id: 'P3', name: 'Покупатель второго уровня', created_at: '2026-10-08T10:00:00Z', turnover_rub: 100, commission_rub: 7, percent: 7, commission_recorded: true, level: 2 }
 const money = amount => new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(amount)
 
@@ -32,10 +36,14 @@ function fixture(query) {
     : detail === 'payments'
       ? null
       : detail === 'repeats'
-        ? { id: 'R1', name: 'Автор повтора', amount_rub: 5, credits_spent: 5, created_at: '2026-12-08T10:00:00Z' }
+        ? { id: 'R1', name: 'Скрытый пользователь', username: 'test_repeat_actor', amount_rub: 5, credits_spent: 7.25, source_type: 'feed', created_at: '2026-12-08T10:00:00Z' }
         : { id: offset ? '22' : level === 2 ? '23' : '21', name: offset ? 'Реферал со второй страницы' : level === 2 ? 'Реферал второй линии' : 'Реферал команды', username: 'test_ref', ...(level === 2 ? line2 : { ...line1, unrecorded_payments: 1 }) }
   const allHistory = !query.period || query.period === 'all'
   let entries = [entry]
+  if (detail === 'repeats' && allHistory) entries.push({ id: 'R2', amount_rub: 7, credits_spent: null, source_type: null })
+  if (detail === 'withdrawals') entries.push({
+    id: 'W2', amount_rub: 10, status: 'completed', created_at: '2026-12-02T10:00:00Z', updated_at: '2026-12-05T12:00:00Z',
+  })
   if (detail === 'payments') {
     entries = level === 1 ? [recentPurchase] : []
     if (allHistory) entries.push(level === 1 ? unrecordedPurchase : secondLinePurchase)
@@ -99,6 +107,7 @@ try {
           prompt_repeat_balance_rub: 0,
           prompt_repeat_total_rub: 0,
           bot_username: 'example_bot',
+          support_contact: supportContact,
           credits: 5,
           is_admin: false,
           mini_app_url: baseUrl,
@@ -168,6 +177,11 @@ try {
   await page.getByText(expectedWebReferral, { exact: true }).waitFor()
   await page.getByRole('button', { name: /Скопировать ссылку/i }).waitFor()
   await page.getByText(/1 уровня: 30%/).waitFor()
+  const compactSupport = page.getByRole('link', { name: 'поддержку', exact: true })
+  await compactSupport.waitFor()
+  assert(await compactSupport.getAttribute('href') === supportDestination, 'Compact conditions did not use configured support contact')
+  assert((await compactSupport.locator('..').innerText()).trim() === rateSupportCopy, 'Missing / changed compact support copy')
+  assert(await compactSupport.count() === 1, 'Duplicate support link in compact conditions')
   assert((await page.getByRole('button', { name: /Активировать ссылку|Подать заявку/i }).count()) === 0, 'Obsolete activation UI is still visible')
 
   for (const historicalStatus of ['pending', 'rejected', 'available']) {
@@ -203,12 +217,22 @@ try {
   await page.getByText('Реферал со второй страницы', { exact: true }).waitFor()
   assert(lastQuery.offset === 20, 'Pagination did not request the next page')
   await page.getByRole('button', { name: 'Покупки', exact: true }).click()
-  await page.getByText(recentPurchase.name, { exact: true }).waitFor()
+  const compactPurchase = page.getByText(recentPurchase.name, { exact: true }).locator('../..')
+  await compactPurchase.getByText(/Счёт выставлен: .*12:00 МСК/).waitFor()
+  await compactPurchase.getByText(/Дата начисления комиссии: .*13:00 МСК/).waitFor()
   await page.getByRole('button', { name: '2 линия', exact: true }).click()
   await page.getByText(secondLinePurchase.name, { exact: true }).waitFor()
   assert(lastQuery.level === 2, 'Second-line filter was not requested')
+  await page.getByRole('button', { name: 'Повторы', exact: true }).click()
+  await page.getByText('Расход за повтор: 7,25 🍌', { exact: true }).waitFor()
+  await page.getByText('Источник повтора: Публикация из ленты', { exact: true }).waitFor()
+  assert(lastQuery.detail === 'repeats', 'Compact cabinet did not request repeat details')
+  assert((await page.getByRole('button', { name: '2 линия', exact: true }).count()) === 0, 'Repeats must not imply a line filter')
   await page.getByRole('button', { name: 'Выплаты', exact: true }).click()
   await page.getByText('Заявка #W1', { exact: true }).waitFor()
+  const compactCompleted = page.getByText('Заявка #W2', { exact: true }).locator('../..')
+  await compactCompleted.getByText('Статус: Отмечено выплаченным', { exact: true }).waitFor()
+  await compactCompleted.getByText('Фактическая дата выплаты: нет данных', { exact: true }).waitFor()
   for (const width of [320, 390, 430, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     assert(await page.evaluate(() => {
@@ -268,6 +292,8 @@ try {
   await historicalRow.getByText(money(unrecordedPurchase.turnover_rub), { exact: true }).waitFor()
   await historicalRow.getByText('Историческая покупка: комиссия не зафиксирована', { exact: true }).waitFor()
   await historicalRow.getByText('Нет записи комиссии', { exact: true }).waitFor()
+  await historicalRow.getByText(/Счёт выставлен: .*13:00 МСК/).waitFor()
+  assert((await historicalRow.getByText(/Дата начисления комиссии/).count()) === 0, 'Unrecorded purchase showed a fabricated commission date')
   assert(!/начислено:|ставка:|\b(?:null|0)%/i.test(await historicalRow.innerText()), 'Historical purchase showed a fabricated commission or rate')
   await full.getByRole('button', { name: '2 линия', exact: true }).click()
   const secondLineRow = full.getByText(secondLinePurchase.name, { exact: true }).locator('../..')
@@ -276,17 +302,36 @@ try {
   assert(lastQuery.detail === 'payments' && lastQuery.period === 'all' && lastQuery.level === 2, 'Second-line historical purchases were not fetched')
   assert(await historicalName.count() === 0, 'First-line purchase appeared under the second line')
   await sectionNav.getByRole('button', { name: 'Повторы', exact: true }).click()
-  await full.getByText('Автор повтора', { exact: true }).waitFor()
+  const storedRepeat = full.getByText('Расход за повтор: 7,25 🍌', { exact: true }).locator('../../..')
+  await storedRepeat.getByText('Начислено вам', { exact: true }).waitFor()
+  await storedRepeat.getByText(money(5), { exact: true }).waitFor()
+  await full.getByText('Расход за повтор: нет данных', { exact: true }).waitFor()
+  await full.getByText('Источник повтора: нет данных', { exact: true }).waitFor()
+  assert((await full.getByText(/Скрытый пользователь|test_repeat_actor/).count()) === 0, 'Unneeded repeater identity was displayed')
   assert(lastQuery.detail === 'repeats', 'Repeat history was not fetched')
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    assert(await full.evaluate(node => node.scrollWidth <= node.clientWidth + 2), 'Repeat details overflow at ' + width)
+  }
   await sectionNav.getByRole('button', { name: 'Выплаты', exact: true }).click()
   await full.getByText('Заявка #W1', { exact: true }).waitFor()
+  const completedPayout = full.getByText('Заявка #W2', { exact: true }).locator('../..')
+  await completedPayout.getByText(/Дата заявки: .*13:00 МСК/).waitFor()
+  await completedPayout.getByText(/Обновление записи: .*15:00 МСК/).waitFor()
+  await completedPayout.getByText('Фактическая дата выплаты: нет данных', { exact: true }).waitFor()
   await balanceCard.getByText(money(balance.available_rub), { exact: true }).waitFor()
   await sectionNav.getByRole('button', { name: 'Правила', exact: true }).click()
   await full.getByText('Правила программы', { exact: true }).waitFor()
   await sectionNav.getByRole('button', { name: 'Обзор', exact: true }).click()
   await full.getByText('Мой доход', { exact: true }).waitFor()
+  const conditions = full.getByRole('heading', { name: 'Мои условия', exact: true }).locator('..')
+  const fullSupport = conditions.getByRole('link', { name: 'поддержку', exact: true })
   for (const width of [320, 390, 430, 1440]) {
     await page.setViewportSize({ width, height: 900 })
+    assert(await fullSupport.isVisible(), 'Support CTA was not visible at ' + width)
+    assert(await fullSupport.getAttribute('href') === supportDestination, 'Full cabinet did not use configured support')
+    assert((await fullSupport.locator('..').innerText()).trim() === rateSupportCopy, 'Missing / changed full support copy')
+    assert(await fullSupport.count() === 1, 'Duplicate support link in full conditions')
     assert(await full.evaluate(node => node.scrollWidth <= node.clientWidth + 2), 'Full cabinet overflow at ' + width)
     if (screenshotDir) await page.screenshot({path: screenshotDir + '/' + engine + '-full-' + width + '.png', fullPage: true, animations: 'disabled'})
   }
