@@ -97,10 +97,10 @@ def _description_keyboard() -> InlineKeyboardMarkup:
 def _trend_model_keyboard() -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     current: list[InlineKeyboardButton] = []
-    from bot.services.nano_banana_3_settings import public_enabled
+    from bot.services.nano_banana_3_settings import image_ui_enabled
 
     for model_id, label in TREND_IMAGE_MODELS:
-        if model_id == "banana_3" and not public_enabled():
+        if model_id == "banana_3" and not image_ui_enabled():
             continue
         current.append(
             InlineKeyboardButton(
@@ -419,9 +419,9 @@ async def select_trend_model(
         return
 
     if model_id == "banana_3":
-        from bot.services.nano_banana_3_settings import public_enabled
+        from bot.services.nano_banana_3_settings import image_ui_enabled
 
-        if not public_enabled():
+        if not image_ui_enabled():
             await callback.answer("Модель пока недоступна", show_alert=True)
             return
 

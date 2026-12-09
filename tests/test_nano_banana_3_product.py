@@ -74,24 +74,64 @@ async def test_web_recovery_uses_existing_native_id(monkeypatch):
     release.assert_not_awaited()
 
 
-def test_catalog_keyboard_and_independent_prices(monkeypatch):
-    from bot import miniapp
-    from bot.keyboards import (
-        get_create_image_keyboard,
-        get_image_model_selection_keyboard,
-    )
+def test_model_hidden_in_user_catalog_without_removing_execution_metadata(monkeypatch):
+    from bot import miniapp, web_generation
+    from bot.keyboards import get_image_model_selection_keyboard
 
     monkeypatch.setattr(settings, "public_enabled", lambda: True)
     monkeypatch.setattr(settings, "quality_prices", lambda: {"1K": 3, "2K": 4, "4K": 5})
-    meta = next(row for row in miniapp.available_image_models() if row["id"] == "banana_3")
+    assert settings.public_enabled()
+    assert not settings.image_ui_enabled()
+    assert all(row["id"] != "banana_3" for row in miniapp.available_image_models())
+    assert all(row["id"] != "banana_3" for row in web_generation._models())
+    kind, meta = web_generation._model_meta("banana_3")
+    assert kind == "image"
     assert len(meta["ratios"]) == 14
     assert meta["max_references"] == 14
     assert meta["quality_costs"] == {"1K": 3, "2K": 4, "4K": 5}
     keyboard = get_image_model_selection_keyboard()
-    assert any(btn.callback_data == "model_banana_3" for row in keyboard.inline_keyboard for btn in row)
-    creation = get_create_image_keyboard(current_service="banana_3", img_quality="4K")
-    callbacks = {btn.callback_data for row in creation.inline_keyboard for btn in row}
-    assert {"img_ratio_1_8", "img_ratio_8_1", "img_quality_4k"} <= callbacks
+    assert all(btn.callback_data != "model_banana_3" for row in keyboard.inline_keyboard for btn in row)
+    assert any(btn.callback_data == "model_banana_2" for row in keyboard.inline_keyboard for btn in row)
+
+
+@pytest.mark.asyncio
+async def test_hidden_admin_price_controls_and_stale_callbacks_preserve_rates(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import admin, banana_resolution_pricing_compat, creator_tariff_admin
+
+    monkeypatch.setattr(admin, "is_admin", lambda actor: True)
+    monkeypatch.setattr(banana_resolution_pricing_compat, "_admin_module", admin)
+    monkeypatch.setattr(admin, "_read_price_config", lambda: pytest.fail("hidden toggle read config"))
+    for markup in (
+        admin._admin_image_prices_keyboard(),
+        banana_resolution_pricing_compat._patched_image_prices_keyboard(),
+    ):
+        callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
+        assert "admin_nb3_toggle" not in callbacks
+        assert not any(value.startswith("admin_price_image_banana_3_") for value in callbacks)
+    assert creator_tariff_admin._editable_qualities({
+        "required_qualities": {},
+        "image_qualities": {"banana_3": ["1K"], "banana_2": ["1K"]},
+    })["banana_2"] == ["1K"]
+    assert "banana_3" not in creator_tariff_admin._editable_qualities({
+        "required_qualities": {}, "image_qualities": {"banana_3": ["1K"]},
+    })
+    response = AsyncMock()
+    callback = SimpleNamespace(
+        from_user=SimpleNamespace(id=1), data="admin_price_image_banana_3_4k", answer=response,
+    )
+    state = AsyncMock()
+    await admin.admin_price_image(callback, state)
+    await admin.admin_nb3_toggle(callback)
+    assert response.await_count == 2
+    state.set_state.assert_not_awaited()
+    state.get_data.return_value = {"price_target": "image", "price_key": "banana_3_4k"}
+    await admin.admin_process_price_value(
+        SimpleNamespace(from_user=callback.from_user, text="99", answer=response), state,
+    )
+    state.clear.assert_awaited_once()
+    assert response.await_count == 3
 
 
 @pytest.mark.asyncio

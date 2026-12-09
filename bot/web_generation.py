@@ -99,7 +99,8 @@ def _seconds(name: str, default: int, low: int, high: int) -> int:
 def _model_meta(model: str) -> tuple[str, dict]:
     from bot import miniapp
 
-    for item in miniapp.available_image_models():
+    # Execution metadata is separate from the model picker shown in the studio.
+    for item in miniapp.available_image_models(include_hidden=True):
         if item["id"] == model:
             return "image", item
     for item in miniapp.VIDEO_MODELS:

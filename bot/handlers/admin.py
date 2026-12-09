@@ -1078,7 +1078,12 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
         "wan_27": "Wan 2.7 Pro",
     }
     buttons = []
+
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
     for key, value in image_models.items():
+        if key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+            continue
         buttons.append(
             types.InlineKeyboardButton(
                 text=f"{labels.get(key, key)} • {value}🍌",
@@ -3338,10 +3343,13 @@ async def admin_nb3_toggle(callback: types.CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа")
         return
-    from bot.services.nano_banana_3_settings import quality_prices
+    from bot.services.nano_banana_3_settings import image_ui_enabled, quality_prices
     from bot.services.neironych_nano_banana_admin_service import NanoLabError
     from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
 
+    if not image_ui_enabled():
+        await callback.answer("Модель скрыта в интерфейсе.", show_alert=True)
+        return
     price_config = _read_price_config()
     enabled = price_config.get("nano_banana_3", {}).get("enabled") is True
     if not enabled:
@@ -3675,7 +3683,11 @@ async def admin_price_image(callback: types.CallbackQuery, state: FSMContext):
         .get("costs_reference", {})
         .get("image_models", {})
     )
-    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
+    if model_key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+        await callback.answer("Модель скрыта в интерфейсе.", show_alert=True)
+        return
 
     current_value = image_models.get(model_key)
     if current_value is None and model_key not in QUALITY_PRICE_KEYS.values():
@@ -3812,10 +3824,15 @@ async def admin_process_price_value(message: types.Message, state: FSMContext):
     current_value = data.get("current_price_value")
     return_to = data.get("return_to", "admin_prices")
 
+    from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS, image_ui_enabled
+
+    if target == "image" and key in QUALITY_PRICE_KEYS.values() and not image_ui_enabled():
+        await state.clear()
+        await message.answer("Модель скрыта в интерфейсе. Откройте раздел цен заново.")
+        return
+
     try:
         # Astro accepts fractional prices even when the previous price is an integer.
-        from bot.services.nano_banana_3_settings import QUALITY_PRICE_KEYS
-
         new_value = _parse_price_value(
             message.text or "",
             None if target == "astro" or (target == "image" and key in QUALITY_PRICE_KEYS.values()) else current_value,

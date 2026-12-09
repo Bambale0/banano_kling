@@ -1,5 +1,7 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import type { ImageModel, PromptPreset, TrendUserField, UploadedFile } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -135,6 +137,10 @@ export function ImageGeneratorForm({
 
   useEffect(() => {
     if (!promptPreset) return
+    if (isHiddenImageModel(promptPreset.model)) {
+      onPromptPresetConsumed?.()
+      return
+    }
     const isSourceRepeat = Boolean(promptPreset.sourceFeedGenId)
     setPrompt(isSourceRepeat ? '' : promptPreset.prompt)
     setSelectedPromptId(isSourceRepeat ? null : (promptPreset.promptId || null))
@@ -143,11 +149,8 @@ export function ImageGeneratorForm({
     setActiveChanges(new Set())
     setRepeatUserFields(promptPreset.repeatUserFields || [])
     setRepeatUserValues({})
-    if (promptPreset.model && (promptPreset.model === "banana_3" || models.some((item) => item.id === promptPreset.model))) {
+    if (promptPreset.model && models.some((item) => item.id === promptPreset.model)) {
       setSelectedModel(promptPreset.model)
-    }
-    if (promptPreset.model === 'banana_3' && promptPreset.quality) {
-      setSelectedQuality(promptPreset.quality)
     }
     if (promptPreset.ratio) {
       setSelectedRatio(promptPreset.ratio)

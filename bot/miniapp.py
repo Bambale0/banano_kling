@@ -786,10 +786,11 @@ IMAGE_MODELS = (
 )
 
 
-def available_image_models() -> tuple:
-    from bot.services.nano_banana_3_settings import image_metadata, public_enabled
+def available_image_models(*, include_hidden: bool = False) -> tuple:
+    from bot.services.nano_banana_3_settings import image_metadata, image_ui_enabled, public_enabled
 
-    return (*IMAGE_MODELS, image_metadata()) if public_enabled() else IMAGE_MODELS
+    enabled = public_enabled() if include_hidden else image_ui_enabled()
+    return (*IMAGE_MODELS, image_metadata()) if enabled else IMAGE_MODELS
 
 
 def _resolve_image_unit_cost(

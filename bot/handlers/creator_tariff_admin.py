@@ -52,9 +52,12 @@ MODEL_LABELS = {
 
 
 def _editable_qualities(status):
+    from bot.services.nano_banana_3_settings import MODEL, image_ui_enabled
+
     image_qualities = {
         model: list(qualities)
         for model, qualities in status.get("image_qualities", {}).items()
+        if model != MODEL or image_ui_enabled()
     }
     if "seedream_55" in image_qualities:
         image_qualities["seedream_55"].append("ref")

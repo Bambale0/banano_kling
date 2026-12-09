@@ -1,5 +1,7 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { createContext, useContext, useState, useCallback, useEffect, useEffectEvent, useRef, type ReactNode } from 'react'
 import type { AppState, BootstrapResponse, FeedDeepLink, FeedItem, PromptItem, PromptPreset, SavedReference, ScenarioType, Task, TaskDetail, UploadedFile, VideoPromptPreset, WorkspacePanel } from './types'
 import { mockAppState, mockImageModels, mockVideoModels } from './mock-data'
@@ -450,6 +452,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [applyBootstrap, applyBootstrapErrorState, applyLockedState])
 
   const applyFeedRemix = useCallback(async (item: FeedItem, isCurrent: () => boolean) => {
+    if (item.gen_type !== 'video' && isHiddenImageModel(item.model)) {
+      throw new Error('Модель этой публикации скрыта.')
+    }
     if (item.gen_type === 'video') {
       const modelExists = state.videoModels.some((model) => model.id === item.model)
       if (item.model === 'happywan' || item.model === 'happywan_prime') {
@@ -494,9 +499,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       promptId: null,
       title: 'Повторить публикацию из ссылки',
       prompt: item.prompt || '',
-      model: modelExists || item.model === 'banana_3' ? item.model : state.imageModels[0]?.id || 'banana_pro',
+      model: modelExists ? item.model : state.imageModels[0]?.id || 'banana_pro',
       ratio: item.aspect_ratio || '1:1',
-      ...(item.model === 'banana_3' && item.img_quality ? { quality: item.img_quality } : {}),
       sourceFeedGenId: item.id,
       repeatUserFields: item.repeat_user_fields,
       promptHidden: item.prompt_hidden,
@@ -584,6 +588,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (startTarget.kind === 'prompt') {
           const prompt = await fetchPromptDetail(startTarget.promptId)
           if (!isCurrent()) return
+          if (isHiddenImageModel(prompt.generation_settings?.model || prompt.model)) {
+            throw new Error('Модель этой публикации скрыта.')
+          }
           const isTrend = (prompt.tags || []).some(
             (tag) => String(tag).toLowerCase() === 'trend',
           )

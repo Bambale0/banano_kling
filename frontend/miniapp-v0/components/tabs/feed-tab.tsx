@@ -1,5 +1,7 @@
 'use client'
 
+import { isHiddenImageModel } from '@/lib/hidden-image-models'
+
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useApp } from '@/lib/app-context'
 import { DeferredVideoPreview } from '@/components/deferred-video-preview'
@@ -462,6 +464,7 @@ export function FeedTab() {
 
   const handleRemix = async (item: FeedItem) => {
     if (!isLive) return
+    if (item.gen_type !== 'video' && isHiddenImageModel(item.model)) return
     if (item.gen_type === 'video') {
       handleVideoRepeat(item)
       return
@@ -471,9 +474,8 @@ export function FeedTab() {
       promptId: null,
       title: 'Повторить образ из ленты',
       prompt: '',
-      model: modelExists || item.model === 'banana_3' ? item.model : state.imageModels[0]?.id || 'banana_pro',
+      model: modelExists ? item.model : state.imageModels[0]?.id || 'banana_pro',
       ratio: item.aspect_ratio || '1:1',
-      ...(item.model === 'banana_3' && item.img_quality ? { quality: item.img_quality } : {}),
       sourceFeedGenId: item.id,
       repeatUserFields: item.repeat_user_fields,
       promptHidden: false,
@@ -1055,6 +1057,7 @@ export function FeedTab() {
               <MessageCircle className="h-4 w-4" />
               {previewItem.comments_count || 0}
             </Button>
+            {!(previewItem.gen_type !== 'video' && isHiddenImageModel(previewItem.model)) && (
             <Button
               type="button"
               className="h-10 rounded-full px-4"
@@ -1064,6 +1067,7 @@ export function FeedTab() {
               <Repeat2 className="h-4 w-4" />
               <span>Повторить</span>
             </Button>
+            )}
 
           </div>
         </div>
