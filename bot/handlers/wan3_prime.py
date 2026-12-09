@@ -23,6 +23,12 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
+from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH
+from bot.services.prompt_fragment_coalescer import PROMPT_FRAGMENT_LONG_QUIET_SECONDS
+from bot.services.telegram_draft_prompt_fragments import (
+    TelegramDraftPromptFragments,
+    prompt_message_identity,
+)
 from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
 from bot.services.wan3_prime_media import Wan3PrimeValidationError
 from bot.services.wan3_prime_service import Wan3PrimeService
@@ -56,6 +62,9 @@ RATIOS = ("adaptive", "16:9", "4:3", "1:1", "3:4", "9:16")
 DURATIONS = (-1,) + tuple(range(2, 31))
 
 _ACTOR_LOCKS: dict[int, asyncio.Lock] = {}
+_HAPPY_PROMPT_FRAGMENTS = TelegramDraftPromptFragments(
+    limit=HAPPYWAN_MAX_PROMPT_LENGTH, quiet=PROMPT_FRAGMENT_LONG_QUIET_SECONDS,
+)
 
 
 class Wan3PrimeStates(StatesGroup):
@@ -1457,9 +1466,11 @@ def _happywan_text(draft):
         "Промпт: " + (recipe["prompt"][:350] or "не задан"),
         "Перед запуском проверьте настройки и подтвердите стоимость.",
     ]
+    if draft.get("prompt_invalid"):
+        lines.append("Промпт не обновлён. Нажмите «Промпт» и пришлите сокращённый текст.")
     if draft.get("input_kind"):
         lines.append("Отправьте: " + {
-            "prompt": "текст инструкции", "duration": "целое число 2–45",
+            "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд", "duration": "целое число 2–45",
             "image": "фото или ссылку", "video": "видео или ссылку", "audio": "аудио или ссылку",
             "first": "первый кадр", "last": "последний кадр",
         }[draft["input_kind"]])
@@ -1544,6 +1555,16 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
         if attempted and action not in {"launch", "new"}:
             await callback.answer("Сначала проверьте текущий запуск.", show_alert=True)
             return
+        pending = draft.get("prompt_pending")
+        if pending and action != "prompt":
+            await callback.answer("Дождитесь, пока соберу части промпта.", show_alert=True)
+            return
+        if draft.get("input_kind") == "prompt" and action in {"quote", "launch"}:
+            await callback.answer("Сначала отправьте новый промпт.", show_alert=True)
+            return
+        if draft.get("prompt_invalid") and action in {"quote", "launch"}:
+            await callback.answer("Сначала замените слишком длинный промпт.", show_alert=True)
+            return
         try:
             if action == "new":
                 if not attempted or draft["status"] in {None, "unknown"}:
@@ -1581,6 +1602,10 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                 if action == "pro":
                     draft["pro"] = not draft["pro"]
                 elif action == "prompt":
+                    if pending:
+                        _HAPPY_PROMPT_FRAGMENTS.cancel(tuple(pending["scope"]), pending["token"])
+                    draft.pop("prompt_pending", None)
+                    draft["prompt_locked"] = False
                     draft["input_kind"] = "prompt"
                 elif action == "duration" and recipe["scenario"] != "edit":
                     draft["input_kind"] = "duration"
@@ -1626,6 +1651,68 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
     await callback.answer()
 
 
+async def _queue_happywan_prompt(message, state, draft, text: str) -> bool:
+    """Buffer text before changing the draft; caller holds this actor's lock."""
+    identity = prompt_message_identity(message)
+    if identity is None:
+        return False
+    scope, message_id = identity
+    previous = draft.get("prompt_last_message") or {}
+    if previous.get("scope") == list(scope) and message_id <= previous.get("id", 0):
+        return True
+    if not _HAPPY_PROMPT_FRAGMENTS.claim(identity):
+        return True
+    pending = draft.get("prompt_pending")
+    if pending and (
+        pending["scope"] != list(scope)
+        or not _HAPPY_PROMPT_FRAGMENTS.is_open(scope, pending["token"])
+    ):
+        await message.answer("Промпт уже собирается. Для нового текста нажмите «Промпт».", parse_mode=None)
+        return True
+    if not pending and draft.get("prompt_locked") and draft.get("input_kind") != "prompt":
+        await message.answer("Промпт уже собран. Чтобы заменить его, нажмите «Промпт».", parse_mode=None)
+        return True
+    if pending is None:
+        pending = {"scope": list(scope), "token": uuid.uuid4().hex}
+        draft["prompt_pending"] = pending
+        draft["quote_hash"] = None
+        await state.update_data(happywan_preview=draft)
+
+    entry_id, token = draft["id"], pending["token"]
+
+    async def commit(target, combined, length, last_id):
+        async with _actor_lock(message.from_user.id):
+            current = deepcopy((await state.get_data()).get("happywan_preview") or {})
+            stored = current.get("prompt_pending") or {}
+            if (
+                await state.get_state() != HappyWanPreviewStates.editing.state
+                or current.get("id") != entry_id
+                or stored.get("token") != token
+                or current.get("attempted")
+            ):
+                return
+            current.pop("prompt_pending", None)
+            current["prompt_last_message"] = {"scope": list(scope), "id": last_id}
+            current["prompt_locked"] = True
+            current["input_kind"] = None
+            current["quote_hash"] = None
+            current["prompt_invalid"] = combined is None
+            if combined is None:
+                await state.update_data(happywan_preview=current)
+                await target.answer(
+                    (f"Промпт слишком длинный: {length:,} символов. Максимум — "
+                     f"{HAPPYWAN_MAX_PROMPT_LENGTH:,}. Текст не обрезан; расчёт и запуск не выполнены.")
+                    .replace(",", " "),
+                    parse_mode=None,
+                )
+                return
+            current["recipe"]["prompt"] = "" if combined.strip() == "-" else combined.strip()
+            await _happywan_show(target, state, current)
+
+    _HAPPY_PROMPT_FRAGMENTS.add(identity, token, message, text, commit)
+    return True
+
+
 @router.message(StateFilter(HappyWanPreviewStates.editing),
                 F.photo | F.video | F.document | F.audio | F.voice | (F.text & ~F.text.startswith("/")))
 async def receive_happywan_preview(message: types.Message, state: FSMContext):
@@ -1641,14 +1728,23 @@ async def receive_happywan_preview(message: types.Message, state: FSMContext):
         if not _happywan_available(recipe["model"], message.from_user.id):
             await message.answer("Модель недоступна.", parse_mode=None)
             return
-        text = str(getattr(message, "text", "") or "").strip()
+        raw_text = str(getattr(message, "text", "") or "")
+        text = raw_text.strip()
         kind = draft.get("input_kind")
+        if text.startswith("/"):
+            return
+        is_media = bool(_message_file(message)) or (_looks_url(text) and kind != "prompt")
+        if is_media and draft.get("prompt_pending"):
+            await message.answer("Дождитесь сборки промпта, затем отправьте материал ещё раз.", parse_mode=None)
+            return
+        if text and not is_media and kind != "duration" and await _queue_happywan_prompt(message, state, draft, raw_text):
+            return
         try:
             if kind == "duration":
                 if not re.fullmatch(r"\d+", text) or not 2 <= int(text) <= 45 or recipe["scenario"] == "edit":
                     raise ValueError("Длительность: целое число 2–45 секунд.")
                 recipe["duration"] = int(text)
-            elif _message_file(message) or _looks_url(text):
+            elif is_media:
                 if kind not in _HAPPY_FIELDS:
                     if _looks_url(text):
                         raise ValueError("Выберите тип материала перед отправкой ссылки.")
@@ -1671,12 +1767,14 @@ async def receive_happywan_preview(message: types.Message, state: FSMContext):
                 else:
                     recipe[field] = url
                 caption = str(getattr(message, "caption", "") or "").strip()
-                if caption and len(caption) <= 20000:
+                if caption and len(caption) <= HAPPYWAN_MAX_PROMPT_LENGTH and not draft.get("prompt_locked"):
                     recipe["prompt"] = caption
+                    draft["prompt_invalid"] = False
             else:
-                if not text or len(text) > 20000:
+                if not text or len(text) > HAPPYWAN_MAX_PROMPT_LENGTH:
                     raise ValueError("Введите промпт до 20 000 символов.")
                 recipe["prompt"] = "" if text == "-" else text
+                draft["prompt_invalid"] = False
         except ValueError as exc:
             await message.answer(str(exc), parse_mode=None)
             return

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+HAPPYWAN_MAX_PROMPT_LENGTH = 20_000
 MODELS = frozenset({"happywan/video", "happywan/video-prime"})
 DEFAULT_SCENARIO = "reference"
 RATIOS = frozenset({"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"})
@@ -33,7 +34,7 @@ def build_request(*, model, scenario=DEFAULT_SCENARIO, prompt="", images=None,
         raise ValueError("Unknown HappyWan model")
     if scenario not in {"reference", "text", "frames", "edit", "extend"}:
         raise ValueError("Unknown HappyWan scenario")
-    if not isinstance(prompt, str) or len(prompt) > 20000:
+    if not isinstance(prompt, str) or len(prompt) > HAPPYWAN_MAX_PROMPT_LENGTH:
         raise ValueError("Invalid HappyWan prompt")
     if resolution not in RESOLUTIONS or aspect_ratio not in RATIOS:
         raise ValueError("Invalid HappyWan output settings")
