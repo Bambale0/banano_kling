@@ -1,5 +1,7 @@
 'use client'
 
+import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-personalization-fields'
+
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -84,9 +86,11 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   const working = pending > 0 || quoting || sending
   const locked = working || attempted || Boolean(disabled)
   const uploadIssue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : ''
+  const repeatFields = plan?.repeat_user_fields || []
+  const personalizationIssue = repeatValuesComplete(repeatFields, recipe.repeat_user_values || {}) ? '' : 'Выберите варианты изображений.'
   const issue = uploadIssue || (repeat
     ? !plan || plan.slots.some(slot => slot.binding === 'upload' && !recipe.repeat_replacements?.[slot.key])
-      ? 'Загрузите файлы для всех заменяемых мест.' : ''
+      ? 'Загрузите файлы для всех заменяемых мест.' : personalizationIssue
     : issueFor(recipe))
   const mediaMode = !repeat && ['reference', 'edit', 'extend'].includes(recipe.scenario)
   useEffect(() => {
@@ -105,7 +109,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       if ((trendId ? value.trend_id !== trendId : value.source_feed_gen_id !== publicationSourceId)
         || !isHappyWanModel(saved.model) || (model && saved.model !== model)
         || !MODES.some(([mode]) => mode === saved.scenario) || !value.repeat_plan_hash
-        || value.slots.some(slot => slot.binding === 'choice' || slot.kind === 'link' || slot.kind === 'file')) {
+        || value.slots.some(slot => (slot.binding === 'choice' && !value.repeat_user_fields?.length) || slot.kind === 'link' || slot.kind === 'file')) {
         setPlanError('Рецепт недоступен. Откройте исходную публикацию заново.')
         return
       }
@@ -117,6 +121,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
         duration: saved.duration, audio: saved.audio,
         ...(trendId ? { trend_id: trendId } : { source_feed_gen_id: publicationSourceId! }),
         repeat_plan_hash: value.repeat_plan_hash, repeat_replacements: {},
+        ...(value.repeat_user_fields?.length ? { repeat_user_values: {} } : {}),
       })
       setPlan(value)
     }).catch(reason => {
@@ -164,7 +169,13 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
         setApproved({ snapshot: sentSnapshot, quote: value })
       }
     } catch (reason) {
-      setError(wan3SafeError(reason, 'Не удалось проверить материалы и настройки HappyWan.'))
+      if (repeat && reason instanceof Wan3PrimeApiError && reason.code === 'repeat_plan_changed') {
+        setApproved(null)
+        setPlanRetry(value => value + 1)
+        setError('Варианты изменились. Выберите фото и рассчитайте стоимость снова.')
+      } else {
+        setError(wan3SafeError(reason, 'Не удалось проверить материалы и настройки HappyWan.'))
+      }
     } finally { setQuoting(false); lock.current = false }
   }
   const launch = async () => {
@@ -182,10 +193,11 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       setResult(response)
       await onQueued?.(response)
     } catch (reason) {
-      if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote', 'insufficient_credits', 'missing_rate'].includes(reason.code)) {
+      if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote', 'insufficient_credits', 'missing_rate', 'repeat_plan_changed'].includes(reason.code)) {
         frozen.current = null
         setAttempted(false)
         setApproved(null)
+        if (repeat && reason.code === 'repeat_plan_changed') setPlanRetry(value => value + 1)
         setError('Настройки изменились. Выполните проверку заново.')
       } else {
         setError('Запуск пока не подтверждён. Проверьте этот же запрос — новая задача не создаётся.')
@@ -227,7 +239,12 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       <MediaField {...mediaProps} title="Начальный кадр" label="Загрузить первый кадр" prefix="Кадр " kind="image" limit={1} values={recipe.first_frame_url ? [recipe.first_frame_url] : []} onChange={values => patch({ first_frame_url: values[0] || null })} />
       <MediaField {...mediaProps} title="Конечный кадр" label="Загрузить последний кадр" prefix="Кадр " kind="image" limit={1} values={recipe.last_frame_url ? [recipe.last_frame_url] : []} onChange={values => patch({ last_frame_url: values[0] || null })} />
     </> : null}
+    {repeatFields.length ? <fieldset disabled={locked} className={CARD}>
+      <RepeatPersonalizationFields key={recipe.repeat_plan_hash} fields={repeatFields} values={recipe.repeat_user_values || {}}
+        onChange={values => patch({ repeat_user_values: values })} />
+    </fieldset> : null}
     {plan?.slots.map(slot => {
+      if (slot.binding === 'choice') return null
       const label = slot.role === 'first_frame' ? 'Первый кадр' : slot.role === 'last_frame' ? 'Последний кадр'
         : slot.role === 'source_video' ? 'Исходное видео' : `${{ image: 'Фото', video: 'Видео', audio: 'Аудио', file: 'Файл', link: 'Ссылка' }[slot.kind]} ${slot.index + 1}`
       if (slot.binding === 'fixed') return <p key={slot.key} className={CARD}>{label}: материал автора</p>

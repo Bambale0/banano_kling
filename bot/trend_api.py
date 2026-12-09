@@ -683,13 +683,13 @@ _ADMIN_CREATOR_TREND_DISPLAY = "admin:creator"
 
 async def get_trend_display_tariff(telegram_id: int) -> str:
     """Keep the billable role and the admin's catalog display price separate."""
-    from bot.creator_tariff import creator_tariff_status
+    from bot import creator_tariff
     from bot.creator_tariff_membership import get_creator_tariff_membership
 
-    effective = await get_actor_tariff(telegram_id)
+    effective = await creator_tariff.get_actor_tariff(telegram_id)
     if effective != "admin":
         return effective
-    status = creator_tariff_status()
+    status = creator_tariff.creator_tariff_status()
     if not status["enabled"] or not status["configured"]:
         return effective
     try:

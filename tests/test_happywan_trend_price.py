@@ -146,13 +146,13 @@ async def test_display_underlying_role_is_read_only_and_falls_back(
             raise membership
         return membership
 
-    monkeypatch.setattr(trend_api, "get_actor_tariff", effective_role)
+    monkeypatch.setattr(creator_tariff, "get_actor_tariff", effective_role)
     monkeypatch.setattr(creator_tariff, "creator_tariff_status", lambda: {"enabled": enabled, "configured": True})
     monkeypatch.setattr(creator_tariff_membership, "get_creator_tariff_membership", creator_member)
     profile = await trend_api.get_trend_display_tariff(7)
     assert bool(calls) is checked
     assert with_trend_repeat_cost(card(), tariff=profile)["repeat_cost"] == expected
-    assert await trend_api.get_actor_tariff(7) == effective
+    assert await creator_tariff.get_actor_tariff(7) == effective
 
 
 @pytest.mark.asyncio
@@ -179,3 +179,26 @@ def test_admin_creator_wan_does_not_change_its_existing_floor(prices, monkeypatc
     monkeypatch.setattr(preset_manager, "get_video_quality_costs", lambda model: {"720p": 3})
     trend = card(model="wan_3", media=("video",))
     assert with_trend_repeat_cost(trend, tariff="admin:creator") == with_trend_repeat_cost(trend, tariff="admin")
+
+@pytest.mark.asyncio
+async def test_real_memberships_keep_billing_and_role_separate(prices, monkeypatch):
+    from bot import database
+    from bot.config import config
+
+    admin, paying_creator, ordinary = 7_000_001, 7_000_002, 7_000_003
+    monkeypatch.setattr(config, "is_admin", lambda telegram_id: telegram_id == admin)
+    monkeypatch.setattr(creator_tariff, "creator_tariff_status", lambda: {"enabled": True, "configured": True})
+    for actor in (admin, paying_creator, ordinary):
+        await database.get_or_create_user(actor)
+
+    await creator_tariff_membership.set_creator_tariff_membership(admin, paying_creator, True)
+    expected = ((admin, "admin", 40), (paying_creator, "creator", 16), (ordinary, "standard", 40))
+    for actor, billing_role, amount in expected:
+        assert await creator_tariff.get_actor_tariff(actor) == billing_role
+        display = await trend_api.get_trend_display_tariff(actor)
+        assert with_trend_repeat_cost(card(), tariff=display)["repeat_cost"] == amount
+
+    await creator_tariff_membership.set_creator_tariff_membership(admin, admin, True)
+    assert await creator_tariff.get_actor_tariff(admin) == "admin"
+    display = await trend_api.get_trend_display_tariff(admin)
+    assert with_trend_repeat_cost(card(), tariff=display)["repeat_cost"] == 16

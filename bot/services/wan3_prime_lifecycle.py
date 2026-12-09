@@ -501,7 +501,10 @@ class Wan3PrimeLifecycle:
                 effective = request
                 if request.get("source_feed_gen_id") is not None or request.get("trend_id") is not None:
                     if "repeat_user_values" in request:
-                        raise Wan3PrimeValidationError("Поля подстановки HappyWan пока не поддерживаются")
+                        from bot.repeat_personalization import personalization_allowed
+
+                        if request.get("trend_id") or not personalization_allowed(actor.telegram_id):
+                            raise Wan3PrimeValidationError("Варианты доступны только для разрешённых публикаций", status=403)
                     effective, probe, context, request = await compile_repeat(actor, request, self.probe)
                 recipe = await validate_preview_recipe(effective, probe=probe, price_config=price_config)
                 return replace(recipe, client_request=request, repeat_context=context)
@@ -625,12 +628,15 @@ class Wan3PrimeLifecycle:
             for inputs in recipe.media.values():
                 for info in inputs:
                     if info.local_repeat_image:
+                        from bot.services.happywan_repeat_choices import (
+                            private_choice_path,
+                        )
                         from bot.services.media_input_utils import (
                             resolve_local_upload_path,
                         )
                         from bot.services.wan3_prime_storage import _sha256_file
 
-                        local = resolve_local_upload_path(info.url or "")
+                        local = private_choice_path(info.url or "") or resolve_local_upload_path(info.url or "")
                         if (info.kind != "image" or not local or not info.path
                                 or Path(local).resolve() != Path(info.path).resolve()
                                 or await asyncio.to_thread(_sha256_file, Path(local)) != info.sha256):

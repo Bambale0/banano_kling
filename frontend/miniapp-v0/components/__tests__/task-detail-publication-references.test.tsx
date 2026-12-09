@@ -4,11 +4,12 @@ import type { TaskDetail } from '@/lib/types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { TaskDetailPanel } from '@/components/task-detail-panel'
-import { publishGeneration } from '@/lib/api'
+import { publishGeneration, uploadFile } from '@/lib/api'
 import { useApp } from '@/lib/app-context'
 
 jest.mock('@/lib/api', () => ({
   publishGeneration: jest.fn(),
+  uploadFile: jest.fn(),
   removeGenerationPrompt: jest.fn(),
   saveGenerationPrompt: jest.fn(),
   unpublishGeneration: jest.fn(),
@@ -73,6 +74,35 @@ describe('TaskDetailPanel publication references', () => {
       closeTaskDetail: jest.fn(),
       updateTask: jest.fn(),
     } as unknown as ReturnType<typeof useApp>)
+  })
+
+  it('HappyWan publishes an expressly uploaded variant without opting the original photos in', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!, task_id: 'happywan-task', model: 'happywan', model_label: 'HappyWan',
+      repeat_personalization_editor_enabled: true, repeat_image_choices_supported: true,
+      repeat_user_fields: [{ key: 'clothes', label: 'Одежда', type: 'text', required: true, max_length: 80 }],
+      publication_reference_images: ['https://example.test/portrait.jpg', 'https://example.test/original-coat.jpg'],
+      publication_reference_image_indices: [0, 1],
+    } } as ReturnType<typeof useApp>)
+    const upload = uploadFile as jest.MockedFunction<typeof uploadFile>
+    upload.mockResolvedValue({
+      id: 'opaque', url: 'happywan-choice-draft:opaque', name: 'coat.jpg', type: 'image', size: 12,
+    })
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/i }))
+    const coat = new File(['mock'], 'coat.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [coat] } })
+    await waitFor(() => expect(upload).toHaveBeenCalledWith('happywan_repeat_choice_image', coat))
+    fireEvent.change(await screen.findByLabelText('Фото для варианта Одежда'), { target: { value: '1' } })
+    expect(screen.getByText('Приватные референсы для повторов не разрешены')).toBeVisible()
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('happywan-task', expect.objectContaining({
+      repeatReferenceImageIndices: [], repeatReferenceVideoIndices: [],
+      repeatUserFields: [expect.objectContaining({ image_slot_index: 1, image_choices: [
+        expect.objectContaining({ image_url: 'happywan-choice-draft:opaque' }),
+      ] })],
+    })))
   })
 
   it('lets a Seedance author inspect refs, then exclude their face from publication', async () => {

@@ -57,6 +57,8 @@ def repeat_image_mode_supported(source: Mapping[str, Any]) -> bool:
         return True
     if model == "seedance_2_5":
         return request.get("seedance25_scenario") == "multimodal"
+    if model in {"happywan", "happywan_prime"}:
+        return request.get("scenario") in {"reference", "edit"} and bool(request.get("reference_image_urls"))
     if model in {"wan_3", "wan_3_prime"}:
         return request.get("scenario") in {"reference", "edit"}
     return False
@@ -68,8 +70,6 @@ def save_repeat_choice_image(raw: bytes) -> str:
     from pathlib import Path
 
     from PIL import Image, ImageOps
-
-    from bot.config import config
 
     directory = Path("static/uploads/repeat-choices")
     with Image.open(io.BytesIO(raw)) as image:
@@ -95,7 +95,8 @@ def save_repeat_choice_image(raw: bytes) -> str:
     )
 
 
-def _image_choices(raw: Mapping[str, Any]) -> list[dict[str, str]]:
+
+def _image_choices(raw: Mapping[str, Any], *, allow_happywan_choices: bool = False) -> list[dict[str, str]]:
     choices = raw.get("image_choices", [])
     if not isinstance(choices, list) or len(choices) > MAX_CHOICES:
         raise ValueError("Для параметра доступно до 12 изображений")
@@ -109,9 +110,11 @@ def _image_choices(raw: Mapping[str, Any]) -> list[dict[str, str]]:
         label = str(item.get("label") or "").strip()
         url = str(item.get("image_url") or "").strip()
         kind, path = reference_source_identity(url)
+        from bot.services.happywan_repeat_choices import choice_identity
+
+        standard = kind == "local" and bool(re.fullmatch(r"static/uploads/repeat-choices/[a-f0-9]{32}\.jpg", path))
         if (not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key) or not label
-                or len(label) > MAX_CHOICE_LENGTH or kind != "local"
-                or not re.fullmatch(r"static/uploads/repeat-choices/[a-f0-9]{32}\.jpg", path)
+                or len(label) > MAX_CHOICE_LENGTH or not (standard or (allow_happywan_choices and choice_identity(url)))
                 or urlparse(url).scheme != "https"):
             raise ValueError("Загрузите изображение варианта через редактор публикации")
         result.append({"id": key, "label": label, "image_url": url})
@@ -163,7 +166,7 @@ def _validate_image_group_labels(fields: Sequence[Mapping[str, Any]]) -> None:
             raise ValueError("Названия групп с изображениями не должны повторяться")
 
 
-def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, Any]]:
+def normalize_repeat_fields(raw_fields: Any, *, prompt: str, allow_happywan_choices: bool = False) -> list[dict[str, Any]]:
     if raw_fields == []:
         return []
     # An image choice is bound to an actual @ImageN reference, not to source
@@ -186,7 +189,7 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str) -> list[dict[str, A
     }
     for field in fields:
         raw = raw_by_key.get(str(field["key"]), {})
-        images = _image_choices(raw)
+        images = _image_choices(raw, allow_happywan_choices=allow_happywan_choices)
         if images:
             if field["type"] != "text":
                 raise ValueError("Изображения доступны только для текстовых параметров")
@@ -580,7 +583,7 @@ def _decode_fields(raw: Any) -> list[dict[str, Any]]:
             if choices:
                 field["choices"] = choices
             raw = next((item for item in value if isinstance(item, Mapping) and item.get("key") == field["key"]), {})
-            images = _image_choices(raw)
+            images = _image_choices(raw, allow_happywan_choices=True)
             if images:
                 # Previously stored image-choice bindings are no longer source-text matches.
                 field.pop("original_value", None)

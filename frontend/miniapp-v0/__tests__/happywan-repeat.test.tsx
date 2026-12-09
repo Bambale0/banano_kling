@@ -58,3 +58,34 @@ test('incomplete older feed recipes fail closed instead of opening a new job', a
   expect(mock.quoteHappyWan).not.toHaveBeenCalled()
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
 })
+
+test('HappyWan viewer selects a named photo option before a fresh quote and explicit launch', async () => {
+  mock.fetchWan3PrimeRepeatPlan.mockResolvedValue({
+    ok: true, source_feed_gen_id: 123, repeat_plan_hash: 'checked-catalog', recipe: initialHappyWanRecipe('happywan'),
+    slots: [{ key: 'image:1', kind: 'image', role: 'reference', index: 1, binding: 'choice' }],
+    repeat_user_fields: [{
+      key: 'clothes', label: 'Одежда', type: 'text', required: true, max_length: 80,
+      image_choices: [{ id: 'coat', label: 'Новое пальто', image_url: 'https://example.test/consented-choice.jpg' }],
+    }],
+  })
+  mock.quoteHappyWan.mockResolvedValue({ ok: true, quote_hash: 'quote-photo', reserve_cost: 3, admin_free: false,
+    auto_duration: false, tariff_missing: false, billing_duration_seconds: 5, source_video_duration_seconds: 0 })
+  mock.generateHappyWan.mockResolvedValue({ ok: true, status: 'queued', model: 'happywan', internal_task_id: 'photo-task', reserve_cost: 3 })
+  render(<HappyWanForm publicationSourceId={123} model="happywan" credits={20} />)
+  const option = await screen.findByRole('button', { name: 'Новое пальто' })
+  const check = screen.getByRole('button', { name: 'Проверить настройки' })
+  expect(check).toBeDisabled()
+  expect(mock.quoteHappyWan).not.toHaveBeenCalled()
+  fireEvent.click(option)
+  expect(check).toBeEnabled()
+  fireEvent.click(check)
+  const create = await screen.findByRole('button', { name: 'Создать видео' })
+  expect(mock.quoteHappyWan.mock.calls[0][0].recipe).toMatchObject({
+    source_feed_gen_id: 123, repeat_plan_hash: 'checked-catalog',
+    repeat_user_values: { clothes: 'coat' }, reference_image_urls: [], repeat_replacements: {},
+  })
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  fireEvent.click(create)
+  await waitFor(() => expect(mock.generateHappyWan).toHaveBeenCalledTimes(1))
+  expect(mock.generateHappyWan.mock.calls[0][0].quote_hash).toBe('quote-photo')
+})

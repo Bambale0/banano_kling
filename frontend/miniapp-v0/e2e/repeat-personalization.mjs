@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
+import { testHappyWanPhotoChoice } from './happywan-photo-choice.mjs'
 
 // Production export, synthetic authenticated DTOs only. Every API and external
 // request is intercepted: no real generation, publication, billing or Telegram.
@@ -27,7 +28,12 @@ try {
     if (Date.now() > deadline) throw new Error('Static export unavailable')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true })
+  const engine = process.env.REPEAT_PERSONALIZATION_E2E_BROWSER || 'chromium'
+  assert.ok(['chromium', 'webkit'].includes(engine), 'Unknown browser')
+  browser = await (engine === 'webkit' ? webkit : chromium).launch({ headless: true,
+    ...(engine === 'chromium' ? { executablePath: process.env.REPEAT_PERSONALIZATION_CHROMIUM_EXECUTABLE } : {}) })
+  await testHappyWanPhotoChoice(browser, origin, base)
+  if (process.env.REPEAT_PERSONALIZATION_HAPPYWAN_ONLY !== '1') {
   for (const publicAccess of [true, false]) {
   for (const admin of [true, false]) {
     for (const model of ['banana_pro', 'seedance_2', 'wan_3', 'wan_3_prime']) {
@@ -126,6 +132,7 @@ try {
       console.log('PASS ' + (publicAccess ? 'public ' : 'preview ') + (admin ? 'admin ' : 'ordinary ') + model + ': safe fields and choices')
       await context.close()
     }
+  }
   }
   }
 } finally {

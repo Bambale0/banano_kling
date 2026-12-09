@@ -761,7 +761,7 @@ const TELEGRAM_JSON_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 const IOS_IMAGE_REFERENCE_JSON_MAX_BYTES = 20 * 1024 * 1024
 const IOS_TREND_PREVIEW_JSON_MAX_BYTES = 50 * 1024 * 1024
 
-export type MediaUploadKind = 'image_reference' | 'video_reference' | 'audio_reference' | 'repeat_choice_image'
+export type MediaUploadKind = 'image_reference' | 'video_reference' | 'audio_reference' | 'repeat_choice_image' | 'happywan_repeat_choice_image'
   | 'assistant_audio' | 'trend_video_preview' | 'seedance25_image_reference'
   | 'seedance25_video_reference' | 'seedance25_video_chunk'
 
@@ -773,7 +773,7 @@ function shouldPreferJsonUpload(
     fileKind === 'image_reference' ||
     fileKind === 'video_reference' ||
     fileKind === 'trend_video_preview' ||
-    fileKind === 'repeat_choice_image' ||
+    (fileKind === 'repeat_choice_image' || fileKind === 'happywan_repeat_choice_image') ||
     fileKind === 'seedance25_image_reference' ||
     fileKind === 'seedance25_video_reference' ||
     fileKind === 'seedance25_video_chunk'
