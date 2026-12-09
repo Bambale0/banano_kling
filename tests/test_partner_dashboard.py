@@ -117,9 +117,16 @@ async def test_repeat_history_is_owner_scoped_and_counted_by_credit_date():
     assert result["periods"]["all"]["purchase_count"] == 0
     assert len(result["entries"]) == 1
     assert result["entries"][0]["amount_rub"] == 5
+    assert result["entries"][0]["credits_spent"] == 5
     assert "repeater_id" not in result["entries"][0]
     assert "telegram_id" not in result["entries"][0]
     assert result["available_rub"] == 0
+    async with db_backend.connect() as conn:
+        await conn.execute("UPDATE prompt_repeat_events SET credits_spent=NULL WHERE author_id=?", (author.id,))
+        await conn.commit()
+    missing = await get_partner_dashboard(author.id, detail="repeats", period="today", now=now)
+    assert missing["entries"][0]["credits_spent"] is None
+    assert missing["entries"][0]["amount_rub"] == 5
 
 @pytest.mark.asyncio
 async def test_dashboard_lists_historical_purchases_without_fabricating_income():
