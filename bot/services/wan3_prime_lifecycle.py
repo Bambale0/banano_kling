@@ -495,10 +495,15 @@ class Wan3PrimeLifecycle:
             price_config = self.preset_manager.get_price_config()
             require_happywan_access(request["model"], actor.is_admin, price_config)
             try:
-                return await validate_preview_recipe(
-                    request, probe=self.probe.for_actor(actor),
-                    price_config=price_config,
-                )
+                context = {}
+                probe = self.probe.for_actor(actor) if hasattr(self.probe, "for_actor") else self.probe
+                effective = request
+                if request.get("source_feed_gen_id") is not None or request.get("trend_id") is not None:
+                    if "repeat_user_values" in request:
+                        raise Wan3PrimeValidationError("Поля подстановки HappyWan пока не поддерживаются")
+                    effective, probe, context, request = await compile_repeat(actor, request, self.probe)
+                recipe = await validate_preview_recipe(effective, probe=probe, price_config=price_config)
+                return replace(recipe, client_request=request, repeat_context=context)
             except Wan3PrimeValidationError:
                 raise
             except ValueError as exc:

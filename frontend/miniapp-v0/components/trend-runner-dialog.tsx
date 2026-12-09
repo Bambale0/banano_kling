@@ -25,7 +25,8 @@ import {
 } from '@/lib/trend-api'
 import { mediaAspectRatio, normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { formatTrendRepeatCost, formatTrendRepeatPrice } from '@/lib/trend-price'
-import { isWanTrendItem } from '@/lib/trend-settings'
+import { isHappyWanTrendItem, isWanTrendItem } from '@/lib/trend-settings'
+import { HappyWanForm, isHappyWanModel } from '@/components/forms/happywan-form'
 import type { PromptItem, TrendReferenceSlot, TrendUserField, UploadedFile } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Wan3PrimeForm } from '@/components/forms/wan3-prime-form'
@@ -564,6 +565,24 @@ export function TrendRunnerDialog({
       </div>
     )
   }
+
+  if (trend && isHappyWanTrendItem(trend)) return (
+    <Dialog open={open} modal={false} onOpenChange={next => { if (next || !isBalanceOpen) onOpenChange(next) }}>
+      <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto border-border/60 bg-background p-4">
+        <DialogTitle>{trend.title}</DialogTitle>
+        {open ? <HappyWanForm key={trend.id} model={isHappyWanModel(trend.model) ? trend.model : undefined}
+          trendId={trend.id} credits={state.user.credits} isAdmin={state.user.isAdmin}
+          onQueued={result => {
+            if (typeof result.credits === 'number') setCredits(result.credits)
+            addTask({ task_id: result.internal_task_id, type: 'video', model: result.model || trend.model || 'happywan',
+              model_label: result.model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan',
+              aspect_ratio: 'adaptive', prompt_preview: '', cost: result.reserve_cost,
+              status: result.status === 'done' ? 'completed' : result.status === 'failed' ? 'failed' : 'pending',
+              created_at: new Date().toISOString() })
+          }} /> : null}
+      </DialogContent>
+    </Dialog>
+  )
 
   if (trend && isWanTrendItem(trend)) return (
     <Dialog

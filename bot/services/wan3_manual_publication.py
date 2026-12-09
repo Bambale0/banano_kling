@@ -8,10 +8,13 @@ from bot.services.wan3_prime_repeat import RECIPE_FIELDS, source_slots
 
 
 def manual_publication_input(model, prompt, settings):
-    if model not in {'wan_3', 'wan_3_prime'} or not isinstance(settings, dict):
+    if model not in {'wan_3', 'wan_3_prime', 'happywan', 'happywan_prime'} or not isinstance(settings, dict):
         raise Wan3PrimeValidationError('Выберите модель Wan и заполните редактор тренда.')
     raw = settings.get('wan3_recipe')
-    if not isinstance(raw, dict) or set(raw) - set(RECIPE_FIELDS):
+    allowed = set(RECIPE_FIELDS)
+    if model in {'happywan', 'happywan_prime'}:
+        allowed.update({'output_format', 'return_last_frame'})
+    if not isinstance(raw, dict) or set(raw) - allowed:
         raise Wan3PrimeValidationError('Для публикации нужен полный рецепт Wan.')
     if raw.get('model') != model or settings.get('model') != model:
         raise Wan3PrimeValidationError('Модель рецепта не совпадает с моделью тренда.')

@@ -33,6 +33,8 @@ async def setup_publication(monkeypatch, tmp_path, model='wan_3'):
         urls.append(media['url'])
     recipe = {'model': model, 'prompt': 'PRIVATE Image1 beside Image2', 'scenario': 'reference', 'resolution': '720P',
                   'aspect_ratio': '9:16', 'duration': 5, 'audio': True, 'nsfw_checker': False, 'reference_image_urls': urls}
+    if model in {'happywan', 'happywan_prime'}:
+        recipe.update(output_format='mp4', return_last_frame=False, nsfw_checker=True)
     settings = {'model': model, 'preview_type': 'video', 'wan3_recipe': recipe, 'wan3_replacement_keys': ['image:0']}
     kwargs = {'model': model, 'prompt': recipe['prompt'], 'settings': settings, 'title': 'Synthetic trend', 'description': '',
                   'preview_url': 'https://owned.test/preview.mp4'}
@@ -181,3 +183,55 @@ async def test_manual_wan_full_prompt_budget_and_public_marker(monkeypatch, tmp_
     assert public['model'] is None and public['prompt_text'] == ''
     assert 'wan3_recipe' not in public['generation_settings']
     assert prompt not in str(public)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('model', ['happywan', 'happywan_prime'])
+async def test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only(monkeypatch, tmp_path, model):
+    import asyncio
+
+    from bot.services import happywan_preview
+    from bot.trend_visibility import sanitize_prompt_for_public
+
+    actor, kwargs = await setup_publication(monkeypatch, tmp_path, model)
+    path = tmp_path / 'fixture.mp4'
+    process = await asyncio.create_subprocess_exec(
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x240:r=24',
+        '-t', '3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path),
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await process.communicate()
+    assert process.returncode == 0, stderr.decode()
+    video = await wan3_prime_storage.save_owned_file(actor, kind='video', filename=path.name, path=path)
+    kwargs['settings']['wan3_recipe']['reference_video_urls'] = [video['url']]
+    kwargs['settings']['wan3_replacement_keys'] = ['video:0']
+    created = await publish_manual_trend(actor, **kwargs)
+    assert (await publish_manual_trend(actor, **kwargs))['replayed']
+    prompt = await database.get_prompt_by_id(created['trend_id'])
+    visible = sanitize_prompt_for_public(prompt)
+    assert visible['generation_settings']['happywan_recipe'] is True
+    assert visible['generation_settings']['wan3_recipe_version'] == 1
+    assert visible['model'] is None and visible['prompt_text'] == ''
+    assert video['url'] not in str(visible)
+
+    viewer = Wan3PrimeActor(actor.user_id + 100, 818181, is_admin=False)
+    monkeypatch.setattr(happywan_preview, 'is_public_enabled', lambda _config, key: key == model)
+    public = public_plan(await get_trend_plan(viewer, created['trend_id']))
+    assert public['recipe']['model'] == model
+    assert public['recipe']['duration'] == 5
+    assert public['recipe']['prompt'] == ''
+    assert [(slot['kind'], slot['binding']) for slot in public['slots']] == [
+        ('image', 'fixed'), ('image', 'fixed'), ('video', 'upload')
+    ]
+    assert video['url'] not in str(public)
+    compiled, _, context, _ = await compile_repeat(viewer, {
+        **public['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': public['repeat_plan_hash'],
+        'repeat_replacements': {'video:0': 'https://viewer.test/own.mp4'},
+    }, wan3_prime_probe)
+    assert context['trend_id'] == created['trend_id']
+    assert compiled['reference_video_urls'] == ['https://viewer.test/own.mp4']
+    assert compiled['reference_image_urls'] == kwargs['settings']['wan3_recipe']['reference_image_urls']
+    assert compiled['prompt'] == kwargs['prompt']
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        tasks = await (await db.execute('SELECT COUNT(*) FROM generation_tasks')).fetchone()
+    assert tasks[0] == 0

@@ -18,6 +18,13 @@ jest.mock('@/lib/clipboard', () => ({ copyTextToClipboard: jest.fn() }))
 jest.mock('@/lib/seedance-trend-admin-api', () => ({ publishSeedanceTrendUpload: jest.fn() }))
 jest.mock('@/components/seedance-trend-upload-references', () => ({ SeedanceTrendUploadReferences: () => null, emptySeedanceUploadReferences: () => ({ images: [], videos: [], audios: [] }) }))
 jest.mock('@/lib/trend-admin-api', () => ({ updateTrendPreview: jest.fn() }))
+jest.mock('@/lib/trend-catalog-api', () => {
+  const actual = jest.requireActual('@/lib/trend-catalog-api')
+  return {
+    ...actual,
+    fetchTrendCatalog: jest.fn().mockRejectedValue(new actual.ShowcaseApiError('Fixture legacy endpoint', 404, 'not_found')),
+  }
+})
 jest.mock('@/lib/media-url', () => ({ normalizeMiniAppMediaUrl: (value: string) => value, mediaAspectRatio: () => '1:1', videoPreviewFrameUrl: () => '' }))
 jest.mock('@/lib/trend-price', () => ({ ...jest.requireActual('@/lib/trend-price') }))
 jest.mock('@/lib/genjutsu-api', () => ({ genjutsuCall: jest.fn().mockResolvedValue({ items: [] }), openGenjutsu: jest.fn() }))
@@ -31,7 +38,7 @@ jest.mock('@/components/ui/dialog', () => ({
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
   fetchWan3PrimeTrendPlan: jest.fn(), fetchWan3PrimeRepeatPlan: jest.fn(), fetchWan3PrimeOwnerRecipe: jest.fn(),
-  quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(), uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
+  quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(), quoteHappyWan: jest.fn(), generateHappyWan: jest.fn(), uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
 }))
 const apiMock = api as jest.Mocked<typeof api>
 const wanMock = wanApi as jest.Mocked<typeof wanApi>
@@ -151,4 +158,25 @@ test('ordinary WAN prompt without trend tags does not become a private trend rep
   await waitFor(() => expect(current.videoPromptPreset?.model).toBe('wan_3'))
   expect(current.trendToRun).toBeNull()
   expect(wanMock.fetchWan3PrimeTrendPlan).not.toHaveBeenCalled()
+})
+
+test('HappyWan public marker opens the saved Prime recipe, without a generic preset or submission', async () => {
+  window.history.replaceState({}, '', '/?startapp=prompt_731')
+  apiMock.fetchPromptDetail.mockResolvedValue({
+    ...card('wan_3'), generation_settings: { kind: 'video', wan3_recipe_version: 1, happywan_recipe: true },
+  } as PromptItem)
+  wanMock.fetchWan3PrimeTrendPlan.mockResolvedValue({
+    ok: true, trend_id: 731, repeat_plan_hash: 'happy-fixture',
+    recipe: { model: 'happywan_prime', scenario: 'reference', prompt: '',
+      resolution: '1080P', aspect_ratio: '21:9', duration: 35, audio: false, nsfw_checker: true,
+      output_format: 'mp4', return_last_frame: false, reference_image_urls: [], reference_video_urls: [],
+      reference_audio_urls: [] },
+    slots: [{ key: 'video:0', kind: 'video', role: 'reference', index: 0, binding: 'upload' }],
+  })
+  render(<AppProvider><Probe /></AppProvider>)
+  await screen.findByRole('heading', { name: 'HappyWan Prime' })
+  expect(screen.getByLabelText('Длительность HappyWan')).toHaveValue('35')
+  expect(current.videoPromptPreset).toBeNull()
+  expect(wanMock.quoteHappyWan).not.toHaveBeenCalled()
+  expect(wanMock.generateHappyWan).not.toHaveBeenCalled()
 })

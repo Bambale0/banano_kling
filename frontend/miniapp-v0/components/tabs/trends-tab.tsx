@@ -11,6 +11,7 @@ import { deactivatePrompt, fetchPromptLink, fetchPrompts, sendMiniAppClientLog, 
 import { MediaUploadError } from '@/lib/media-upload-error'
 import { publishSeedanceTrendUpload } from '@/lib/seedance-trend-admin-api'
 import { SeedanceTrendUploadReferences, emptySeedanceUploadReferences, type SeedanceUploadReference } from '@/components/seedance-trend-upload-references'
+import { isHappyWanModel } from '@/components/forms/happywan-form'
 import { Wan3TrendDraftEditor, type Wan3TrendDraft } from '@/components/wan3-trend-draft-editor'
 import { TREND_PREVIEW_MAX_BYTES, uploadTrendPreviewVideo, wan3SafeError } from '@/lib/wan3-prime-api'
 import { updateTrendPreview } from '@/lib/trend-admin-api'
@@ -191,7 +192,8 @@ export function TrendsTab() {
   const [videoPreviewFailed, setVideoPreviewFailed] = useState<Record<number, boolean>>({})
 
   const [wanDraft, setWanDraft] = useState<Wan3TrendDraft | null>(null)
-  const isWanUpload = trendKind === 'video' && (model === 'wan_3' || model === 'wan_3_prime')
+  const curatedVideoModel = model === 'wan_3' || model === 'wan_3_prime' || isHappyWanModel(model) ? model : null
+  const isWanUpload = trendKind === 'video' && curatedVideoModel !== null
   const wanMetadataIssue = isWanUpload
     ? Array.from(title.trim()).length > 60 ? 'Название тренда Wan — максимум 60 символов.'
       : Array.from(description.trim()).length > 200 ? 'Описание тренда Wan — максимум 200 символов.' : null
@@ -1122,7 +1124,7 @@ export function TrendsTab() {
               {selectedGenjutsuRecipe ? <p className="text-xs text-muted-foreground">Шагов: {selectedGenjutsuRecipe.steps.length}. Поля и роли берутся из рецепта автоматически; скрытый prompt в карточку тренда не попадает.</p> : <p className="text-xs text-muted-foreground">Создайте рецепт в Higgsfield Genjutsu, затем выберите его здесь.</p>}
             </div>
           ) : isWanUpload ? (
-            <Wan3TrendDraftEditor key={model} model={model as 'wan_3' | 'wan_3_prime'} disabled={submitting} onChange={captureWanDraft} />
+            <Wan3TrendDraftEditor key={model} model={curatedVideoModel!} disabled={submitting} onChange={captureWanDraft} />
           ) : trendKind === 'video' ? (
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-2">

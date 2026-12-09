@@ -54,14 +54,17 @@ def source_recipe(source: dict[str, Any]) -> dict[str, Any]:
         raise Wan3PrimeValidationError("Откройте повтор с моделью исходной публикации", status=409) from exc
     from bot.services.happywan_preview import is_happywan_model
 
-    if is_happywan_model(model):
-        raise Wan3PrimeValidationError("HappyWan preview cannot be publicly repeated", status=403)
     data = normalize_wan3_body(_json_object(source.get("request_data")))
     if not data.get("scenario"):
         raise Wan3PrimeValidationError("Рецепт Wan сохранён не полностью", status=409)
-    result = {key: deepcopy(data[key]) for key in RECIPE_FIELDS if key in data}
+    fields = (*RECIPE_FIELDS, "output_format", "return_last_frame") if is_happywan_model(model) else RECIPE_FIELDS
+    result = {key: deepcopy(data[key]) for key in fields if key in data}
     result["model"] = model
     result.setdefault("prompt", str(source.get("prompt") or ""))
+    if is_happywan_model(model):
+        result.setdefault("output_format", "mp4")
+        result.setdefault("return_last_frame", False)
+        result.pop("seed", None)
     for name in ARRAY_FIELDS:
         values = result.setdefault(name, [])
         if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
@@ -125,10 +128,21 @@ def public_plan(plan: dict[str, Any]) -> dict[str, Any]:
 
     recipe = plan["recipe"]
     fields = plan.get("personalization_fields") or []
+    from bot.services.happywan_preview import is_happywan_model
+
+    output_fields = (*OUTPUT_FIELDS, "output_format", "return_last_frame") if is_happywan_model(recipe["model"]) else OUTPUT_FIELDS
     return {"ok": True, **({"repeat_user_fields": public_repeat_fields(fields)} if fields else {}), **({"trend_id": plan["trend_id"]} if plan.get("trend_id") else {"source_feed_gen_id": plan["source_id"]}), "repeat_plan_hash": plan["hash"],
             "recipe": {"model": recipe["model"], "scenario": recipe["scenario"], "prompt": "",
-                       **{key: recipe[key] for key in OUTPUT_FIELDS if key in recipe}},
+                       **{key: recipe[key] for key in output_fields if key in recipe}},
             "slots": [{key: slot[key] for key in ("key", "kind", "role", "index", "binding")} for slot in plan["slots"]]}
+
+
+def ensure_repeat_model_available(actor, model):
+    from bot.services.happywan_preview import can_use_happywan, is_happywan_model
+    from bot.services.preset_manager import preset_manager
+
+    if is_happywan_model(model) and not can_use_happywan(model, actor.is_admin, preset_manager.get_price_config()):
+        raise Wan3PrimeValidationError("Модель временно недоступна", status=403)
 
 
 async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
@@ -145,8 +159,11 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
     # Do NOT reroute to the ancestor trend: the source is the video the viewer
     # actually chose, with its own edited prompt, media slots and settings.
     plan = build_repeat_plan(source)
+    ensure_repeat_model_available(actor, plan["recipe"]["model"])
     from bot.repeat_personalization import get_repeat_fields, personalization_allowed
-    if personalization_allowed(getattr(actor, "telegram_id", 0)):
+    from bot.services.happywan_preview import is_happywan_model
+
+    if not is_happywan_model(plan["recipe"]["model"]) and personalization_allowed(getattr(actor, "telegram_id", 0)):
         fields = await get_repeat_fields(source_id)
         if fields:
             from bot.repeat_personalization import assign_catalog_image_slots
