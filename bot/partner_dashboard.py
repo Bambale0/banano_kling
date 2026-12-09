@@ -8,7 +8,7 @@ from bot import db as db_backend
 REPORT_TIMEZONE = ZoneInfo("Europe/Moscow")
 PAGE_SIZE = 20
 PERIOD_DAYS = {"today": 1, "week": 7, "month": 30, "all": None}
-DETAILS = {"team", "payments", "withdrawals"}
+DETAILS = {"team", "payments", "repeats", "withdrawals"}
 
 
 def _money(value):
@@ -126,11 +126,12 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             """, (user_id,))
             repeat_rows = await _rows(db, f"""
                 SELECT {report_day("created_at")} AS day,
-                       SUM(amount_rub) AS amount
+                       COUNT(*) AS events, SUM(amount_rub) AS amount
                 FROM prompt_repeat_events WHERE author_id = ? GROUP BY 1
             """, (user_id,))
             periods = {key: {1: _empty_line(), 2: _empty_line()} for key in PERIOD_DAYS}
             repeats = {key: Decimal(0) for key in PERIOD_DAYS}
+            repeat_counts = dict.fromkeys(PERIOD_DAYS, 0)
 
             def day_bucket(day):
                 return daily.setdefault(day, {"day": day, "level1_rub": Decimal(0),
@@ -157,11 +158,25 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 for key in PERIOD_DAYS:
                     if applicable(day, key):
                         repeats[key] += amount
+                        repeat_counts[key] += int(row["events"])
                 if day and starts["month"] <= day <= today.isoformat():
                     day_bucket(day)["repeat_rub"] += amount
 
-            summary = {key: _serialize_period(lines, repeats[key])
-                       for key, lines in periods.items()}
+            payment_counts = await _one(db, f"""
+                SELECT COUNT(DISTINCT pc.transaction_id) AS lifetime,
+                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS today,
+                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS week,
+                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS month
+                FROM partner_commissions pc
+                JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
+                WHERE pc.referrer_id = ?
+            """, (starts["today"], today.isoformat(), starts["week"], today.isoformat(),
+                  starts["month"], today.isoformat(), user_id))
+            summary = {key: {
+                **_serialize_period(lines, repeats[key]),
+                "purchase_count": int(payment_counts["lifetime" if key == "all" else key]),
+                "repeat_count": repeat_counts[key],
+            } for key, lines in periods.items()}
             for i in range(30):
                 day_bucket((today - timedelta(days=i)).isoformat())
             chart = [{key: float(value) if isinstance(value, Decimal) else value
@@ -245,6 +260,24 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                     "created_at": _iso(row["created_at"], source_zone), "turnover_rub": _number(row["base_amount_rub"]),
                     "percent": float(row["percent"]), "commission_rub": _number(row["amount_rub"]),
                     "level": int(row["level"]),
+                } for row in rows[:PAGE_SIZE]]
+            elif detail == "repeats":
+                rows = await _rows(db, f"""
+                    SELECT e.id, e.created_at, e.amount_rub, e.credits_spent,
+                           e.source_type, u.first_name, u.username
+                    FROM prompt_repeat_events e
+                    LEFT JOIN users u ON u.id = e.repeater_id
+                    WHERE e.author_id = ?
+                      AND (? = 'all' OR {report_day("e.created_at")} BETWEEN ? AND ?)
+                    ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?
+                """, (user_id, period, starts[period] or "", today.isoformat(), PAGE_SIZE + 1, offset))
+                entries = [{
+                    "id": str(row["id"]), "name": row["first_name"] or "Пользователь",
+                    "username": row["username"] or None,
+                    "created_at": _iso(row["created_at"], source_zone),
+                    "amount_rub": _number(row["amount_rub"]),
+                    "credits_spent": float(row["credits_spent"] or 0),
+                    "source_type": row["source_type"],
                 } for row in rows[:PAGE_SIZE]]
             else:
                 rows = await _rows(db, """

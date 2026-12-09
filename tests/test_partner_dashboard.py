@@ -89,3 +89,34 @@ async def test_history_gap_is_not_added_to_earnings_or_balance():
     assert data["history_coverage"]["unmatched_direct_turnover_rub"] == 1000
     assert data["periods"]["all"]["income_rub"] == 0
     assert data["available_rub"] == 0
+
+
+@pytest.mark.asyncio
+async def test_repeat_history_is_owner_scoped_and_counted_by_credit_date():
+    author = await database.get_or_create_user(910030)
+    repeater = await database.get_or_create_user(910031)
+    outsider = await database.get_or_create_user(910032)
+    async with db_backend.connect() as conn:
+        for actor, date, reward in [
+            (author.id, "2026-12-07 21:05:00", 5),
+            (author.id, "2026-11-20 10:00:00", 10),
+            (outsider.id, "2026-12-08 10:00:00", 99),
+        ]:
+            await conn.execute(
+                """INSERT INTO prompt_repeat_events(author_id,repeater_id,source_type,source_id,credits_spent,amount_rub,created_at)
+                   VALUES (?,?,'test',1,5,?,?)""",
+                (actor, repeater.id, reward, date),
+            )
+        await conn.commit()
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    result = await get_partner_dashboard(author.id, detail="repeats", period="today", now=now)
+    assert result["periods"]["today"]["repeat_count"] == 1
+    assert result["periods"]["today"]["income_rub"] == 5
+    assert result["periods"]["all"]["repeat_count"] == 2
+    assert result["periods"]["all"]["repeat_rub"] == 15
+    assert result["periods"]["all"]["purchase_count"] == 0
+    assert len(result["entries"]) == 1
+    assert result["entries"][0]["amount_rub"] == 5
+    assert "repeater_id" not in result["entries"][0]
+    assert "telegram_id" not in result["entries"][0]
+    assert result["available_rub"] == 0
