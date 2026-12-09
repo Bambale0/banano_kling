@@ -343,7 +343,7 @@ async def test_admin_and_creator_price_pages_render_without_hidden_nano3_control
     assert all("Nano Banana 3" not in button.text for row in buttons for button in row)
     assert any("Nano Banana Pro / 2.1" in button.text for row in buttons for button in row)
 
-    monkeypatch.setattr(creator_tariff_admin, "_raw_tariff", lambda: {})
+    monkeypatch.setattr(creator_tariff_admin, "_raw_tariff", dict)
     monkeypatch.setattr(creator_tariff_admin, "_screen", AsyncMock(return_value="fixture"))
     present = AsyncMock()
     monkeypatch.setattr(creator_tariff_admin, "_present", present)
