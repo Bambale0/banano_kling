@@ -250,3 +250,91 @@ test('HTML 524 retries the same chunk without repeating the preceding chunk', as
     index: 1,
   })
 })
+
+test('HappyWan continues after repeated 524 from the first unacknowledged chunk, without reserving again', async () => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Telegram-Android')
+  const file = new File(['0123456789ABCDE'], 'reference.mp4', { type: 'video/mp4' })
+  const records = new Map<number, string>()
+  let outages = 2
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/chunk')) {
+      const body = JSON.parse(String(options.body))
+      const bytes = atob(body.chunk_base64)
+      const previous = records.get(body.index)
+      if (previous !== undefined) expect(previous).toBe(bytes)
+      records.set(body.index, bytes)
+      if (body.index === 1 && outages-- > 0) {
+        return { ok: false, status: 524, text: async () => '<html>Timeout</html>' } as Response
+      }
+    }
+    return success(url, options)
+  })
+  const initialProgress = jest.fn()
+  await expect(api.uploadWan3PrimeReference('video', file, undefined, initialProgress, { resumeOnTimeout: true }))
+    .rejects.toMatchObject({ name: 'Wan3UploadCanResume' })
+  expect(initialProgress.mock.calls).toEqual([[0, 15], [5, 15]])
+  expect(fetchMock.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['init', 'chunk', 'chunk', 'chunk'])
+  const resumedProgress = jest.fn()
+  await expect(api.uploadWan3PrimeReference('video', file, undefined, resumedProgress, { resumeOnTimeout: true }))
+    .resolves.toMatchObject({ url: 'https://owned.test/photo.jpeg' })
+  const chunks = fetchMock.mock.calls.filter(([url]) => url.endsWith('/chunk')).map(([, opts]) => JSON.parse(opts.body))
+  expect(chunks.map(part => part.index)).toEqual([0, 1, 1, 1, 2])
+  expect(new Set(chunks.map(part => part.upload_id)).size).toBe(1)
+  expect(resumedProgress.mock.calls).toEqual([[5, 15], [10, 15], [15, 15]])
+  expect(Array.from(records.values()).join('')).toBe('0123456789ABCDE')
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(0)
+})
+
+test('HappyWan never resumes a different File even when name and size match', async () => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone')
+  const selected = new File(['0123456789'], 'reference.mp4')
+  const changed = new File(['abcdefghij'], 'reference.mp4')
+  let fail = true
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (fail && url.endsWith('/chunk') && JSON.parse(String(options.body)).index === 1) {
+      return response({ ok: false, code: 'timeout', error: 'slow' }, 504)
+    }
+    return success(url, options)
+  })
+  await expect(api.uploadWan3PrimeReference('video', selected, undefined, undefined, { resumeOnTimeout: true }))
+    .rejects.toMatchObject({ name: 'Wan3UploadCanResume' })
+  fail = false
+  await api.uploadWan3PrimeReference('video', changed, undefined, undefined, { resumeOnTimeout: true })
+  const requests = fetchMock.mock.calls.filter(([url]) => url.endsWith('/init') || url.endsWith('/cancel'))
+  expect(requests.map(([url]) => url.split('/').at(-1))).toEqual(['init', 'cancel', 'init'])
+  expect(JSON.parse(requests[0][1].body).upload_id).toBe(JSON.parse(requests[1][1].body).upload_id)
+  expect(JSON.parse(requests[2][1].body).upload_id).not.toBe(JSON.parse(requests[0][1].body).upload_id)
+})
+
+test('discard after a resumable error releases only the exact pending reference', async () => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
+  const file = new File(['0123456789'], 'reference.mp4')
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => url.endsWith('/chunk')
+    ? response({ ok: false, code: 'timeout', error: 'slow' }, 504) : success(url, options))
+  await expect(api.uploadWan3PrimeReference('video', file, undefined, undefined, { resumeOnTimeout: true }))
+    .rejects.toMatchObject({ name: 'Wan3UploadCanResume' })
+  const id = JSON.parse(String(fetchMock.mock.calls[0][1].body)).upload_id
+  await api.discardResumableWanReference(new File(['0123456789'], 'reference.mp4'))
+  expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/cancel'))).toBe(false)
+  await api.discardResumableWanReference(file)
+  const cancellations = fetchMock.mock.calls.filter(([url]) => url.endsWith('/cancel'))
+  expect(cancellations).toHaveLength(1)
+  expect(JSON.parse(String(cancellations[0][1].body)).upload_id).toBe(id)
+})
+
+test('HappyWan recovers a lost finalization response without resending the complete file', async () => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
+  const file = new File(['0123456789'], 'reference.mp4')
+  let completion = 0
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/complete') && completion++ === 0) {
+      return { ok: false, status: 524, text: async () => '<html>Timeout</html>' } as Response
+    }
+    return success(url, options)
+  })
+  const upload = () => api.uploadWan3PrimeReference('video', file, undefined, undefined, { resumeOnTimeout: true })
+  await expect(upload()).rejects.toMatchObject({ name: 'Wan3UploadCanResume' })
+  await expect(upload()).resolves.toMatchObject({ url: 'https://owned.test/photo.jpeg' })
+  expect(fetchMock.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['init', 'chunk', 'chunk', 'complete', 'complete'])
+  expect(fetchMock.mock.calls[3][1].body).toBe(fetchMock.mock.calls[4][1].body)
+})

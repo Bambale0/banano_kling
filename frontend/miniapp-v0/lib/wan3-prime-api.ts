@@ -18,6 +18,15 @@ const TREND_PREVIEW_CHUNK_BYTES = 1024 * 1024
 const TREND_PREVIEW_REQUEST_TIMEOUT_MS = 30_000
 
 class TrendPreviewRequestTimeout extends Error {}
+class Wan3MediaRequestTimeout extends Error {
+  constructor() { super('Сервер не ответил за 15 минут. Проверьте сеть и повторите загрузку.') }
+}
+class Wan3UploadCanResume extends Error {
+  constructor() {
+    super('Связь прервалась. Нажмите «Повторить загрузку», чтобы продолжить с сохранённого места.')
+    this.name = 'Wan3UploadCanResume'
+  }
+}
 class TrendPreviewFinalizationPending extends Error {}
 
 interface TrendPreviewRetryPolicy {
@@ -53,7 +62,7 @@ async function mediaRequest<T>(request: (signal: AbortSignal) => Promise<T>, sig
     return await Promise.race([request(controller.signal), aborted])
   } catch (error) {
     if (timedOut && timeoutMs !== WAN3_PRIME_MEDIA_TIMEOUT_MS) throw new TrendPreviewRequestTimeout()
-    if (timedOut) throw new Error('Сервер не ответил за 15 минут. Проверьте сеть и повторите загрузку.')
+    if (timedOut) throw new Wan3MediaRequestTimeout()
     throw error
   } finally {
     clearTimeout(timeout)
@@ -193,7 +202,7 @@ export function wan3SafeError(error: unknown, fallback: string): string {
     'Предыдущая загрузка ещё завершается. Дождитесь подтверждения отмены.',
     'Сервер не ответил за 15 минут. Проверьте сеть и повторите загрузку.',
   ].includes(error.message))) return error.message
-  if (error instanceof Wan3PrimeUploadCleanupError || error instanceof Wan3ImageReadError) return error.message
+  if (error instanceof Wan3PrimeUploadCleanupError || error instanceof Wan3ImageReadError || error instanceof Wan3UploadCanResume) return error.message
   return fallback
 }
 
@@ -348,6 +357,14 @@ const pendingUploads = new Map<string, PendingWanUpload>()
 const activeUploads = new Set<string>()
 const finalizingTrendFiles = new WeakMap<File, string>()
 
+interface ReferenceUploadProgress {
+  uploadId: string
+  chunkSize: number
+  nextIndex: number
+  jsonChunks: boolean
+}
+const resumableReferences = new WeakMap<File, ReferenceUploadProgress>()
+
 export class Wan3PrimeUploadCleanupError extends Error {
   constructor() {
     super('Не удалось подтвердить отмену предыдущей загрузки. Повтор сначала проверит и освободит её; новая загрузка пока не создаётся.')
@@ -433,6 +450,27 @@ async function releaseUpload(scope: UploadScope, pending: PendingWanUpload, init
     if (!['cancelled', 'completed', 'not_found'].includes(cancelled.status)) throw new Error('Unconfirmed upload cancellation')
     rememberUpload(scope, null)
   } catch { throw new Wan3PrimeUploadCleanupError() }
+}
+
+
+// A selected file is resumable only within this page, not by filename or size.
+export async function discardResumableWanReference(file: File): Promise<void> {
+  const saved = resumableReferences.get(file)
+  if (!saved) return
+  const initData = getInitData()
+  if (!initData) throw new Wan3PrimeUploadCleanupError()
+  const scope = uploadScope(initData, false)
+  const pending = previousUpload(scope)
+  if (pending?.upload_id !== saved.uploadId) {
+    resumableReferences.delete(file)
+    return
+  }
+  if (activeUploads.has(scope.key)) throw new Wan3PrimeUploadCleanupError()
+  activeUploads.add(scope.key)
+  try {
+    await releaseUpload(scope, pending, initData)
+    resumableReferences.delete(file)
+  } finally { activeUploads.delete(scope.key) }
 }
 
 function preferJsonChunks(): boolean {
@@ -597,8 +635,11 @@ async function finishTrendPreview(pending: PendingWanUpload, file: File, initDat
   throw new TrendPreviewFinalizationPending()
 }
 
-export function uploadWan3PrimeReference(kind: Wan3PrimeUploadKind, file: File, signal?: AbortSignal, onProgress?: UploadProgress): Promise<UploadedFile> {
-  return uploadChunkedMedia(kind, file, signal, onProgress)
+export function uploadWan3PrimeReference(
+  kind: Wan3PrimeUploadKind, file: File, signal?: AbortSignal, onProgress?: UploadProgress,
+  options?: { resumeOnTimeout?: boolean },
+): Promise<UploadedFile> {
+  return uploadChunkedMedia(kind, file, signal, onProgress, options?.resumeOnTimeout)
 }
 
 export async function uploadTrendPreviewVideo(file: File, signal?: AbortSignal, onProgress?: UploadProgress): Promise<UploadedFile> {
@@ -619,7 +660,16 @@ export async function uploadTrendPreviewVideo(file: File, signal?: AbortSignal, 
   }
 }
 
-async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: AbortSignal, onProgress?: UploadProgress): Promise<UploadedFile> {
+function transientReferenceUploadError(error: unknown): boolean {
+  return error instanceof Wan3MediaRequestTimeout || error instanceof TypeError ||
+    (error instanceof Wan3PrimeApiError && ([408, 504, 524].includes(error.status)
+      || (error.status === 499 && error.code === 'upload_interrupted')))
+}
+
+async function uploadChunkedMedia(
+  kind: ChunkedUploadKind, file: File, signal?: AbortSignal, onProgress?: UploadProgress, resumeOnTimeout = false,
+): Promise<UploadedFile> {
+  const selectedFile = file
   const trend = kind === 'trend_video_preview'
   if (file.size <= 0) throw new Error('Файл пустой.')
   const maxBytes = maxBytesForKind(kind)
@@ -631,6 +681,7 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
   if (activeUploads.has(scope.key)) throw new Error('Предыдущая загрузка ещё завершается. Дождитесь подтверждения отмены.')
   activeUploads.add(scope.key)
   let pending: PendingWanUpload | undefined
+  let checkpoint: ReferenceUploadProgress | undefined
   let stage = kind === 'image' ? 'read' : 'init'
   const startedAt = Date.now()
   try {
@@ -651,34 +702,49 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
       }
       // A replacement may be chosen while the old file is still finishing.
       // Let the server reconcile or expire the old upload; don't cancel it.
-    } else if (previous) {
+    }
+    const resume = resumeOnTimeout ? resumableReferences.get(selectedFile) : undefined
+    if (previous?.phase === 'known' && previous.kind === kind && resume?.uploadId === previous.upload_id) {
+      pending = previous
+      checkpoint = resume
+    } else if (previous && !(trend && previous.phase === 'finalizing')) {
       await releaseUpload(scope, previous, initData)
     }
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    stage = 'init'
     const contentType = file.type || 'application/octet-stream'
-    pending = { upload_id: crypto.randomUUID().replace(/-/g, ''), kind, filename: file.name,
-      size: file.size, content_type: contentType, phase: 'initializing' }
-    rememberUpload(scope, pending)
-    onProgress?.(0, file.size)
-    const init = await initializeUpload(pending, initData)
-    if (init.upload_id !== pending.upload_id) throw new Error('Сервер вернул другую сессию загрузки.')
-    pending.phase = 'known'; rememberUpload(scope, pending)
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    const trendPolicy = trend && validTrendPreviewPolicy(init.retry_policy) ? init.retry_policy : undefined
-    if (trend && (init.chunk_size !== TREND_PREVIEW_CHUNK_BYTES || !trendPolicy)) {
-      throw new Error('Сервер не поддерживает загрузку промо-видео по частям.')
+    let chunkSize: number
+    let trendPolicy: TrendPreviewRetryPolicy | undefined
+    if (pending && checkpoint) {
+      chunkSize = checkpoint.chunkSize
+    } else {
+      stage = 'init'
+      pending = { upload_id: crypto.randomUUID().replace(/-/g, ''), kind, filename: file.name,
+        size: file.size, content_type: contentType, phase: 'initializing' }
+      rememberUpload(scope, pending)
+      onProgress?.(0, file.size)
+      const init = await initializeUpload(pending, initData)
+      if (init.upload_id !== pending.upload_id) throw new Error('Сервер вернул другую сессию загрузки.')
+      pending.phase = 'known'; rememberUpload(scope, pending)
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      trendPolicy = trend && validTrendPreviewPolicy(init.retry_policy) ? init.retry_policy : undefined
+      if (trend && (init.chunk_size !== TREND_PREVIEW_CHUNK_BYTES || !trendPolicy)) {
+        throw new Error('Сервер не поддерживает загрузку промо-видео по частям.')
+      }
+      chunkSize = Number.isFinite(init.chunk_size) && init.chunk_size > 0 ? init.chunk_size : WAN3_PRIME_CHUNK_BYTES
     }
-    const chunkSize = Number.isFinite(init.chunk_size) && init.chunk_size > 0 ? init.chunk_size : WAN3_PRIME_CHUNK_BYTES
+    const uploadId = pending.upload_id
     const total = Math.ceil(file.size / chunkSize)
-    let jsonChunks = preferJsonChunks()
+    let jsonChunks = checkpoint?.jsonChunks ?? preferJsonChunks()
+    if (checkpoint) onProgress?.(Math.min(file.size, checkpoint.nextIndex * chunkSize), file.size)
+    if (resumeOnTimeout && !checkpoint) {
+      checkpoint = { uploadId, chunkSize, nextIndex: 0, jsonChunks }
+    }
     stage = 'chunk'
-
-    for (let index = 0; index < total; index += 1) {
+    for (let index = checkpoint?.nextIndex || 0; index < total; index += 1) {
       const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize), contentType)
       const sendJsonChunk = () => mediaRequest(async activeSignal => {
         const chunk_base64 = await chunkToBase64(chunk, activeSignal)
-        return wan3PostJson<{ ok: true }>('upload/chunk', { upload_id: init.upload_id, index, total, chunk_base64 }, activeSignal, initData, true)
+        return wan3PostJson<{ ok: true }>('upload/chunk', { upload_id: uploadId, index, total, chunk_base64 }, activeSignal, initData, true)
       }, signal, trend ? TREND_PREVIEW_REQUEST_TIMEOUT_MS : undefined)
       if (trendPolicy) {
         await retryTrendPreviewChunk(sendJsonChunk, trendPolicy, signal)
@@ -692,7 +758,7 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
           const form = new FormData()
           form.append('init_data', initData)
           form.append('start_param_fallback', getStartParamFallback())
-          form.append('upload_id', init.upload_id)
+          form.append('upload_id', uploadId)
           form.append('index', String(index))
           form.append('total', String(total))
           form.append('chunk', chunk, file.name)
@@ -717,9 +783,11 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
         // One retry of the same idempotent chunk; never recreate a reservation,
         // retry authorization/validation failures, or restart an aborted upload.
         jsonChunks = true
+        if (checkpoint) checkpoint.jsonChunks = true
         await sendJsonChunk()
       }
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      if (checkpoint) checkpoint.nextIndex = index + 1
       onProgress?.(Math.min(file.size, (index + 1) * chunkSize), file.size)
     }
 
@@ -735,10 +803,11 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
       return uploaded
     }
     const completed = await mediaRequest(activeSignal => wan3PostJson<Wan3PrimeUploadCompleteResponse>('upload/complete', {
-      upload_id: init.upload_id,
-    }, activeSignal, initData), signal)
+      upload_id: uploadId,
+    }, activeSignal, initData, resumeOnTimeout), signal)
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     rememberUpload(scope, null)
+    resumableReferences.delete(selectedFile)
     return uploadedFileFromWan3(file, completed)
   } catch (error) {
     if (stage !== 'read' && !(error instanceof Error && error.name === 'AbortError')) {
@@ -749,7 +818,15 @@ async function uploadChunkedMedia(kind: ChunkedUploadKind, file: File, signal?: 
         status: error instanceof Wan3PrimeApiError ? error.status : 0,
       })
     }
+    const completing = stage === 'complete' && error instanceof Wan3PrimeApiError
+      && error.status === 409 && error.code === 'upload_finalizing'
+    if (pending && checkpoint && !signal?.aborted && (stage === 'chunk' || stage === 'complete')
+        && (transientReferenceUploadError(error) || completing)) {
+      resumableReferences.set(selectedFile, checkpoint)
+      throw new Wan3UploadCanResume()
+    }
     if (pending) {
+      resumableReferences.delete(selectedFile)
       if (pending.phase === 'finalizing') {
         if (error instanceof TrendPreviewFinalizationPending || signal?.aborted) throw error
         finalizingTrendFiles.delete(file)
