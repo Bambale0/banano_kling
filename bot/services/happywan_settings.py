@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 
 from bot.services.happywan_billing import _rate, build_quote
 from bot.services.happywan_contract import DEFAULT_SCENARIO, RATIOS, RESOLUTIONS
@@ -73,12 +74,45 @@ def is_public_enabled(price_config, key):
         return False
 
 
-def quote_from_config(price_config, *, key, resolution, duration, video_durations):
+def creator_rate_cells(key):
+    if key not in MODEL_KEYS:
+        raise ValueError("Unknown HappyWan creator model")
+    directions = ("input", "output") if key == "happywan_prime" else ("output",)
+    return tuple((quality, direction) for quality in ("480P", "720P", "1080P") for direction in directions)
+
+
+def validate_creator_rates(raw):
+    """Optional independent overrides; absent cells keep ordinary tariffs."""
+    if not isinstance(raw, dict) or set(raw) - set(MODEL_KEYS):
+        raise ValueError("Invalid HappyWan creator models")
+    normalized = {}
+    for key, rates in raw.items():
+        validated = validate_model_config(key, {"billing_rates": rates})
+        normalized[key] = validated["billing_rates"]
+    return normalized
+
+
+def quote_from_config(price_config, *, key, resolution, duration, video_durations, tariff="standard"):
     config = read_model_config(price_config, key)
     model = MODEL_KEYS[key]
-    rates = config["billing_rates"]
+    rates = deepcopy(config["billing_rates"])
+    revision_payload = {"model": model, "rates": rates}
+    creator = price_config.get("creator_tariff", {})
+    # The lifecycle resolves tariff from authenticated server membership and
+    # rechecks it inside the locked reservation transaction.
+    if tariff == "creator" and isinstance(creator, dict) and creator.get("enabled") is True:
+        try:
+            overrides = validate_creator_rates(creator.get("happywan_rates", {})).get(key, {})
+        except (TypeError, ValueError):
+            overrides = {}
+        for quality, cells in overrides.items():
+            # Never use a creator override to make an unpriced public model available.
+            if quality in rates:
+                rates[quality].update({direction: rate for direction, rate in cells.items() if direction in rates[quality]})
+        if overrides.get(resolution):
+            revision_payload["profile"] = "creator"
     revision = hashlib.sha256(json.dumps(
-        {"model": model, "rates": rates}, sort_keys=True, separators=(",", ":")
+        revision_payload, sort_keys=True, separators=(",", ":")
     ).encode()).hexdigest()
     return build_quote(model=model, resolution=resolution, duration=duration,
                        video_durations=video_durations, rates={model: rates}, revision=revision)

@@ -1374,7 +1374,7 @@ async def open_wan3_curated_trend(callback: types.CallbackQuery, state: FSMConte
 
 
 
-# Closed HappyWan preview shares storage and durable lifecycle, not WAN3 modes.
+# HappyWan shares storage and durable lifecycle, not WAN3 modes.
 class HappyWanPreviewStates(StatesGroup):
     editing = State()
 
@@ -1430,25 +1430,34 @@ def _happywan_actions(draft):
         if draft["status"] in {None, "unknown"}:
             return _keyboard([row(("Проверить этот запуск", "launch"))])
         return _keyboard([row(("Новая генерация", "new")), [("🔙 К моделям", "video_change_model")]])
-    rows = [row(("Быстрый старт" if draft["pro"] else "⚙️ PRO", "pro"), ("✏️ Промпт", "prompt"))]
+    rows = [row(("✏️ Описать видео (промпт)", "prompt"))]
+    if mode == "reference":
+        rows.append(row(("📷 Добавить фото-референсы", "media:image")))
+    elif mode == "frames":
+        rows.append(row(("Первый кадр", "media:first"), ("Последний кадр", "media:last")))
+    elif mode in {"edit", "extend"}:
+        rows.append(row(("📎 Исходное видео", "media:video")))
     if draft["pro"]:
         rows.extend(row(*[(label, "mode:" + key) for key, label in list(_HAPPY_MODES.items())[i:i+2]])
                     for i in range(0, len(_HAPPY_MODES), 2))
-    if mode in {"reference", "edit", "extend"}:
-        rows.append(row(("Фото", "media:image"), ("Видео", "media:video"), ("Аудио", "media:audio")))
-    elif mode == "frames":
-        rows.append(row(("Первый кадр", "media:first"), ("Последний кадр", "media:last")))
+        if mode in {"reference", "edit", "extend"}:
+            if mode != "reference":
+                rows.append(row(("📷 Фото-референсы", "media:image")))
+            if mode == "reference":
+                rows.append(row(("📎 Видео-референс (исходник)", "media:video")))
+            rows.append(row(("🎵 Аудио-референс (исходник)", "media:audio")))
     if any(recipe.get(field) for field in _HAPPY_FIELDS.values()):
         rows.append(row(("Удалить материалы", "clear")))
     rows.append(row(*[(quality, "quality:" + quality) for quality in RESOLUTIONS]))
     if mode != "edit":
         rows.append(row(("Длительность", "duration"), ("Auto", "auto")))
-    rows.append(row(("Звук вкл" if recipe["audio"] else "Звук выкл", "audio")))
+    rows.append(row(("🔊 Звук результата: вкл" if recipe["audio"] else "🔇 Звук результата: выкл", "audio")))
     if draft["pro"] and mode not in {"edit", "extend"}:
         ratios = (*RATIOS, "21:9")
         rows.extend(row(*[(ratio, "ratio:" + ratio) for ratio in ratios[i:i+3]])
                     for i in range(0, len(ratios), 3))
-    rows.append(row(("▶️ Создать видео", "launch")) if draft["quote_hash"] else row(("Проверить настройки", "quote")))
+    rows.append(row(("⚙️ Свернуть дополнительные настройки" if draft["pro"] else "⚙️ Дополнительные настройки · PRO", "pro")))
+    rows.append(row(("▶️ Создать видео", "launch")) if draft["quote_hash"] else row(("💰 Рассчитать стоимость", "quote")))
     rows.append([("🔙 К моделям", "video_change_model")])
     return _keyboard(rows)
 
@@ -1457,25 +1466,48 @@ def _happywan_text(draft):
     recipe = draft["recipe"]
     label = "HappyWan Prime" if recipe["model"] == "happywan_prime" else "HappyWan"
     duration = "Auto" if recipe["duration"] == -1 else str(recipe["duration"]) + " с"
+    mode = recipe["scenario"]
+    ratio = "Автоформат" if recipe["aspect_ratio"] == "adaptive" else recipe["aspect_ratio"]
     lines = [
-        f"🎬 {label}",
-        f"Режим: {_HAPPY_MODES[recipe['scenario']]}",
-        f"{recipe['resolution']} · {recipe['aspect_ratio']} · {duration}",
-        f"Фото: {len(recipe['reference_image_urls'])}/50 · Видео: {len(recipe['reference_video_urls'])} · Аудио: {len(recipe['reference_audio_urls'])}/10",
-        f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}",
-        "Промпт: " + (recipe["prompt"][:350] or "не задан"),
-        "Перед запуском проверьте настройки и подтвердите стоимость.",
+        f"🎬 {label} — создание видео",
+        "Режим: автоматически по фото-референсам" if mode == "reference" else f"Режим: {_HAPPY_MODES[mode]}",
+        f"{recipe['resolution']} · {ratio} · {duration}",
+        "",
     ]
+    if mode == "reference":
+        lines.extend([
+            "1. Отправьте одно или несколько фото прямо в чат.",
+            "2. Опишите, какое видео создать (можно в подписи к фото).",
+            "3. Рассчитайте стоимость и подтвердите запуск.",
+            "",
+        ])
+    elif mode == "frames":
+        lines.append("Добавьте первый и при необходимости последний кадр.")
+    elif mode in {"edit", "extend"}:
+        lines.append("Добавьте исходное видео, которое нужно изменить или продолжить.")
+    else:
+        lines.append("Опишите словами, какое видео создать.")
+    if mode in {"reference", "edit", "extend"}:
+        lines.append(f"📷 Фото-референсы: {len(recipe['reference_image_urls'])}/50")
+        if draft["pro"] or recipe["reference_video_urls"] or recipe["reference_audio_urls"]:
+            lines.append(f"Доп. референсы: видео — {len(recipe['reference_video_urls'])}, аудио — {len(recipe['reference_audio_urls'])}")
+    elif mode == "frames":
+        lines.append(f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}")
+    lines.append("✏️ Промпт: " + (recipe["prompt"][:350] or "не задан"))
     if draft.get("prompt_invalid"):
         lines.append("Промпт не обновлён. Нажмите «Промпт» и пришлите сокращённый текст.")
     if draft.get("input_kind"):
         lines.append("Отправьте: " + {
             "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд", "duration": "целое число 2–45",
-            "image": "фото или ссылку", "video": "видео или ссылку", "audio": "аудио или ссылку",
+            "image": "фото-референсы или ссылку на изображение",
+            "video": "исходное видео или ссылку на него (не готовый результат)",
+            "audio": "исходное аудио или ссылку на него",
             "first": "первый кадр", "last": "последний кадр",
         }[draft["input_kind"]])
     elif draft["quote_hash"] and not draft["attempted"]:
         lines.append("Материалы проверены. " + str(draft.get("price_notice") or "Подтвердите запуск."))
+    elif mode == "reference" and not draft["pro"]:
+        lines.append("Видео- и аудио-референсы — в дополнительных настройках.")
     if draft["attempted"]:
         lines.append("Задача: " + str(draft.get("task_id") or "подтверждение ещё не получено"))
         lines.append("Статус: " + str(draft.get("status") or "не подтверждён"))
@@ -1618,8 +1650,11 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                         recipe[media_field] = None if media_field.endswith("_url") else []
                     draft["media_order"] = {}
                 elif action.startswith("media:") and _happywan_media_allowed(recipe, action.split(":", 1)[1]):
-                    draft["input_kind"] = action.split(":", 1)[1]
-                elif action.startswith("mode:") and action.split(":", 1)[1] in _HAPPY_MODES:
+                    selected_kind = action.split(":", 1)[1]
+                    if not draft["pro"] and (selected_kind == "audio" or (selected_kind == "video" and recipe["scenario"] == "reference")):
+                        raise ValueError("Видео- и аудио-референсы находятся в дополнительных настройках.")
+                    draft["input_kind"] = selected_kind
+                elif draft["pro"] and action.startswith("mode:") and action.split(":", 1)[1] in _HAPPY_MODES:
                     _happywan_change_mode(draft, action.split(":", 1)[1])
                 elif action.startswith("quality:") and action.split(":", 1)[1] in RESOLUTIONS:
                     recipe["resolution"] = action.split(":", 1)[1]
@@ -1747,8 +1782,14 @@ async def receive_happywan_preview(message: types.Message, state: FSMContext):
             elif is_media:
                 if kind not in _HAPPY_FIELDS:
                     if _looks_url(text):
-                        raise ValueError("Выберите тип материала перед отправкой ссылки.")
-                    kind = _detected_input_kind(message)
+                        if recipe["scenario"] == "reference":
+                            kind = "image"
+                        else:
+                            raise ValueError("Выберите тип материала перед отправкой ссылки.")
+                    else:
+                        kind = _detected_input_kind(message)
+                if recipe["scenario"] == "reference" and not draft["pro"] and kind in {"video", "audio"}:
+                    raise ValueError("Для создания видео просто отправьте фото. Чтобы добавить исходное видео или аудио, откройте «Дополнительные настройки».")
                 if not _happywan_media_allowed(recipe, kind):
                     raise ValueError("Этот материал не поддерживается выбранным режимом.")
                 field = _HAPPY_FIELDS[kind]

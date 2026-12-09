@@ -499,3 +499,61 @@ def test_happywan_family_replaces_veo_tab_but_preserves_existing_video_models(mo
     price["costs_reference"]["video_models"]["happywan"]["public_enabled"] = False
     closed = _advanced_video_models_keyboard(family="all")
     assert not any(button.callback_data == "video_models:happywan:0" for row in closed.inline_keyboard for button in row)
+
+
+@pytest.mark.asyncio
+async def test_happywan_photo_first_and_advanced_reference_controls(runtime, monkeypatch):
+    from bot.services.preset_manager import preset_manager
+
+    monkeypatch.setattr(wan3_prime, "_happywan_admin", lambda _uid: True)
+    monkeypatch.setattr(preset_manager, "get_price_config", dict)
+    state = FakeState()
+    opened = FakeCallback("happywan_open:happywan")
+    await wan3_prime.open_happywan_preview(opened, state)
+
+    def draft():
+        return state.data["happywan_preview"]
+
+    def actions():
+        return {button.callback_data.split(":")[-1] for row in wan3_prime._happywan_actions(draft()).inline_keyboard for button in row}
+
+    def labels():
+        return {button.text for row in wan3_prime._happywan_actions(draft()).inline_keyboard for button in row}
+
+    async def action(name):
+        await wan3_prime.happywan_preview_action(FakeCallback(f"hw:{draft()['revision']}:{name}"), state)
+
+    assert draft()["recipe"]["scenario"] == "reference"
+    assert draft()["input_kind"] is None
+    assert "📷 Добавить фото-референсы" in labels()
+    assert "⚙️ Дополнительные настройки · PRO" in labels()
+    assert "💰 Рассчитать стоимость" in labels()
+    assert not {"video", "audio"} & {button.callback_data.rsplit("media:", 1)[-1] for row in wan3_prime._happywan_actions(draft()).inline_keyboard for button in row if ":media:" in button.callback_data}
+    assert "Отправьте одно или несколько фото прямо в чат" in wan3_prime._happywan_text(draft())
+    assert "Кадры:" not in wan3_prime._happywan_text(draft())
+    await wan3_prime.receive_happywan_preview(FakeMessage(photo=[FakeFile("photo1")]), state)
+    await wan3_prime.receive_happywan_preview(FakeMessage(text="https://example.test/photo.jpg"), state)
+    await wan3_prime.receive_happywan_preview(FakeMessage(text="Оживи фото"), state)
+    assert len(draft()["recipe"]["reference_image_urls"]) == 2
+    assert draft()["recipe"]["prompt"] == "Оживи фото"
+    blocked = FakeMessage(video=FakeFile("unintended"))
+    await wan3_prime.receive_happywan_preview(blocked, state)
+    assert "Дополнительные настройки" in blocked.answers[-1][0]
+    assert not draft()["recipe"]["reference_video_urls"]
+    assert len(runtime.stored) == 1
+
+    await action("pro")
+    assert "📎 Видео-референс (исходник)" in labels()
+    assert "🎵 Аудио-референс (исходник)" in labels()
+    await action("media:video")
+    await wan3_prime.receive_happywan_preview(FakeMessage(video=FakeFile("source")), state)
+    await action("media:audio")
+    await wan3_prime.receive_happywan_preview(FakeMessage(audio=FakeFile("sound")), state)
+    await action("pro")
+    assert "📎 Видео-референс (исходник)" not in labels()
+    assert "🎵 Аудио-референс (исходник)" not in labels()
+    assert len(draft()["recipe"]["reference_image_urls"]) == 2
+    assert draft()["recipe"]["reference_video_urls"] == ["https://owned.test/video/source"]
+    assert draft()["recipe"]["reference_audio_urls"] == ["https://owned.test/audio/sound"]
+    assert "Доп. референсы: видео — 1, аудио — 1" in wan3_prime._happywan_text(draft())
+    assert "quote" in actions()

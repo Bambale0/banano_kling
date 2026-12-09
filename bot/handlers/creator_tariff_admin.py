@@ -28,6 +28,7 @@ from bot.creator_tariff_membership import (
     record_creator_tariff_config_audit,
     set_creator_tariff_membership,
 )
+from bot.services import happywan_settings
 from bot.services.preset_manager import preset_manager
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ _CONFIG_LOCK = asyncio.Lock()
 MODEL_LABELS = {
     "seedance_2": "Seedance 2.0", "seedance_2_5": "Seedance 2.5",
     "wan_3": "Wan 3.0", "wan_3_prime": "Wan 3.0 Prime",
+    "happywan": "HappyWan", "happywan_prime": "HappyWan Prime",
     "nano-banana-pro": "Nano Banana Pro",
     "banana_2": "Nano Banana 2.1",
     "banana_3": "Nano Banana 3",
@@ -64,6 +66,8 @@ def _editable_qualities(status):
     return {
         **status['required_qualities'],
         **image_qualities,
+        **{key: [f'{quality}_{direction}' for quality, direction in happywan_settings.creator_rate_cells(key)]
+           for key in happywan_settings.MODEL_KEYS},
         **{
             f'genjutsu/{operation}': qualities
             for operation, qualities in GENJUTSU_QUALITIES.items()
@@ -76,6 +80,8 @@ def _is_image_model(model: str) -> bool:
 
 
 def _rate_help(model):
+    if model in happywan_settings.MODEL_KEYS:
+        return 'Ставка 🍌/сек. HappyWan: вход + выход по одной ставке; Prime: отдельные вход и выход. Auto резервирует 45 секунд выхода. Незаданная ставка — обычная.'
     if model.startswith('genjutsu/'):
         return 'Целое число от 1 до 10000. Ставка шага умножается на его длительность и число вариантов.'
     if model == "seedream_55":
@@ -178,7 +184,7 @@ async def _home(event, state, notice=""):
         "🎬 <b>Тариф креатора</b>\n\n"
         f"Статус: <b>{'включён' if active else 'выключен'}</b>\n"
         "Доступ назначается отдельно по Telegram ID. Права администратора и баланс не меняются.\n"
-        "Цены задаются отдельно для каждой модели и качества. Для незаданных фото, WAN и Genjutsu действует обычная цена.\n"
+        "Цены задаются отдельно для каждой модели и качества. Для незаданных фото, WAN, HappyWan и Genjutsu действует обычная цена.\n"
     )
     if not active:
         text += "\nСейчас применяется обычная цена, даже для назначенных креаторов.\n"
@@ -191,6 +197,7 @@ async def _home(event, state, notice=""):
     await _present(event, text, [
         [_button("👤 Найти пользователя по ID", _cb("lookup", token))],
         [_button("💰 Цены креатора", _cb("prices", token))],
+        [_button("🔥 HappyWan · цены Creator", _cb("happywan_prices", token))],
         [_button("🎬 Genjutsu · цены Creator", _cb("genjutsu_prices", token))],
         [_button("⏸ Выключить…" if status["enabled"] else "▶️ Включить…", _cb("toggle", token, int(not status["enabled"])))],
         [_button("🔙 Разделы цен", "admin_prices")],
@@ -237,7 +244,13 @@ async def _prices(event, state, notice="", *, group="all"):
     status = creator_tariff_status()
     raw = _raw_tariff()
     token = await _screen(state, creator_config_fingerprint=_fingerprint(raw), creator_price_group=group)
-    if group == "genjutsu":
+    if group == "happywan":
+        lines = [
+            "🔥 <b>HappyWan · цены Creator</b>",
+            "🍌/сек: HappyWan — одна ставка на вход и выход; Prime — разные ставки. Незаданные цены используют обычный тариф. Публичный доступ не меняется.",
+            "",
+        ]
+    elif group == "genjutsu":
         lines = [
             "🎬 <b>Genjutsu · цены Creator</b>",
             "Отдельные ставки 🍌/сек для Genjutsu и Genjutsu Light. Незаданные цены используют обычный тариф; публичный доступ и базовые цены не меняются.",
@@ -251,9 +264,16 @@ async def _prices(event, state, notice="", *, group="all"):
         ]
     rows = []
     for model, qualities in _editable_qualities(status).items():
+        is_happywan = model in happywan_settings.MODEL_KEYS
+        if (group == "happywan") != is_happywan:
+            continue
         if group == "genjutsu" and not model.startswith("genjutsu/"):
             continue
-        if model.startswith('genjutsu/'):
+        if is_happywan:
+            rates = {f"{quality}_{direction}": float(rate)
+                     for quality, cells in status.get("happywan_rates", {}).get(model, {}).items()
+                     for direction, rate in cells.items()}
+        elif model.startswith('genjutsu/'):
             rates = status.get('genjutsu', {}).get('prices', {}).get(model.split('/', 1)[1], {})
         elif _is_image_model(model):
             entry = status.get('image_models', {}).get(model, {})
@@ -264,7 +284,11 @@ async def _prices(event, state, notice="", *, group="all"):
             rates = status['video_models'].get(model, {}).get('quality_costs', {})
         for quality in qualities:
             rate = rates.get(quality)
-            label = f"{MODEL_LABELS.get(model, model)} · {'референс' if quality == 'ref' else quality}"
+            shown_quality = quality
+            if is_happywan:
+                resolution, direction = quality.split("_", 1)
+                shown_quality = f"{resolution} · {'вход' if direction == 'input' else 'выход' if model == 'happywan_prime' else 'видео'}"
+            label = f"{MODEL_LABELS.get(model, model)} · {'референс' if quality == 'ref' else shown_quality}"
             unit = (
                 "🍌/реф." if model == "seedream_55" and quality == "ref"
                 else "🍌/изобр." if _is_image_model(model)
@@ -343,6 +367,8 @@ async def _handle_callback(callback, state, data, parts):
         return await state.update_data(creator_prompt_id=getattr(prompt, "message_id", 0))
     if action == "prices" and not args:
         return await _prices(callback, state)
+    if action == "happywan_prices" and not args:
+        return await _prices(callback, state, group="happywan")
     if action == "genjutsu_prices" and not args:
         return await _prices(callback, state, group="genjutsu")
     if action == "view" and len(args) == 1 and args[0].isdigit():
@@ -461,7 +487,10 @@ async def creator_tariff_message(message: types.Message, state: FSMContext):
                 raise ValueError("Модель или качество изменились. Откройте раздел цен заново.")
             candidate = _raw_tariff()
             candidate.setdefault("enabled", False)
-            if model.startswith('genjutsu/'):
+            if model in happywan_settings.MODEL_KEYS:
+                resolution, direction = quality.split('_', 1)
+                candidate.setdefault('happywan_rates', {}).setdefault(model, {}).setdefault(resolution, {})[direction] = price
+            elif model.startswith('genjutsu/'):
                 if not price.is_integer() or price > 10000:
                     raise ValueError('Для Genjutsu нужна целая цена от 1 до 10000.')
                 candidate.setdefault('genjutsu', {}).setdefault('prices', {}).setdefault(model.split('/', 1)[1], {})[quality] = int(price)
