@@ -451,15 +451,17 @@ async def _upload_chunk_route(request: web.Request) -> web.Response:
                or not str(fields[key]).isascii() or not str(fields[key]).isdigit() for key in ('index', 'total')):
             raise Wan3PrimeValidationError('Неверный номер части файла.')
         save_started = time.monotonic()
-        await wan3_prime_storage.save_chunk(actor, upload_id=fields['upload_id'],
+        stages = await wan3_prime_storage.save_chunk(actor, upload_id=fields['upload_id'],
             index=int(fields['index']), total=int(fields['total']), chunk=chunk)
+        stages = stages if isinstance(stages, dict) else {}
         logger.info(
             'Wan3 chunk accepted: upload_id=%s index=%s telegram_id=%s transport=%s '
-            'cached_bytes=%s wire_bytes=%s decoded_bytes=%s read_ms=%.1f save_ms=%.1f',
+            'cached_bytes=%s wire_bytes=%s decoded_bytes=%s read_ms=%.1f save_ms=%.1f write_ms=%s session_ms=%s',
             fields['upload_id'], fields['index'], actor.telegram_id, transport,
             getattr(request, '_wan3_chunk_cached_bytes', None),
             getattr(request, '_wan3_chunk_wire_bytes', None), len(chunk),
             read_ms, (time.monotonic() - save_started) * 1000,
+            stages.get('write_ms'), stages.get('session_ms'),
         )
         return _json_ok({'ok': True})
     except Wan3PrimeValidationError as exc:

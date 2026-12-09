@@ -1,13 +1,13 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { Wan3PrimeForm } from './wan3-prime-form'
+import { MediaField, Wan3PrimeForm } from './wan3-prime-form'
 import { normalizeWan3ImageForRetry } from '@/lib/wan3-image-normalize'
-import { Wan3PrimeApiError, Wan3PrimeUploadCleanupError, fetchWan3PrimeRepeatPlan, generateWan3Prime, importWan3PrimeReference, quoteWan3Prime, uploadWan3PrimeReference } from '@/lib/wan3-prime-api'
+import { Wan3PrimeApiError, Wan3PrimeUploadCleanupError, discardResumableWanReference, fetchWan3PrimeRepeatPlan, generateWan3Prime, importWan3PrimeReference, quoteWan3Prime, uploadWan3PrimeReference } from '@/lib/wan3-prime-api'
 
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
   quoteWan3Prime: jest.fn(), generateWan3Prime: jest.fn(),
-  uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(),
+  uploadWan3PrimeReference: jest.fn(), importWan3PrimeReference: jest.fn(), discardResumableWanReference: jest.fn(),
   fetchWan3PrimeOwnerRecipe: jest.fn(), fetchWan3PrimeRepeatPlan: jest.fn(), fetchWan3PrimeTrendPlan: jest.fn(),
 }))
 jest.mock('@/lib/wan3-image-normalize', () => ({ ...jest.requireActual('@/lib/wan3-image-normalize'), normalizeWan3ImageForRetry: jest.fn() }))
@@ -19,6 +19,7 @@ const quote = { ok: true, quote_hash: 'quote-1', reserve_cost: 60,
 beforeEach(() => {
   // Reset implementations and queued mockOnce results so a failed test cannot contaminate the next one.
   jest.resetAllMocks()
+  ;(discardResumableWanReference as jest.Mock).mockResolvedValue(undefined)
   ;(normalizeWan3ImageForRetry as jest.Mock).mockImplementation(async (file: File) =>
     new File(['compatible'], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }))
   ;(quoteWan3Prime as jest.Mock).mockResolvedValue(quote)
@@ -720,4 +721,40 @@ test('WAN visitor uploads only a face when car outfit cake are configured as cur
     repeat_replacements: { 'image:0': 'https://owned.test/face.jpg' },
     repeat_user_values: { car: 'car', outfit: 'outfit', cake: 'cake' },
   })
+})
+
+function resumableFieldProps() {
+  return { title: 'Видео', label: 'Загрузить видео', prefix: 'Video', kind: 'video' as const, values: [], limit: 1,
+    onChange: jest.fn(), onBusy: jest.fn(), onError: jest.fn(), onUploadIssue: jest.fn(), blockFailedUploads: true, resumeOnTimeout: true }
+}
+
+test.each(['reset', 'unmount'] as const)('leaving a paused HappyWan field by %s releases only the paused File', async action => {
+  const file = new File(['fixture'], 'pause.mp4', { type: 'video/mp4' })
+  const props = resumableFieldProps()
+  ;(uploadWan3PrimeReference as jest.Mock).mockRejectedValueOnce(new TypeError('network fixture'))
+  const { rerender, unmount } = render(<MediaField {...props} resetKey="draft-a" />)
+  fireEvent.change(screen.getByLabelText('Загрузить видео'), { target: { files: [file] } })
+  expect(await screen.findByRole('button', { name: 'Повторить загрузку' })).toBeVisible()
+  expect(discardResumableWanReference).not.toHaveBeenCalled()
+  if (action === 'reset') rerender(<MediaField {...props} resetKey="draft-b" />)
+  else unmount()
+  expect(discardResumableWanReference).toHaveBeenCalledTimes(1)
+  expect(discardResumableWanReference).toHaveBeenCalledWith(file)
+  expect(screen.queryByRole('button', { name: 'Повторить загрузку' })).not.toBeInTheDocument()
+})
+
+test('old discard rejection cannot block a new draft after field reset', async () => {
+  const file = new File(['fixture'], 'pause.mp4', { type: 'video/mp4' })
+  const props = resumableFieldProps()
+  let rejectOld: (error: Error) => void = () => {}
+  ;(discardResumableWanReference as jest.Mock).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject }))
+  ;(uploadWan3PrimeReference as jest.Mock).mockRejectedValueOnce(new TypeError('network fixture'))
+  const { rerender } = render(<MediaField {...props} resetKey="draft-a" />)
+  fireEvent.change(screen.getByLabelText('Загрузить видео'), { target: { files: [file] } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Удалить незагруженные файлы' }))
+  rerender(<MediaField {...props} resetKey="draft-b" />)
+  await act(async () => rejectOld(new Wan3PrimeUploadCleanupError()))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(props.onUploadIssue).toHaveBeenLastCalledWith(expect.any(String), false)
+  expect(props.onBusy).toHaveBeenLastCalledWith(-1)
 })
