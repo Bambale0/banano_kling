@@ -23,3 +23,11 @@ Verify Android 524/HTML fixture, exact resumed indices, mismatched File,
 discard, finalization response loss, expired/owner storage, existing cancel
 and trend branches. Relieve risk with protected review, CI and exact deployment
 then run only synthetic transport smoke; no actual generation or charges.
+
+Independent review caught an unreachable paused reservation when resetting or
+leaving the field. Added best-effort exact File + current signed-owner/ID
+cleanup and fenced stale discard responses against the new draft. Tests
+exercise reset, unmount, late rejection, cross-account isolation and same-owner
+cleanup. When signed context or network is no longer available, existing server
+expiry remains the backstop. TypeScript + 81 Jest, 54 Python / 16 subtests and
+changed-line Ruff passed locally.

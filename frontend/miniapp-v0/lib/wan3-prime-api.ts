@@ -363,7 +363,19 @@ interface ReferenceUploadProgress {
   nextIndex: number
   jsonChunks: boolean
 }
-const resumableReferences = new WeakMap<File, ReferenceUploadProgress>()
+const resumableReferences = new WeakMap<File, Map<string, ReferenceUploadProgress>>()
+
+function rememberReferenceProgress(file: File, scope: UploadScope, progress: ReferenceUploadProgress | null) {
+  const saved = resumableReferences.get(file)
+  if (progress === null) {
+    saved?.delete(scope.key)
+    if (!saved?.size) resumableReferences.delete(file)
+  } else {
+    const scoped = saved ?? new Map<string, ReferenceUploadProgress>()
+    scoped.set(scope.key, progress)
+    resumableReferences.set(file, scoped)
+  }
+}
 
 export class Wan3PrimeUploadCleanupError extends Error {
   constructor() {
@@ -455,21 +467,22 @@ async function releaseUpload(scope: UploadScope, pending: PendingWanUpload, init
 
 // A selected file is resumable only within this page, not by filename or size.
 export async function discardResumableWanReference(file: File): Promise<void> {
-  const saved = resumableReferences.get(file)
-  if (!saved) return
+  if (!resumableReferences.has(file)) return
   const initData = getInitData()
   if (!initData) throw new Wan3PrimeUploadCleanupError()
   const scope = uploadScope(initData, false)
+  const saved = resumableReferences.get(file)?.get(scope.key)
+  if (!saved) return
   const pending = previousUpload(scope)
   if (pending?.upload_id !== saved.uploadId) {
-    resumableReferences.delete(file)
+    rememberReferenceProgress(file, scope, null)
     return
   }
   if (activeUploads.has(scope.key)) throw new Wan3PrimeUploadCleanupError()
   activeUploads.add(scope.key)
   try {
     await releaseUpload(scope, pending, initData)
-    resumableReferences.delete(file)
+    rememberReferenceProgress(file, scope, null)
   } finally { activeUploads.delete(scope.key) }
 }
 
@@ -703,7 +716,7 @@ async function uploadChunkedMedia(
       // A replacement may be chosen while the old file is still finishing.
       // Let the server reconcile or expire the old upload; don't cancel it.
     }
-    const resume = resumeOnTimeout ? resumableReferences.get(selectedFile) : undefined
+    const resume = resumeOnTimeout ? resumableReferences.get(selectedFile)?.get(scope.key) : undefined
     if (previous?.phase === 'known' && previous.kind === kind && resume?.uploadId === previous.upload_id) {
       pending = previous
       checkpoint = resume
@@ -807,7 +820,7 @@ async function uploadChunkedMedia(
     }, activeSignal, initData, resumeOnTimeout), signal)
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     rememberUpload(scope, null)
-    resumableReferences.delete(selectedFile)
+    rememberReferenceProgress(selectedFile, scope, null)
     return uploadedFileFromWan3(file, completed)
   } catch (error) {
     if (stage !== 'read' && !(error instanceof Error && error.name === 'AbortError')) {
@@ -822,11 +835,11 @@ async function uploadChunkedMedia(
       && error.status === 409 && error.code === 'upload_finalizing'
     if (pending && checkpoint && !signal?.aborted && (stage === 'chunk' || stage === 'complete')
         && (transientReferenceUploadError(error) || completing)) {
-      resumableReferences.set(selectedFile, checkpoint)
+      rememberReferenceProgress(selectedFile, scope, checkpoint)
       throw new Wan3UploadCanResume()
     }
     if (pending) {
-      resumableReferences.delete(selectedFile)
+      rememberReferenceProgress(selectedFile, scope, null)
       if (pending.phase === 'finalizing') {
         if (error instanceof TrendPreviewFinalizationPending || signal?.aborted) throw error
         finalizingTrendFiles.delete(file)

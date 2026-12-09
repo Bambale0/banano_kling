@@ -76,6 +76,14 @@ interface MediaFieldProps {
   onUploadIssue: (fieldId: string, blocked: boolean) => void
   onChange: (values: string[]) => void; onBusy: (delta: number) => void; onError: (message: string) => void
 }
+function discardPausedReferences(files: File[]): void {
+  for (const file of files) {
+    // Cleanup can overlap an in-flight abort or a navigation. The client
+    // releases only the matching signed owner's upload; server expiry remains.
+    void discardResumableWanReference(file).catch(() => {})
+  }
+}
+
 export function MediaField({ title, label, prefix, kind, values, limit, offset = 1, disabled, hint, resetKey, resetRecipe, allowImport = true, blockFailedUploads = false, resumeOnTimeout = false, onChange, onBusy, onError, onUploadIssue }: MediaFieldProps) {
   const fieldId = useId()
   const [external, setExternal] = useState('')
@@ -89,10 +97,17 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
   const input = useRef<HTMLInputElement | null>(null)
   const lock = useRef(false)
   const active = useRef<AbortController | null>(null)
+  const pausedFiles = useRef<File[]>([])
+  const lifecycleEpoch = useRef(0)
   useEffect(() => {
     setFieldError(''); setRetryFiles([]); setNeedsFreshImage(false); setProgress(''); setExternal(''); onUploadIssue(fieldId, false)
-    return () => { const previous = active.current; active.current = null; previous?.abort() }
-  }, [resetKey, resetRecipe, fieldId, onUploadIssue])
+    return () => {
+      lifecycleEpoch.current += 1
+      const previous = active.current; active.current = null; previous?.abort()
+      if (resumeOnTimeout) discardPausedReferences(pausedFiles.current)
+      pausedFiles.current = []
+    }
+  }, [resetKey, resetRecipe, fieldId, onUploadIssue, resumeOnTimeout])
   const fail = (message: string) => { onUploadIssue(fieldId, true); setFieldError(message); onError(message) }
   const uploadReference: typeof uploadWan3PrimeReference = resumeOnTimeout
     ? (fileKind, file, signal, progress) => uploadWan3PrimeReference(fileKind, file, signal, progress, { resumeOnTimeout: true })
@@ -142,14 +157,18 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
         setNames(old => ({ ...old, [stored.url]: file.name }))
         onChange(next)
       }
+      pausedFiles.current = []
       if (input.current) input.current.value = ''
     } catch (error) {
+      const remaining = files.slice(index)
       if (active.current === controller) {
         if (preparing) controller.abort()
         const unreadablePickerFile = kind === 'image' && error instanceof Wan3ImageReadError
         // Retrying an expired iOS picker handle cannot work. Require a new
         // selection rather than retaining the inaccessible original File.
-        setRetryFiles(unreadablePickerFile ? [] : files.slice(index))
+        const retryable = unreadablePickerFile ? [] : remaining
+        if (resumeOnTimeout) pausedFiles.current = retryable
+        setRetryFiles(retryable)
         setNeedsFreshImage(unreadablePickerFile)
         if (unreadablePickerFile && input.current) input.current.value = ''
         const imageRejected = kind === 'image' && (
@@ -160,18 +179,21 @@ export function MediaField({ title, label, prefix, kind, values, limit, offset =
           ? 'Фото не прошло проверку даже после преобразования. Сохраните его как обычный JPEG или PNG и попробуйте снова.'
           : wan3SafeError(error, 'Не удалось загрузить файл. Повторите загрузку.')
         fail((preparing ? 'Выбранные фото' : '«' + files[index].name + '»') + ': ' + reason)
-      }
+      } else if (resumeOnTimeout) discardPausedReferences(remaining)
     } finally { if (active.current === controller) { active.current = null; setProgress('') }; lock.current = false; onBusy(-1) }
   }
   const discardFailed = async () => {
     if (lock.current || disabled) return
+    const epoch = lifecycleEpoch.current
     lock.current = true
     if (resumeOnTimeout) onBusy(1)
     try {
       if (resumeOnTimeout) for (const file of retryFiles) await discardResumableWanReference(file)
+      if (lifecycleEpoch.current !== epoch) return
+      pausedFiles.current = []
       setRetryFiles([]); setNeedsFreshImage(false); setFieldError(''); onUploadIssue(fieldId, false); onError('')
     } catch (error) {
-      fail(wan3SafeError(error, 'Не удалось отменить незавершённую загрузку.'))
+      if (lifecycleEpoch.current === epoch) fail(wan3SafeError(error, 'Не удалось отменить незавершённую загрузку.'))
     } finally { lock.current = false; if (resumeOnTimeout) onBusy(-1) }
   }
   const importUrl = async () => {

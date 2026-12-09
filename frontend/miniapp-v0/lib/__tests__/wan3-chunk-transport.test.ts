@@ -1,9 +1,10 @@
 export {}
 
 jest.mock('../api', () => ({
-  getApiBasePath: () => '/mini-app/api', getInitData: () => 'signed-init-data', getStartParamFallback: () => '',
+  getApiBasePath: () => '/mini-app/api', getInitData: () => mockInitData, getStartParamFallback: () => '',
 }))
 
+let mockInitData = 'signed-init-data'
 const fetchMock = jest.fn()
 const response = (payload: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(payload) }) as Response
 let api: typeof import('../wan3-prime-api')
@@ -15,6 +16,7 @@ function success(url: string, options: RequestInit) {
   return response({ ok: true })
 }
 beforeEach(() => {
+  mockInitData = 'signed-init-data'; sessionStorage.clear()
   jest.resetModules(); fetchMock.mockReset(); global.fetch = fetchMock
   jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Desktop Chrome')
   api = jest.requireActual('../wan3-prime-api')
@@ -337,4 +339,35 @@ test('HappyWan recovers a lost finalization response without resending the compl
   await expect(upload()).resolves.toMatchObject({ url: 'https://owned.test/photo.jpeg' })
   expect(fetchMock.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['init', 'chunk', 'chunk', 'complete', 'complete'])
   expect(fetchMock.mock.calls[3][1].body).toBe(fetchMock.mock.calls[4][1].body)
+})
+
+test('browser switching owners cannot resume or discard the first signed owner reservation', async () => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
+  const ownerA = 'user=%7B%22id%22%3A1%7D&hash=one'
+  const ownerB = 'user=%7B%22id%22%3A2%7D&hash=two'
+  const file = new File(['0123456789'], 'reference.mp4')
+  mockInitData = ownerA
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/chunk') && mockInitData === ownerA) {
+      return response({ ok: false, code: 'timeout', error: 'slow' }, 524)
+    }
+    return success(url, options)
+  })
+  const upload = () => api.uploadWan3PrimeReference('video', file, undefined, undefined, { resumeOnTimeout: true })
+  await expect(upload()).rejects.toMatchObject({ name: 'Wan3UploadCanResume' })
+  const reservationA = JSON.parse(String(fetchMock.mock.calls[0][1].body)).upload_id
+  mockInitData = ownerB
+  fetchMock.mockClear()
+  await api.discardResumableWanReference(file)
+  expect(fetchMock).not.toHaveBeenCalled()
+  await upload()
+  const ownerBRequests = fetchMock.mock.calls.map(([, opts]) => JSON.parse(opts.body))
+  expect(ownerBRequests.every(body => body.upload_id !== reservationA)).toBe(true)
+  expect(sessionStorage.getItem('__wan3_pending_upload_1')).toContain(reservationA)
+  mockInitData = ownerA
+  fetchMock.mockClear()
+  await api.discardResumableWanReference(file)
+  expect(fetchMock.mock.calls).toHaveLength(1)
+  expect(fetchMock.mock.calls[0][0]).toMatch(/\/cancel$/)
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body).upload_id).toBe(reservationA)
 })
