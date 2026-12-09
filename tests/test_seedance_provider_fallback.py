@@ -362,7 +362,7 @@ async def isolated_db(tmp_path, monkeypatch):
             )
 
 
-async def _attach(task_id, model="seedance_2"):
+async def _attach(task_id, model="seedance_2", *, generation_id=1):
     async with db.connect() as conn:
         if db.is_postgres():
             await conn.execute(
@@ -374,8 +374,8 @@ async def _attach(task_id, model="seedance_2"):
         )
         await conn.execute(
             "INSERT INTO generation_tasks (id, user_id, task_id, model, status, request_data, type, preset_id) "
-            "VALUES (1, 42, ?, ?, 'pending', '{}', 'video', 'test') ON CONFLICT (task_id) DO NOTHING",
-            (task_id, model),
+            "VALUES (?, 42, ?, ?, 'pending', '{}', 'video', 'test') ON CONFLICT (task_id) DO NOTHING",
+            (generation_id, task_id, model),
         )
         await conn.commit()
 
@@ -1431,28 +1431,35 @@ async def test_direct_kie_terminal_metadata_requires_known_route_and_canonical_t
     payload["input"]["generate_audio"] = False
     result = await _submit_and_attach(payload, AsyncMock(return_value={"task_id": "known-direct-kie"}))
     task_id = result["task_id"]
-    async with db.connect() as conn:
-        await conn.execute(
-            "INSERT INTO generation_tasks (id, task_id, status, model) VALUES (2, 'unrouted-kie', 'pending', 'seedance_2_5')"
-        )
-        await conn.execute("CREATE TABLE fixture_provenance_updates (task_id TEXT)")
-        await conn.execute(
-            "CREATE TRIGGER fixture_receipt_seen AFTER UPDATE OF request_data ON generation_tasks "
-            "BEGIN INSERT INTO fixture_provenance_updates (task_id) VALUES (NEW.task_id); END"
-        )
-        await conn.commit()
+    await _attach("unrouted-kie", model="seedance_2_5", generation_id=2)
+    postgres = db.is_postgres()
+    if not postgres:
+        async with db.connect() as conn:
+            await conn.execute("CREATE TABLE fixture_provenance_updates (task_id TEXT)")
+            await conn.execute(
+                "CREATE TRIGGER fixture_receipt_seen AFTER UPDATE OF request_data ON generation_tasks "
+                "BEGIN INSERT INTO fixture_provenance_updates (task_id) VALUES (NEW.task_id); END"
+            )
+            await conn.commit()
     await routing.persist_seedance_kie_terminal_metadata({"taskId": task_id, "state": "generating"})
     await routing.persist_seedance_kie_terminal_metadata({"taskId": "unrouted-kie", "state": "success"})
     async with db.connect() as conn:
         for missing in (task_id, "unrouted-kie"):
             row = await (await conn.execute("SELECT request_data FROM generation_tasks WHERE task_id=?", (missing,))).fetchone()
             assert "seedance_routing" not in json.loads(row[0] or "{}")
-    for _ in range(2):
-        await routing.persist_seedance_kie_terminal_metadata({"taskId": task_id, "state": "success"})
+    query = "SELECT request_data" + (", xmin::text" if postgres else "") + " FROM generation_tasks WHERE task_id=?"
+    terminal = {"taskId": task_id, "state": "success"}
+    await routing.persist_seedance_kie_terminal_metadata(terminal)
     async with db.connect() as conn:
-        row = await (await conn.execute("SELECT request_data FROM generation_tasks WHERE task_id=?", (task_id,))).fetchone()
-        updates = await (await conn.execute("SELECT task_id FROM fixture_provenance_updates")).fetchall()
-    assert [item[0] for item in updates] == [task_id]
+        first = await (await conn.execute(query, (task_id,))).fetchone()
+    await routing.persist_seedance_kie_terminal_metadata(terminal)
+    async with db.connect() as conn:
+        row = await (await conn.execute(query, (task_id,))).fetchone()
+        if postgres:
+            assert first[1] == row[1], "replayed terminal receipt must not make a new PG row version"
+        else:
+            updates = await (await conn.execute("SELECT task_id FROM fixture_provenance_updates")).fetchall()
+            assert [item[0] for item in updates] == [task_id]
     assert json.loads(row[0])["seedance_routing"] == {
         "provider": "kie", "role": "compatibility", "request_id": task_id, "reason": "unsupported_control_generate_audio",
     }

@@ -48,3 +48,11 @@ Known direct KIE routes now persist on either existing authenticated terminal
 webhook path even without polling. Missing old routes remain unattributed;
 we do not invent provider metadata. Duplicate canonical callbacks leave
 identical metadata untouched; no new send, wallet or provider behavior.
+
+Remote Runtime PostgreSQL CI detected a fixture-only missing generation owner
+field in the unrouted legacy example. The example now uses the same standard
+owned synthetic attachment as the rest of the PostgreSQL suite, with a second
+unique task ID. Duplicate persistence is verified with native PG row version
+or the isolated SQLite update trigger. Reran the full isolated PostgreSQL 16.2
+acceptance matrix: 66 passed; both additional real ordered-lock tests passed.
+No production runtime SQL or provider wiring changed in this follow-up.
