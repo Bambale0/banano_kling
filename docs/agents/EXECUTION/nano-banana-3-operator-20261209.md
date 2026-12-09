@@ -1,0 +1,13 @@
+# Nano Banana 3: container operator publication
+
+Scope: Tanya/NEUROMIX only, one operation for Nano Banana 3 (standard and Creator 1K/2K/4K, plus explicit enable). Telegram administrator authorization and its actor-specific audit stay unchanged. No public/admin HTTP endpoint or generation action is added, and rates are never stored in Git or echoed into public CI logs.
+
+## Authority and safety
+- Use only the already authorized production deployment operator's host access. The protected, exact released Linux container starts a local Unix socket under a private per-UID directory. Socket permissions and Linux peer credentials require the container service UID. Authorization is recorded as a production-container operator, never a simulated Telegram user. A standard deployment installs the code; no arbitrary process restart is involved in publishing.
+- First verify the successful normal deploy, host checkout, container revision/health and public revision. The publisher requires the same exact SHA; code release and model activation remain distinct.
+- Send a private JSON request over stdin to `python -m bot.services.nano_banana_3_operator` **inside the verified running container**, using the same service UID. Fields: `action` (start with `preview`), `release` (full deployed SHA), `standard` / `creator` objects with approved `1K`, `2K`, `4K` keys, and `enabled: true`. Do not send customer records or secrets. Do not copy approved rate values into public workflows, comments, or action logs.
+- Check the result before explicitly sending `apply` with the same rates, revision and returned `preview` fingerprint. Revalidates the provider's read-only catalog, all six positive rates, existing Creator rules and CAS. Refuses existing differing Nano Banana 3 rates; preserves every unrelated value. An already-applied result is accepted only with matching persistent and in-process configuration.
+- Both requested and applied/rollback outcomes persist in the container's existing data volume under a separate operator audit file. Compare the returned effective public/Creator rates, live model availability and service health; no paid generation or other tariff changes are part of this action.
+
+## Verification
+Synthetic tests cover exact peer UID, release and provider gates, stale preview, unrelated config preservation, same-price idempotence, live/disk readback rollback, and a real private Unix-socket round trip. No production config writes during PR testing. Rollback of the publisher code follows the ordinary protected deployment process. Normal authenticated Telegram admin actions remain the route for later price changes or disabling the model.
