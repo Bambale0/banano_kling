@@ -1,4 +1,5 @@
 import io
+import json
 import os
 
 import pytest
@@ -17,7 +18,7 @@ def _photo():
 
 @pytest.mark.asyncio
 async def test_choice_draft_owner_publish_and_revoke(monkeypatch, tmp_path):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'runtime.sqlite'}")
     monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "runtime.sqlite"))
     monkeypatch.setattr(choices, "_ROOT", tmp_path / "private")
     await database.init_db()
@@ -38,18 +39,43 @@ async def test_choice_draft_owner_publish_and_revoke_postgres(monkeypatch, tmp_p
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS type TEXT")
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS preset_id TEXT")
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS result_url TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS result_urls TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS model TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS prompt TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS source_feed_gen_id BIGINT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS action_type TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS feed_reference_selection TEXT")
+            await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS feed_repeat_reference_selection TEXT")
             await connection.execute("ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS is_profile_visible BOOLEAN DEFAULT FALSE")
             await connection.commit()
         await _exercise_publication(monkeypatch)
 
 
 async def _exercise_publication(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aiohttp import web
+
+    from bot.handlers import publication_scope_compat
+    from bot.services import feed_persist
+
     owner = await database.get_or_create_user(991701)
+    await database.get_or_create_user(991702)
+    url = "https://example.test/video.mp4"
+    source_recipe = {
+        "scenario": "reference", "prompt": "private instructions", "resolution": "720P",
+        "duration": 6, "aspect_ratio": "adaptive", "audio": True,
+        "reference_image_urls": ["https://example.test/portrait.jpg", "https://example.test/coat.jpg"],
+    }
+    monkeypatch.setattr(feed_persist, "persist_feed_result_urls", AsyncMock(return_value=[url]))
+    monkeypatch.setattr(database, "get_feed_generation_card", AsyncMock(return_value={"id": 1}))
     async with choices.db_backend.connect() as conn:
         cur = await conn.execute(
-            "INSERT INTO generation_tasks (user_id, telegram_id, task_id, type, preset_id, status, result_url, is_public_feed) "
-            "VALUES (?, ?, 'happywan-choice-fixture', 'video', 'happywan', 'completed', 'https://example.test/video.mp4', TRUE) RETURNING id",
-            (owner.id, 991701),
+            "INSERT INTO generation_tasks (user_id, telegram_id, task_id, type, preset_id, model, status, result_url, "
+            "is_public_feed, prompt, request_data) VALUES (?, ?, 'happywan-choice-fixture', "
+            "'video', 'happywan', 'happywan', 'completed', ?, FALSE, ?, ?) RETURNING id",
+            (owner.id, 991701, url, "private instructions", json.dumps(source_recipe)),
         )
         source_id = (await cur.fetchone())[0]
         await conn.commit()
@@ -68,16 +94,71 @@ async def _exercise_publication(monkeypatch):
     fields = personalization.normalize_repeat_fields(prepared, prompt="Private recipe", allow_happywan_choices=True)
     identity = choices.choice_identity(fields[0]["image_choices"][0]["image_url"])
     assert await choices.published_path(*identity) is None
-    token, previous = await personalization.save_repeat_fields(source_id, fields, actor_telegram_id=991701)
-    assert await personalization.get_repeat_fields(source_id) == fields
-    assert await choices.published_path(*identity) is None  # pending write on an already-public source
-    assert await personalization.restore_repeat_fields_if_current(
-        source_id, expected_token=token, previous_fields=previous, actor_telegram_id=991701,
+    write = choices.write_choices_in_publication
+
+    async def fail_after_attach(*args, **kwargs):
+        await write(*args, **kwargs)
+        raise ValueError("synthetic transaction failure after photo attachment")
+
+    # Actual canonical feed writer/lock; an exception after attachment must
+    # roll back both visibility and the choice, not compensate asynchronously.
+    monkeypatch.setattr(choices, "write_choices_in_publication", fail_after_attach)
+    with pytest.raises(ValueError, match="synthetic transaction failure"):
+        await database.share_to_feed(
+            source_id, owner.id, happywan_choice_fields=(991701, fields),
+            repeat_reference_image_indices=[], repeat_reference_video_indices=[],
+        )
+    if not choices.db_backend.is_postgres():
+        monkeypatch.setenv(personalization.PUBLIC_FEATURE_FLAG, "1")
+        module = SimpleNamespace(
+            _miniapp_payload=AsyncMock(return_value={
+                "init_data": "fixture", "task_id": source_id, "publication_scope": "feed",
+                "repeat_user_fields": raw, "repeat_reference_image_indices": [], "repeat_reference_video_indices": [],
+            }),
+            _payload_bool=lambda value, default=False: bool(value) if value is not None else default,
+            _optional_reference_indices=lambda body, name: body.get(name),
+            _get_user_context=AsyncMock(return_value=(991701, {"user": owner})),
+            _repeat_personalization_allowed=lambda _actor: True,
+            normalize_repeat_fields=personalization.normalize_repeat_fields,
+            web=web,
+        )
+        bot = SimpleNamespace(get_me=AsyncMock(side_effect=ValueError("synthetic link failure")))
+        response = await publication_scope_compat._miniapp_generation_share_scoped(module, SimpleNamespace(app={"bot": bot}))
+        assert response.status == 400
+        assert b"synthetic link failure" in response.body
+        bot.get_me.side_effect = None
+        bot.get_me.return_value = SimpleNamespace(username="fixture_bot")
+        response = await publication_scope_compat._miniapp_generation_share_scoped(module, SimpleNamespace(app={"bot": bot}))
+        assert response.status == 400
+        assert b"synthetic transaction failure" in response.body
+    source = await database.get_generation_task_payload(source_id, user_id=owner.id)
+    assert not source["is_public_feed"] and not source["is_profile_visible"]
+    assert await personalization.get_repeat_fields(source_id) == []
+    assert await choices.published_path(*identity) is None
+    monkeypatch.setattr(choices, "write_choices_in_publication", write)
+    await database.share_to_feed(
+        source_id, owner.id, happywan_choice_fields=(991701, fields),
+        repeat_reference_image_indices=[], repeat_reference_video_indices=[],
     )
-    assert await choices.published_path(*identity) is None  # failed publication
-    token, _ = await personalization.save_repeat_fields(source_id, fields, actor_telegram_id=991701)
-    await choices.confirm_publication(source_id, 991701, token, fields)
     assert (await choices.published_path(*identity)).is_file()
+    assert await personalization.get_repeat_fields(source_id) == fields
+    next_draft = await choices.stage_choice(_photo(), actor_telegram_id=991701)
+    new = await choices.prepare_author_choices(
+        [{**raw[0], "image_choices": [{"id": "coat", "label": "Новая куртка", "image_url": next_draft}]}],
+        source_id=source_id, actor_telegram_id=991701,
+    )
+    next_fields = personalization.normalize_repeat_fields(new, prompt="private instructions", allow_happywan_choices=True)
+    next_identity = choices.choice_identity(next_fields[0]["image_choices"][0]["image_url"])
+    monkeypatch.setattr(choices, "write_choices_in_publication", fail_after_attach)
+    with pytest.raises(ValueError, match="synthetic transaction failure"):
+        await database.share_to_feed(
+            source_id, owner.id, happywan_choice_fields=(991701, next_fields),
+            repeat_reference_image_indices=[], repeat_reference_video_indices=[],
+        )
+    assert await personalization.get_repeat_fields(source_id) == fields
+    assert (await choices.published_path(*identity)).is_file()
+    assert await choices.published_path(*next_identity) is None
+    monkeypatch.setattr(choices, "write_choices_in_publication", write)
     expired = await choices.stage_choice(_photo(), actor_telegram_id=991701)
     expired_path = choices._ROOT / (expired.split(":")[1] + ".jpg")
     async with choices.db_backend.connect() as conn:
@@ -94,8 +175,10 @@ async def _exercise_publication(monkeypatch):
     await choices.stage_choice(_photo(), actor_telegram_id=991701)
     assert not expired_path.exists()
     assert (await choices.published_path(*identity)).is_file()  # old but ever-published
-    token, _ = await personalization.clear_repeat_fields(source_id, actor_telegram_id=991701)
-    await choices.confirm_publication(source_id, 991701, token, [])
+    await database.share_to_feed(
+        source_id, owner.id, happywan_choice_fields=(991701, []),
+        repeat_reference_image_indices=[], repeat_reference_video_indices=[],
+    )
     assert await choices.published_path(*identity) is None
 
 
@@ -111,7 +194,6 @@ def test_happywan_catalog_only_in_modes_with_numbered_photos(scenario, expected)
 
 @pytest.mark.asyncio
 async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membership(monkeypatch, tmp_path):
-    import json
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -152,3 +234,35 @@ async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membersh
     fields[0]["image_choices"][0]["label"] = "Новый вариант"
     with pytest.raises(ValueError, match="Разрешение изменилось"):
         await repeat.compile_repeat(actor, body, object())
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_during_final_staging_never_calls_provider(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from importlib import import_module
+
+    from bot.services import happywan_transport
+
+    kie_file_upload_service = import_module("bot.services.kie_file_upload_service")
+    kie_market_service = import_module("bot.services.kie_market_service")
+
+    submit = AsyncMock()
+    direct_upload = AsyncMock(return_value="https://provider.test/temporary.jpg")
+    persist = AsyncMock()
+    final_check = AsyncMock(return_value=False)
+    monkeypatch.setattr(kie_market_service, "kie_market_service", SimpleNamespace(api_key="mock", _post_json=submit))
+    monkeypatch.setattr(kie_file_upload_service, "kie_file_upload_service", SimpleNamespace(
+        upload_private_or_local_image_path=direct_upload,
+    ))
+    monkeypatch.setattr(choices, "published_path", AsyncMock(return_value=tmp_path / "synthetic.jpg"))
+    monkeypatch.setattr(choices, "all_choices_still_published", final_check)
+    value = await happywan_transport.submit_happywan(
+        "happywan/video", {"reference_image_urls": [choices.choice_url(45, "a" * 32)]}, persist_input=persist,
+    )
+    assert value["success"] is False
+    direct_upload.assert_awaited_once()
+    persist.assert_awaited_once()
+    final_check.assert_awaited_once_with({(45, "a" * 32)})
+    submit.assert_not_awaited()

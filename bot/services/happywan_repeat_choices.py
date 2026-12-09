@@ -180,58 +180,79 @@ async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_i
     return result
 
 
-async def confirm_publication(source_id, actor_telegram_id, write_token, fields):
-    """Mark only the exact successful revision; pending or aborted saves never expose new photos."""
-    async with db_backend.connect() as db:
-        await _lock_actor(db, actor_telegram_id)
-        row = await (await db.execute(
-            "SELECT id FROM generation_tasks WHERE id = ?" + (" FOR UPDATE" if db_backend.is_postgres() else ""),
-            (source_id,),
-        )).fetchone()
-        current = await (await db.execute(
-            "SELECT write_token FROM generation_repeat_personalization WHERE generation_id = ?", (source_id,),
-        )).fetchone()
-        if not row or not current or current[0] != write_token:
-            raise ValueError("Публикация изменилась. Откройте настройки заново")
-        await db.execute(
-            "UPDATE generation_repeat_choice_uploads SET published_generation_id = NULL "
-            "WHERE published_generation_id = ? AND owner_telegram_id = ?", (source_id, actor_telegram_id),
+async def write_choices_in_publication(db, source, grant, *, actor_telegram_id: int, fields):
+    """Called under the canonical source publication lock; never commits on its own."""
+    from bot.repeat_personalization import repeat_image_mode_supported, validate_catalog_slots
+
+    source = dict(source)
+    source_id = int(source["id"])
+    if source.get("model") not in {"happywan", "happywan_prime"} or source.get("telegram_id") != actor_telegram_id:
+        raise ValueError("Нельзя менять варианты этой публикации")
+    if any(field.get("image_choices") for field in fields) and not repeat_image_mode_supported(source):
+        raise ValueError("Изображения вариантов недоступны в режиме этой работы")
+    validate_catalog_slots(source, fields, grant)
+    attached = set()
+    for field in fields:
+        for option in field.get("image_choices") or ():
+            identity = choice_identity(option["image_url"])
+            if not identity or identity[0] != source_id or not (_ROOT / f"{identity[1]}.jpg").is_file():
+                raise ValueError("Фотография варианта недоступна. Загрузите её заново")
+            attached.add(identity[1])
+    await db.execute(
+        "UPDATE generation_repeat_choice_uploads SET published_generation_id = NULL "
+        "WHERE published_generation_id = ? AND owner_telegram_id = ?", (source_id, actor_telegram_id),
+    )
+    for asset in sorted(attached):
+        cursor = await db.execute(
+            "UPDATE generation_repeat_choice_uploads SET published_generation_id = ?, published_once = 1 "
+            "WHERE asset_path = ? AND owner_telegram_id = ? AND (published_once = 1 OR created_at >= ?) "
+            "AND (published_generation_id IS NULL OR published_generation_id = ?)",
+            (source_id, asset, actor_telegram_id, _draft_cutoff(), source_id),
         )
-        for field in fields:
-            for option in field.get("image_choices") or ():
-                identity = choice_identity(option["image_url"])
-                if not identity or identity[0] != source_id:
-                    raise ValueError("Некорректный вариант публикации")
-                cursor = await db.execute(
-                    "UPDATE generation_repeat_choice_uploads SET published_generation_id = ?, published_once = 1 "
-                    "WHERE asset_path = ? AND owner_telegram_id = ? AND (published_once = 1 OR created_at >= ?) "
-                    "AND (published_generation_id IS NULL OR published_generation_id = ?)",
-                    (source_id, identity[1], actor_telegram_id, _draft_cutoff(), source_id),
-                )
-                if cursor.rowcount != 1:
-                    raise ValueError("Вариант просрочен. Загрузите фотографию заново")
-        await db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("Вариант просрочен. Загрузите фотографию заново")
+    await db.execute(
+        "INSERT INTO generation_repeat_personalization "
+        "(generation_id, fields_json, write_token, updated_by_telegram_id) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(generation_id) DO UPDATE SET fields_json = excluded.fields_json, "
+        "write_token = excluded.write_token, updated_by_telegram_id = excluded.updated_by_telegram_id, "
+        "updated_at = CURRENT_TIMESTAMP",
+        (source_id, json.dumps(fields, ensure_ascii=False), uuid.uuid4().hex, actor_telegram_id),
+    )
+
+
+async def _published_paths(identities: set[tuple[int, str]]) -> dict[tuple[int, str], Path]:
+    if not identities or any(not _ID.fullmatch(asset_id) for _, asset_id in identities):
+        return {}
+    pairs = sorted(identities)
+    predicate = " OR ".join("(g.id = ? AND a.asset_path = ?)" for _ in pairs)
+    parameters = tuple(part for pair in pairs for part in pair)
+    async with db_backend.connect() as db:
+        rows = await (await db.execute(
+            "SELECT g.id, a.asset_path, p.fields_json FROM generation_repeat_choice_uploads a "
+            "JOIN generation_tasks g ON g.id = a.published_generation_id AND g.telegram_id = a.owner_telegram_id "
+            "JOIN generation_repeat_personalization p ON p.generation_id = g.id "
+            "WHERE g.status = 'completed' AND (g.is_public_feed OR g.is_profile_visible) "
+            "AND COALESCE(g.result_url, '') <> '' AND (" + predicate + ")",
+            parameters,
+        )).fetchall()
+    result = {}
+    for source_id, asset_id, fields_json in rows:
+        expected = choice_url(source_id, asset_id)
+        if any(item.get("image_url") == expected for field in json.loads(fields_json) for item in field.get("image_choices") or ()):
+            path = _ROOT / f"{asset_id}.jpg"
+            if path.is_file():
+                result[(source_id, asset_id)] = path
+    return result
 
 
 async def published_path(source_id: int, asset_id: str) -> Path | None:
-    if not _ID.fullmatch(asset_id):
-        return None
-    async with db_backend.connect() as db:
-        row = await (await db.execute(
-            "SELECT p.fields_json FROM generation_repeat_choice_uploads a "
-            "JOIN generation_tasks g ON g.id = a.published_generation_id AND g.telegram_id = a.owner_telegram_id "
-            "JOIN generation_repeat_personalization p ON p.generation_id = g.id "
-            "WHERE a.asset_path = ? AND g.id = ? AND g.status = 'completed' "
-            "AND (g.is_public_feed OR g.is_profile_visible) AND COALESCE(g.result_url, '') <> ''",
-            (asset_id, source_id),
-        )).fetchone()
-    expected = choice_url(source_id, asset_id)
-    if not row or not any(
-        item.get("image_url") == expected for field in json.loads(row[0]) for item in field.get("image_choices") or ()
-    ):
-        return None
-    path = _ROOT / f"{asset_id}.jpg"
-    return path if path.is_file() else None
+    return (await _published_paths({(source_id, asset_id)})).get((source_id, asset_id))
+
+
+async def all_choices_still_published(identities: set[tuple[int, str]]) -> bool:
+    # One database snapshot for all selected alternatives at the dispatch boundary.
+    return not identities or set(await _published_paths(identities)) == identities
 
 
 async def published_choice_media(request: web.Request) -> web.FileResponse:

@@ -16,12 +16,15 @@ async def submit_happywan(model, prepared_input, *, callback_url=None, persist_i
     if not kie_market_service.api_key:
         return {"success": False, "error": "api_error", "message": "Provider is not configured"}
     wire = deepcopy(prepared_input)
+    from bot.services.happywan_repeat_choices import all_choices_still_published, choice_identity, published_path
+
     staged = {}
+    catalog_choices = set()
 
     async def stage_image(source):
-        from bot.services.happywan_repeat_choices import choice_identity, published_path
-
         identity = choice_identity(source)
+        if identity:
+            catalog_choices.add(identity)
         if not identity and not is_local_upload_source(source):
             return source
         if source not in staged:
@@ -54,5 +57,9 @@ async def submit_happywan(model, prepared_input, *, callback_url=None, persist_i
     payload = {"model": model, "input": wire}
     if callback_url:
         payload["callBackUrl"] = callback_url
+    # Staging and persistence can await remote work. Reconfirm after both;
+    # withdrawn choices cannot reach the single paid provider request.
+    if not await all_choices_still_published(catalog_choices):
+        return {"success": False, "error": "api_error", "message": "Reference permission was withdrawn"}
     # The durable lifecycle owns ambiguous outcomes. Never retry this POST.
     return await kie_market_service._post_json(f"{KIE_MARKET_API_BASE}/api/v1/jobs/createTask", payload)

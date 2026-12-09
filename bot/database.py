@@ -8638,6 +8638,7 @@ async def share_to_feed(
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
+    happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> Optional[dict[str, Any]]:
     normalized_scope = str(publication_scope or "feed").strip().lower()
     if normalized_scope not in {"feed", "profile"}:
@@ -8701,7 +8702,15 @@ async def share_to_feed(
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 
-        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        if happywan_choice_fields is None:
+            await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        else:
+            from bot.services.happywan_repeat_choices import write_choices_in_publication
+
+            actor_telegram_id, fields = happywan_choice_fields
+            await write_choices_in_publication(
+                db, row, repeat_reference_selection, actor_telegram_id=actor_telegram_id, fields=fields,
+            )
         references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = _generation_result_urls(row)

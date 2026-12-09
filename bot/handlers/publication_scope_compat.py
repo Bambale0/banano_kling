@@ -325,6 +325,7 @@ async def share_to_feed_scoped(
     blurred: bool | None = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
+    happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
     await _ensure_publication_scope_schema()
     legacy_card = await _ORIGINAL_SHARE_TO_FEED(
@@ -339,6 +340,7 @@ async def share_to_feed_scoped(
         blurred=blurred,
         publication_scope=publication_scope,
         adult_content=adult_content,
+        **({"happywan_choice_fields": happywan_choice_fields} if happywan_choice_fields is not None else {}),
     )
     if not legacy_card:
         return legacy_card
@@ -366,6 +368,7 @@ async def share_to_profile(
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
     blurred: bool | None = None,
+    happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
     await _ensure_publication_scope_schema()
     async with db_backend.connect(database.DATABASE_PATH, timeout=15) as db:
@@ -419,7 +422,15 @@ async def share_to_profile(
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 
-        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        if happywan_choice_fields is None:
+            await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        else:
+            from bot.services.happywan_repeat_choices import write_choices_in_publication
+
+            actor_telegram_id, fields = happywan_choice_fields
+            await write_choices_in_publication(
+                db, row, repeat_reference_selection, actor_telegram_id=actor_telegram_id, fields=fields,
+            )
         references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = database._generation_result_urls(row)
@@ -987,6 +998,9 @@ async def _miniapp_generation_share_scoped(module, request):
         user_id = ctx["user"].id
         owner_task = None
         pending_repeat_fields = None
+        happywan_publication = None
+        prefetched_bot_username = None
+
         if "repeat_user_fields" in body:
             if scope in {"private", "none", "hidden"}:
                 return module.web.json_response(
@@ -1032,20 +1046,26 @@ async def _miniapp_generation_share_scoped(module, request):
                 owner_task, pending_repeat_fields,
                 repeat_reference_image_indices, repeat_reference_video_indices,
             )
-            if pending_repeat_fields:
-                write_token, previous_fields = await module.save_repeat_fields(
-                    generation_id,
-                    pending_repeat_fields,
-                    actor_telegram_id=telegram_id,
-                )
+            if happywan:
+                # The link metadata dependency must not fail after committing the
+                # publication, fields and assets of a previously private work.
+                prefetched_bot_username = (await request.app["bot"].get_me()).username or ""
+                happywan_publication = {"happywan_choice_fields": (telegram_id, pending_repeat_fields)}
             else:
-                write_token, previous_fields = await module.clear_repeat_fields(
-                    generation_id,
-                    actor_telegram_id=telegram_id,
+                if pending_repeat_fields:
+                    write_token, previous_fields = await module.save_repeat_fields(
+                        generation_id,
+                        pending_repeat_fields,
+                        actor_telegram_id=telegram_id,
+                    )
+                else:
+                    write_token, previous_fields = await module.clear_repeat_fields(
+                        generation_id,
+                        actor_telegram_id=telegram_id,
+                    )
+                repeat_rollback = (
+                    module, generation_id, write_token, previous_fields, telegram_id,
                 )
-            repeat_rollback = (
-                module, generation_id, write_token, previous_fields, telegram_id,
-            )
 
         if ("repeat_user_fields" not in body and scope not in {"private", "none", "hidden"}
                 and (repeat_reference_image_indices is not None or repeat_reference_video_indices is not None)):
@@ -1060,11 +1080,6 @@ async def _miniapp_generation_share_scoped(module, request):
 
         async def finish_repeat_change(card):
             nonlocal repeat_rollback
-            if repeat_rollback and owner_task and owner_task.get("model") in {"happywan", "happywan_prime"}:
-                from bot.services.happywan_repeat_choices import confirm_publication
-
-                _, generation_id, write_token, _, actor_id = repeat_rollback
-                await confirm_publication(generation_id, actor_id, write_token, pending_repeat_fields or [])
             repeat_rollback = None
             if pending_repeat_fields:
                 card["repeat_user_fields"] = module.public_repeat_fields(pending_repeat_fields)
@@ -1073,17 +1088,19 @@ async def _miniapp_generation_share_scoped(module, request):
             return card
 
         async def with_publication_link(card):
-            me = await request.app["bot"].get_me()
+            username = prefetched_bot_username
+            if username is None:
+                username = (await request.app["bot"].get_me()).username
             referral_code = str(card.get("author_referral_code") or "").strip().upper()
             link_kwargs = module._miniapp_link_kwargs(ctx)
             card["publication_link"] = (
                 module.build_feed_link(
-                    me.username,
+                    username,
                     card["id"],
                     referral_code,
                     **link_kwargs,
                 )
-                if me.username or link_kwargs.get("platform") == "vk"
+                if username or link_kwargs.get("platform") == "vk"
                 else module.config.mini_app_url
             )
             return card
@@ -1099,6 +1116,7 @@ async def _miniapp_generation_share_scoped(module, request):
                 repeat_reference_image_indices=repeat_reference_image_indices,
                 repeat_reference_video_indices=repeat_reference_video_indices,
                 blurred=blurred,
+                **(happywan_publication or {}),
             )
             if not card:
                 await rollback_repeat_change()
@@ -1130,6 +1148,7 @@ async def _miniapp_generation_share_scoped(module, request):
             repeat_reference_image_indices=repeat_reference_image_indices,
             repeat_reference_video_indices=repeat_reference_video_indices,
             blurred=blurred,
+            **(happywan_publication or {}),
         )
         if not card:
             await rollback_repeat_change()

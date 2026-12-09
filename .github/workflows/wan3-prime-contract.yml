@@ -73,7 +73,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt pytest pytest-asyncio
-      - run: python -m pytest tests/test_wan3_prime_postgres.py -q --tb=short
+      - run: python -m pytest tests/test_wan3_prime_postgres.py tests/test_happywan_private_choice_publication.py -q --tb=short
 
   browser:
     name: Wan Prime - all modes mobile browser
