@@ -240,8 +240,9 @@ try {
     if (screenshotDir) await page.screenshot({path: screenshotDir + '/' + engine + '-full-' + width + '.png', fullPage: true, animations: 'disabled'})
   }
   await bottomNav.getByRole('button', { name: 'Сервисы', exact: true }).click()
-  await page.getByRole('button', { name: /Motion Control/ }).click()
-  await page.getByText('Motion Control', { exact: true }).waitFor()
+  const motionService = page.getByRole('button', { name: /^Motion Control\b/ })
+  await motionService.click()
+  await page.getByRole('heading', { name: 'Перенос движения', exact: true }).waitFor()
   assert(applyCalls === 0, `Unexpected partner_apply calls: ${applyCalls}`)
   assert(overviewCalls >= 4, `Expected initial overview and refreshes, got ${overviewCalls}`)
   console.log(`open partner cabinet browser smoke: ok; overviewCalls=${overviewCalls}; applyCalls=${applyCalls}`)
