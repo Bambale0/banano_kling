@@ -246,3 +246,17 @@ async def test_dashboard_projection_on_postgres():
     assert data["history_coverage"]["status"] == "matched"
     details = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
     assert details["entries"][0]["percent"] == 25
+
+    assert data["periods"]["today"]["purchase_count"] == 1
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute(
+            """INSERT INTO prompt_repeat_events(author_id,repeater_id,source_type,source_id,credits_spent,amount_rub,created_at)
+               VALUES (%s,%s,'test',1,5,7,'2026-12-07 21:05:00')""",
+            (owner.id, payer.id),
+        )
+        await conn.commit()
+    repeats = await get_partner_dashboard(owner.id, detail="repeats", period="today", now=now)
+    assert repeats["periods"]["today"]["repeat_count"] == 1
+    assert repeats["periods"]["today"]["income_rub"] == 32
+    assert repeats["entries"][0]["amount_rub"] == 7
+    assert repeats["available_rub"] == 25
