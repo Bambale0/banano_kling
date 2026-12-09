@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from functools import wraps
 from typing import Any
 from uuid import UUID
@@ -441,17 +442,25 @@ async def _upload_chunk_route(request: web.Request) -> web.Response:
         if not init_data:
             raise Wan3PrimeLifecycleError('Откройте Mini App из Telegram.', status=401, code='auth_required')
         actor = await _actor_from_request(request, {'init_data': init_data})
+        read_started = time.monotonic()
         fields, chunk = await _read_upload_chunk(request)
+        read_ms = (time.monotonic() - read_started) * 1000
         if not {'upload_id', 'index', 'total'} <= fields.keys() or not isinstance(fields['upload_id'], str):
             raise Wan3PrimeValidationError('Не хватает данных для загрузки.')
         if any(isinstance(fields[key], bool) or not isinstance(fields[key], (str, int))
                or not str(fields[key]).isascii() or not str(fields[key]).isdigit() for key in ('index', 'total')):
             raise Wan3PrimeValidationError('Неверный номер части файла.')
+        save_started = time.monotonic()
         await wan3_prime_storage.save_chunk(actor, upload_id=fields['upload_id'],
             index=int(fields['index']), total=int(fields['total']), chunk=chunk)
-        logger.info('Wan3 chunk accepted: telegram_id=%s transport=%s cached_bytes=%s wire_bytes=%s decoded_bytes=%s',
-                    actor.telegram_id, transport, getattr(request, '_wan3_chunk_cached_bytes', None),
-                    getattr(request, '_wan3_chunk_wire_bytes', None), len(chunk))
+        logger.info(
+            'Wan3 chunk accepted: upload_id=%s index=%s telegram_id=%s transport=%s '
+            'cached_bytes=%s wire_bytes=%s decoded_bytes=%s read_ms=%.1f save_ms=%.1f',
+            fields['upload_id'], fields['index'], actor.telegram_id, transport,
+            getattr(request, '_wan3_chunk_cached_bytes', None),
+            getattr(request, '_wan3_chunk_wire_bytes', None), len(chunk),
+            read_ms, (time.monotonic() - save_started) * 1000,
+        )
         return _json_ok({'ok': True})
     except Wan3PrimeValidationError as exc:
         logger.warning('Wan3 chunk rejected: telegram_id=%s transport=%s cached_bytes=%s wire_bytes=%s content_length=%s status=%s error_type=%s',

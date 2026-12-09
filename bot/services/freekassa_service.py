@@ -358,6 +358,7 @@ class FreeKassaService:
         payment_id: str | None = None,
         *,
         merchant_order_id: str | None = None,
+        provider_order_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Look up a payment through the optional merchant API."""
         lookup_id = str(merchant_order_id or payment_id or "").strip()
@@ -390,6 +391,29 @@ class FreeKassaService:
             if isinstance(item, dict)
             and str(item.get("merchant_order_id") or "") == lookup_id
         ]
+        # Legacy hosted checkouts store the merchant ID as a placeholder.
+        bound_id = str(provider_order_id or "").strip()
+        if bound_id and bound_id != lookup_id and matches:
+            bound_matches = [
+                item for item in matches
+                if str(item.get("fk_order_id") or "") == bound_id
+            ]
+            if len(bound_matches) != 1:
+                _lookup_reason.set("provider_identity_mismatch")
+                return None
+            if len(matches) > 1:
+                # A terminal attempt must not close an order with another
+                # attempt still in flight. Two paid attempts need review.
+                selected_status = normalize_order_status(bound_matches[0].get("status"))
+                other_paid = any(
+                    normalize_order_status(item.get("status"))["paid"]
+                    for item in matches if item is not bound_matches[0]
+                )
+                if selected_status["paid"] and not other_paid:
+                    matches = bound_matches
+                else:
+                    _lookup_reason.set("ambiguous_identity")
+                    return None
         # Never infer a merchant order from an unrelated or ambiguous response.
         if len(matches) > 1 and all(str(item.get("status")) == "0" for item in matches):
             # Several checkout attempts can share a merchant order. No attempt
@@ -510,7 +534,9 @@ class FreeKassaService:
                 item["scan_lane"] = "fresh" if index < fresh_count else "history"
             token = _lookup_reason.set("unknown")
             try:
-                payment = await self.get_payment(merchant_order_id=order_id)
+                payment = await self.get_payment(
+                    merchant_order_id=order_id, provider_order_id=row["payment_id"],
+                )
                 reason = _lookup_reason.get()
             finally:
                 _lookup_reason.reset(token)

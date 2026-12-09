@@ -229,3 +229,24 @@ test('cancelling the initial picked-photo read creates no server reservation', a
   expect(reader!.abort).toHaveBeenCalledTimes(1)
   expect(fetchMock).not.toHaveBeenCalled()
 })
+
+test('HTML 524 retries the same chunk without repeating the preceding chunk', async () => {
+  let timedOut = false
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/chunk') && options.body instanceof FormData &&
+        options.body.get('index') === '1' && !timedOut) {
+      timedOut = true
+      return { ok: false, status: 524, text: async () => '<html>Timeout</html>' }
+    }
+    return success(url, options)
+  })
+  await api.uploadWan3PrimeReference('image', new File(['0123456789'], 'photo.jpeg', { type: 'image/jpeg' }))
+  const chunks = fetchMock.mock.calls.filter(([url]) => url.endsWith('/chunk'))
+  expect(chunks).toHaveLength(3)
+  expect(chunks[0][1].body.get('index')).toBe('0')
+  expect(chunks[1][1].body.get('index')).toBe('1')
+  expect(JSON.parse(chunks[2][1].body)).toMatchObject({
+    upload_id: chunks[1][1].body.get('upload_id'),
+    index: 1,
+  })
+})
