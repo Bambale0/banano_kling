@@ -307,11 +307,54 @@ async def test_feed_and_profile_keep_historic_actions_but_remove_hidden_repeat(m
     monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="FixtureBot"))
     card = {"id": 1, "task_id": "fixture", "gen_type": "image", "model": "banana_3"}
     for profile in (None, "ABC"):
-        kwargs = dict(bot=object(), index=0, total=1, photo_index=0, photos_count=1,
-                      source_code="a", profile_code=profile)
+        kwargs = {
+            "bot": object(), "index": 0, "total": 1, "photo_index": 0, "photos_count": 1,
+            "source_code": "a", "profile_code": profile,
+        }
         hidden = await common._build_feed_keyboard(card=card, **kwargs)
         ordinary = await common._build_feed_keyboard(card={**card, "model": "banana_2"}, **kwargs)
         other_actions = {b.text for row in ordinary.inline_keyboard for b in row if "Повторить" not in b.text}
         hidden_actions = {b.text for row in hidden.inline_keyboard for b in row}
         assert hidden_actions == other_actions
         assert any("Повторить" in b.text for row in ordinary.inline_keyboard for b in row)
+
+
+@pytest.mark.asyncio
+async def test_admin_and_creator_price_pages_render_without_hidden_nano3_controls(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.handlers import (
+        admin,
+        banana_resolution_pricing_compat,
+        creator_tariff_admin,
+    )
+
+    monkeypatch.setattr(admin, "is_admin", lambda actor: True)
+    monkeypatch.setattr(banana_resolution_pricing_compat, "_admin_module", admin)
+    monkeypatch.setattr(admin, "_admin_image_prices_keyboard",
+                        banana_resolution_pricing_compat._patched_image_prices_keyboard)
+    edit = AsyncMock()
+    callback = SimpleNamespace(from_user=SimpleNamespace(id=1), message=SimpleNamespace(edit_text=edit), answer=AsyncMock())
+    await admin.admin_prices_images(callback)
+    html = edit.await_args.args[0]
+    buttons = edit.await_args.kwargs["reply_markup"].inline_keyboard
+    assert "Цены на фото" in html
+    assert "Nano Banana 3" not in html
+    assert all("Nano Banana 3" not in button.text for row in buttons for button in row)
+    assert any("Nano Banana Pro / 2.1" in button.text for row in buttons for button in row)
+
+    monkeypatch.setattr(creator_tariff_admin, "_raw_tariff", lambda: {})
+    monkeypatch.setattr(creator_tariff_admin, "_screen", AsyncMock(return_value="fixture"))
+    present = AsyncMock()
+    monkeypatch.setattr(creator_tariff_admin, "_present", present)
+    monkeypatch.setattr(creator_tariff_admin, "creator_tariff_status", lambda: {
+        "enabled": True, "configured": True, "required_qualities": {}, "video_models": {},
+        "image_qualities": {"banana_2": ["1K"], "banana_3": ["1K", "2K", "4K"]},
+        "image_models": {"banana_2": {"quality_costs": {"1K": 2}}},
+    })
+    await creator_tariff_admin._prices(callback, AsyncMock())
+    _, creator_html, creator_buttons = present.await_args.args
+    assert "Цены креатора" in creator_html
+    assert "Nano Banana 3" not in creator_html
+    assert all("Nano Banana 3" not in button.text for row in creator_buttons for button in row)
+    assert any("Nano Banana 2" in button.text for row in creator_buttons for button in row)
