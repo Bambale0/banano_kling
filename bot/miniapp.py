@@ -368,6 +368,15 @@ _MINIAPP_INIT_DATA_ERRORS = {
 }
 
 
+_MINIAPP_INIT_DATA_CODES = {
+    "Missing init_data": "telegram_init_missing",
+    "Missing Telegram hash": "telegram_hash_missing",
+    "Invalid Telegram signature": "telegram_signature_invalid",
+    "Expired Telegram session": "telegram_session_expired",
+    "Missing Telegram user": "telegram_user_missing",
+}
+
+
 def _miniapp_expected_error_response(error: Exception) -> web.Response | None:
     unavailable = database_error_response(error)
     if unavailable is not None:
@@ -379,7 +388,11 @@ def _miniapp_expected_error_response(error: Exception) -> web.Response | None:
         message = str(error)
         if message in _MINIAPP_INIT_DATA_ERRORS:
             return web.json_response(
-                {"ok": False, "error": _MINIAPP_INIT_DATA_ERRORS[message]},
+                {
+                    "ok": False,
+                    "error": _MINIAPP_INIT_DATA_ERRORS[message],
+                    "code": _MINIAPP_INIT_DATA_CODES[message],
+                },
                 status=401,
             )
         if (
@@ -447,7 +460,11 @@ def _miniapp_error_response(
 ) -> web.Response:
     expected_response = _miniapp_expected_error_response(error)
     if expected_response is not None:
-        logger.warning("%s: error_type=%s status=%s", log_message, type(error).__name__, expected_response.status)
+        reason = _MINIAPP_INIT_DATA_CODES.get(str(error)) if expected_response.status == 401 else None
+        logger.warning(
+            "%s: error_type=%s status=%s reason=%s",
+            log_message, type(error).__name__, expected_response.status, reason,
+        )
         return expected_response
 
     logger.exception(log_message)

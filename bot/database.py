@@ -6036,6 +6036,11 @@ async def mark_task_delivery_status(
                 )
             await db.commit()
 
+        if task_id.startswith("seedance_nr_"):
+            logger.info(
+                "Seedance delivery recorded: task_id=%s status=%s",
+                task_id, effective_status,
+            )
         if effective_status in {"link_only", "uncertain"} and effective_status != normalized_status:
             logger.warning(
                 "Telegram media delivery retries exhausted: task=%s "
