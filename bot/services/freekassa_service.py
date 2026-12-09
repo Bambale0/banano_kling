@@ -499,6 +499,7 @@ class FreeKassaService:
             [str], Awaitable[dict[str, Any]]
         ]
         | None = None,
+        complete_verified_order: Callable[[str, str | None], Awaitable[dict[str, Any]]] | None = None,
     ) -> list[dict[str, Any]]:
         if not self.api_enabled:
             return []
@@ -571,9 +572,11 @@ class FreeKassaService:
                     item["action"] = "verification_failed"
                     results.append(item)
                     continue
-                completion = (
-                    await complete_order(order_id) if complete_order else None
-                )
+                if complete_verified_order:
+                    provider_id = str(payment.get("id") or "").strip() or None
+                    completion = await complete_verified_order(order_id, provider_id)
+                else:
+                    completion = await complete_order(order_id) if complete_order else None
                 item["action"] = (
                     "already_completed"
                     if completion and completion.get("already_completed")
@@ -583,16 +586,10 @@ class FreeKassaService:
                 )
                 item["completion"] = completion
             elif payment.get("failed"):
-                async with db_backend.connect() as connection:
-                    cursor = await connection.execute(
-                        "UPDATE transactions SET status = 'failed' "
-                        "WHERE order_id = ? AND status = 'pending'",
-                        (order_id,),
-                    )
-                    await connection.commit()
-                item["action"] = (
-                    "failed" if cursor.rowcount else "already_updated"
-                )
+                from bot.database import mark_freekassa_failed_if_pending
+
+                changed = await mark_freekassa_failed_if_pending(order_id, expected_payment_id=row["payment_id"])
+                item["action"] = "failed" if changed else "already_updated"
             else:
                 item["action"] = "still_pending"
             results.append(item)

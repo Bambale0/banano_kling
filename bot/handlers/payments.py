@@ -577,13 +577,18 @@ async def reconcile_lava_pending_transactions(
     return results
 
 
-async def _complete_transaction(order_id: str, bot: Bot | None = None) -> dict[str, Any]:
+async def _complete_transaction(
+    order_id: str, bot: Bot | None = None, *, freekassa_payment_id: str | None = None,
+) -> dict[str, Any]:
     """Атомарно завершает платёж через complete_payment_atomic.
 
     Все начисления (credits, referral, promo, partner_commissions) происходят в одной
     DB-транзакции. Уведомления отправляются только после успешного commit.
     """
-    result = await complete_payment_atomic(order_id)
+    if freekassa_payment_id:
+        result = await complete_payment_atomic(order_id, freekassa_payment_id=freekassa_payment_id)
+    else:
+        result = await complete_payment_atomic(order_id)
 
     if not result.get("ok"):
         return result
