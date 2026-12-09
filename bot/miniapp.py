@@ -6552,6 +6552,19 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
             )
         )
 
+        dashboard = None
+        if body.get("dashboard") is True:
+            from bot.partner_dashboard import get_partner_dashboard
+
+            dashboard = await get_partner_dashboard(
+                user.id, detail=body.get("detail"), level=body.get("level"),
+                offset=body.get("offset"), search=body.get("search"), period=body.get("period"),
+            )
+            dashboard["minimum_withdrawal_rub"] = float(config.PARTNER_MIN_WITHDRAWAL_RUB)
+            if dashboard["history_coverage"]["status"] == "incomplete":
+                logger.info("Partner dashboard history incomplete: user_id=%s unmatched_direct=%s",
+                            user.id, dashboard["history_coverage"]["unmatched_direct_payments"])
+
         return web.json_response(
             {
                 "ok": True,
@@ -6571,7 +6584,9 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
                 "referral_link": referral_link,
                 "referral_bot_link": referral_bot_link_str,
                 "status": "partner" if stats.get("is_partner") else "basic",
-            }
+                **({"dashboard": dashboard} if dashboard is not None else {}),
+            },
+            headers={"Cache-Control": "private, no-store"},
         )
     except Exception as e:
         return _miniapp_error_response(e, log_message="Mini App partner overview failed")

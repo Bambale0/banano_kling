@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import UTC, datetime
 
 import pytest
 
@@ -194,3 +195,68 @@ async def test_legacy_partner_is_grandfathered_on_postgres():
     assert state["application_id"] is None
     assert submit["created"] is False
     assert submit["status"] == approval.PARTNER_APPLICATION_APPROVED
+
+
+@pytest.mark.asyncio
+async def test_dashboard_projection_on_postgres():
+    import psycopg
+
+    from bot import database
+    from bot.partner_dashboard import get_partner_dashboard
+
+    await _bootstrap_production_like_partner_schema()
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS amount_rub REAL")
+        await conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS order_id TEXT")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS prompt_repeat_events (
+                id BIGSERIAL PRIMARY KEY, author_id BIGINT NOT NULL REFERENCES users(id),
+                repeater_id BIGINT NOT NULL REFERENCES users(id), source_type TEXT NOT NULL,
+                source_id BIGINT NOT NULL, repeat_task_id TEXT, credits_spent INTEGER DEFAULT 0,
+                amount_rub REAL NOT NULL DEFAULT 10, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS partner_withdrawals (
+                id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                amount_rub REAL NOT NULL, method TEXT NOT NULL, requisites TEXT,
+                status TEXT DEFAULT 'requested', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await conn.commit()
+    owner = await database.get_or_create_user(98100071)
+    payer = await database.get_or_create_user(98100072)
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute("UPDATE users SET referred_by=%s,username='test_ref' WHERE id=%s", (owner.id, payer.id))
+        await conn.execute("UPDATE users SET partner_balance_rub=25,partner_total_revenue_rub=100 WHERE id=%s", (owner.id,))
+        cur = await conn.execute("INSERT INTO transactions(user_id,order_id,status,amount_rub,created_at) VALUES (%s,'pg-dashboard-payment','completed',100,'2026-12-07 21:05:00') RETURNING id", (payer.id,))
+        txn_id = (await cur.fetchone())[0]
+        await conn.execute("""
+            INSERT INTO partner_commissions(transaction_id,order_id,referrer_id,referred_id,level,base_amount_rub,percent,amount_rub,created_at)
+            VALUES (%s,'pg-dashboard-payment',%s,%s,1,100,25,25,'2026-12-07 21:05:00')
+        """, (txn_id, owner.id, payer.id))
+        await conn.commit()
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    data = await get_partner_dashboard(owner.id, now=now, search="@test_ref")
+    assert data["periods"]["today"]["income_rub"] == 25
+    assert data["team_counts"]["level1"] == 1
+    assert data["entries"][0]["id"] == str(payer.id)
+    assert data["available_rub"] == 25
+    assert data["history_coverage"]["status"] == "matched"
+    details = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
+    assert details["entries"][0]["percent"] == 25
+
+    assert data["periods"]["today"]["purchase_count"] == 1
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
+        await conn.execute(
+            """INSERT INTO prompt_repeat_events(author_id,repeater_id,source_type,source_id,credits_spent,amount_rub,created_at)
+               VALUES (%s,%s,'test',1,5,7,'2026-12-07 21:05:00')""",
+            (owner.id, payer.id),
+        )
+        await conn.commit()
+    repeats = await get_partner_dashboard(owner.id, detail="repeats", period="today", now=now)
+    assert repeats["periods"]["today"]["repeat_count"] == 1
+    assert repeats["periods"]["today"]["income_rub"] == 32
+    assert repeats["entries"][0]["amount_rub"] == 7
+    assert repeats["available_rub"] == 25

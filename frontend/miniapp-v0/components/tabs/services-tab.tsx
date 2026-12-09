@@ -49,6 +49,11 @@ const serviceMap: Record<string, ServiceConfig> = {
     tab: 2,
     message: 'Открываю видео-сценарии для анимации.',
   },
+  'motion-control': {
+    title: 'Motion Control',
+    tab: 3,
+    message: 'Открываю управление движением.',
+  },
   support: {
     title: 'Поддержка',
     workspace: 'support',
