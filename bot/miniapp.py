@@ -6621,7 +6621,13 @@ async def miniapp_partner_overview(request: web.Request) -> web.Response:
             headers={"Cache-Control": "private, no-store"},
         )
     except Exception as e:
-        return _miniapp_error_response(e, log_message="Mini App partner overview failed")
+        response = _miniapp_error_response(
+            e,
+            log_message="Mini App partner overview failed",
+            default_error="Не удалось загрузить партнёрский кабинет. Попробуйте ещё раз.",
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
 
 def _miniapp_media_extension(content_type: str, url: str) -> str:

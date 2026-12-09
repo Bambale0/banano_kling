@@ -273,3 +273,93 @@ async def test_dashboard_projection_on_postgres(monkeypatch):
     assert repeats["periods"]["today"]["income_rub"] == 32
     assert repeats["entries"][0]["amount_rub"] == 7
     assert repeats["available_rub"] == 25
+
+    # Exercise the signed HTTP handler, not just the reporting helper. Use the
+    # real PostgreSQL adapter; only Telegram network access is stubbed.
+    import hashlib
+    import hmac
+    import json
+    from types import SimpleNamespace
+    from urllib.parse import urlencode
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from bot import miniapp, partner_dashboard
+
+    async def get_me():
+        return SimpleNamespace(username="fixture_bot")
+
+    async def subscriptions_disabled():
+        return False
+
+    token = "partner-api-fixture-token"
+    monkeypatch.setattr(miniapp.config, "BOT_TOKEN", token)
+    monkeypatch.setattr(miniapp, "is_channel_subscription_required", subscriptions_disabled)
+
+    def signed_init(actor_id):
+        data = {"auth_date": str(int(datetime.now(UTC).timestamp())), "user": json.dumps({"id": actor_id})}
+        canonical = "\n".join(f"{key}={value}" for key, value in sorted(data.items()))
+        secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+        data["hash"] = hmac.new(secret, canonical.encode(), hashlib.sha256).hexdigest()
+        return urlencode(data)
+
+    original_one = partner_dashboard._one
+    isolation_checks = []
+
+    async def check_isolation(conn, sql, params=()):
+        if sql == "SHOW timezone":
+            read_only = await original_one(conn, "SHOW transaction_read_only")
+            isolation = await original_one(conn, "SHOW transaction_isolation")
+            isolation_checks.append((read_only[0], isolation[0]))
+        return await original_one(conn, sql, params)
+
+    app = web.Application()
+    app["bot"] = SimpleNamespace(get_me=get_me)
+    app.router.add_post("/mini-app/api/partner-overview", miniapp.miniapp_partner_overview)
+    async with TestClient(TestServer(app)) as client:
+        with monkeypatch.context() as patched:
+            patched.setattr(db_backend, "connect", connect_after_probe)
+            patched.setattr(partner_dashboard, "_one", check_isolation)
+            for period in ("today", "month", "all"):
+                response = await client.post("/mini-app/api/partner-overview", json={
+                    "init_data": signed_init(owner.telegram_id), "dashboard": True,
+                    "detail": "payments", "period": period, "user_id": payer.id,
+                })
+                assert response.status == 200
+                assert response.headers["Cache-Control"] == "private, no-store"
+                overview = (await response.json())["dashboard"]
+                assert overview["available_rub"] == 25
+                assert overview["periods"]["all"]["purchase_count"] == 1
+                if period == "all":
+                    assert overview["entries"][0]["commission_rub"] == 25
+
+            response = await client.post("/mini-app/api/partner-overview", json={
+                "init_data": signed_init(payer.telegram_id), "dashboard": True,
+                "detail": "payments", "period": "all", "user_id": owner.id,
+            })
+            assert response.status == 200
+            assert (await response.json())["dashboard"]["entries"] == []
+        assert isolation_checks == [("on", "repeatable read")] * 4
+
+        async def open_snapshot_without_reset(*_args, **_kwargs):
+            # Real PostgreSQL error, exactly as with the old dashboard's SET
+            # after an already executed SELECT on the same connection.
+            async with connect_after_probe() as conn:
+                with pytest.raises(db_backend.OperationalError, match="must be called before any query") as error:
+                    await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                raise error.value
+
+        with monkeypatch.context() as patched:
+            patched.setattr(partner_dashboard, "get_partner_dashboard", open_snapshot_without_reset)
+            response = await client.post("/mini-app/api/partner-overview", json={
+                "init_data": signed_init(owner.telegram_id), "dashboard": True, "period": "month",
+            })
+            assert response.status == 500
+            assert response.headers["Cache-Control"] == "private, no-store"
+            assert await response.json() == {
+                "ok": False, "error": "Не удалось загрузить партнёрский кабинет. Попробуйте ещё раз.",
+            }
+            response = await client.post("/mini-app/api/partner-overview", json={"dashboard": True})
+            assert response.status == 401
+            assert (await response.json())["code"] == "telegram_init_missing"
