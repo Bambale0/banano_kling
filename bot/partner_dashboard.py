@@ -132,12 +132,14 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
     history_args = (user_id, user_id, user_id, user_id)
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row
-        if db_backend.is_postgres():
+        postgres = db_backend.is_postgres()
+        if postgres:
+            # Start the snapshot before any query, even if connection setup opened a transaction.
+            await db.rollback()
             await db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         else:
             await db.execute("BEGIN")
         try:
-            postgres = db_backend.is_postgres()
             source_zone = (ZoneInfo(str((await _one(db, "SHOW timezone"))[0]))
                            if postgres else UTC)
 

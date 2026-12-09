@@ -1,3 +1,9 @@
+## 2026-12-09 — Full partner purchase history (PR #807)
+
+- Baseline PR head `3cba22c7`, target `tanyapi` at `9ed46fea`. Browser job `148397824847` failed on the old «Сегодня» expectation. The cabinet defaults to «Всё время». Assert historical purchases, both referral lines, recorded income, period filters and stable available balance in Chromium and WebKit.
+- Production `d60fee0d` logged a PostgreSQL error when setting snapshot isolation after the connection had already run a query. Reproduced via an existing partner projection with an initial `SELECT 1`. Reset that connection before starting the repeatable-read, read-only snapshot and exercise the same state in PostgreSQL CI.
+- Preserve balances, saved commissions and current rates. Keep purchase totals separate from recorded earnings. No changes to database schemas or deployment configuration. Roll out through protected squash auto-merge and normal CI, then verify the exact container and frontend revisions, health, dashboard results and error telemetry.
+
 ## 2026-12-08 — Reject IteroPay card checkout with SBP requisites
 
 - Actual sandbox GET lookups showed method=card but payment_details.type=sbp for two existing credited card orders. Old code validated the nominal method only; reproduced with a failing regression (expected HTTP 409, got 200 at e46a4ffd).
