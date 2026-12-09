@@ -2003,7 +2003,7 @@ export async function photoToPrompt(payload: {
 }
 
 export type PartnerPeriod = 'today' | 'week' | 'month' | 'all'
-export type PartnerDetail = 'team' | 'payments' | 'withdrawals'
+export type PartnerDetail = 'team' | 'payments' | 'repeats' | 'withdrawals'
 export type PartnerQuery = {
   dashboard: true
   detail: PartnerDetail
@@ -2018,7 +2018,8 @@ export type PartnerDashboard = {
   as_of: string
   periods: Record<PartnerPeriod, {
     level1: PartnerLine; level2: PartnerLine; turnover_rub: number;
-    commission_rub: number; repeat_rub: number; income_rub: number
+    commission_rub: number; repeat_rub: number; income_rub: number;
+    purchase_count?: number; repeat_count?: number
   }>
   chart: { day: string; level1_rub: number; level2_rub: number; repeat_rub: number }[]
   team_counts: { level1: number; level2: number }
@@ -2038,11 +2039,12 @@ export type PartnerDashboard = {
   entries: {
     id: string; name?: string; username?: string | null; member_id?: string; joined_at?: string | null;
     created_at?: string; updated_at?: string; payments?: number; turnover_rub?: number;
-    commission_rub?: number; percent?: number; level?: number; amount_rub?: number; status?: string
+    commission_rub?: number; percent?: number; level?: number; amount_rub?: number; status?: string;
+    credits_spent?: number; source_type?: string
   }[]
 }
 
-export async function fetchPartnerOverview(query?: PartnerQuery): Promise<{
+export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortSignal): Promise<{
   is_partner: boolean
   percent?: number
   level2_percent?: number
@@ -2078,7 +2080,7 @@ export async function fetchPartnerOverview(query?: PartnerQuery): Promise<{
   }>('partner-overview', {
     init_data: initData,
     ...query,
-  })
+  }, signal)
 
   return {
     is_partner: response.is_partner,

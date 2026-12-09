@@ -2,6 +2,7 @@ import '@testing-library/jest-dom'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useApp } from '@/lib/app-context'
 import { ASTRO_TAB_ID, effectiveTabId, isAstroVisible } from '@/lib/astro-access'
+import { PARTNER_TAB_ID } from '@/lib/partner-navigation'
 import { AppTabBar, TabNav } from '../tab-nav'
 
 jest.mock('@/lib/account-platform', () => ({ currentAccountPlatform: () => 'telegram' }))
@@ -24,15 +25,15 @@ function renderNavigation(isAdmin: boolean, mode: 'live' | 'locked' = 'live') {
 describe('Astro administrator-only preview', () => {
   afterEach(() => jest.clearAllMocks())
 
-  it('does not show Astro for a regular Telegram user and preserves Motion', () => {
+  it('does not show Astro for a regular Telegram user and opens Partners', () => {
     const setActiveTab = renderNavigation(false)
     expect(screen.queryByRole('button', { name: 'Астро' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Motion' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Motion' }))
-    expect(setActiveTab).toHaveBeenCalledWith(3)
+    expect(screen.queryByRole('button', { name: 'Motion' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Партнёры' }))
+    expect(setActiveTab).toHaveBeenCalledWith(PARTNER_TAB_ID)
   })
 
-  it('shows Astro in the same slot for an authenticated admin', () => {
+  it('shows Astro independently of Partners for an authenticated admin', () => {
     const setActiveTab = renderNavigation(true)
     expect(screen.queryByRole('button', { name: 'Motion' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Астро' }))
@@ -75,10 +76,10 @@ it('opens the Astro tab for a live regular viewer only when the server grants fa
 })
 
 
-it('preserves Motion in the public navigation and opens Astro independently', () => {
+it('preserves Partners in the public navigation and opens Astro independently', () => {
   const onTabChange = jest.fn()
   render(<AppTabBar activeTab={0} onTabChange={onTabChange} isVk={false} astroVisible astroPublic />)
-  expect(screen.getByRole('button', { name: 'Motion' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Партнёры' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Астро' }))
   expect(onTabChange).toHaveBeenCalledWith(ASTRO_TAB_ID)
 })

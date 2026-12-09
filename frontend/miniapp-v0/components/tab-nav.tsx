@@ -3,9 +3,10 @@
 import { useApp } from '@/lib/app-context'
 import { currentAccountPlatform } from '@/lib/account-platform'
 import { ASTRO_TAB_ID, isAstroVisible } from '@/lib/astro-access'
+import { PARTNER_TAB_ID } from '@/lib/partner-navigation'
 import { cn } from '@/lib/utils'
 import { ChristmasMedia, ChristmasGarland } from './christmas-theme'
-import { LayoutDashboard, Image, Video, Sparkles, Grid3X3, Images, Flame, UserRound } from 'lucide-react'
+import { LayoutDashboard, Image, Video, Sparkles, Grid3X3, Images, Flame, UserRound, BriefcaseBusiness } from 'lucide-react'
 
 // Same visual navigation for Telegram's common shell and VK's native actor
 // transition. The UI component does not imply that a native API is ready.
@@ -14,7 +15,7 @@ const tabs = [
   { id: 5, label: 'Тренды', icon: Flame },
   { id: 1, label: 'Фото', icon: Image },
   { id: 2, label: 'Видео', icon: Video },
-  { id: 3, label: 'Motion', icon: Sparkles },
+  { id: PARTNER_TAB_ID, label: 'Партнёры', icon: BriefcaseBusiness },
   { id: 4, label: 'Лента', icon: Images },
   { id: 6, label: 'Сервисы', icon: Grid3X3 },
   { id: 7, label: 'Профиль', icon: UserRound },
@@ -29,13 +30,11 @@ interface AppTabBarProps {
 }
 
 /** Presentational shared tab bar: a signed VK actor never mounts TG AppProvider. */
-export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, astroPublic = false }: AppTabBarProps) {
+export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false }: AppTabBarProps) {
   const visibleTabs = isVk
-    ? tabs.filter(tab => tab.id !== 3)
+    ? tabs.filter(tab => tab.id !== PARTNER_TAB_ID)
     : astroVisible
-      ? astroPublic
-        ? tabs.flatMap(tab => tab.id === 3 ? [tab, { ...tab, id: ASTRO_TAB_ID, label: 'Астро' }] : [tab])
-        : tabs.map(tab => tab.id === 3 ? { ...tab, id: ASTRO_TAB_ID, label: 'Астро' } : tab)
+      ? tabs.flatMap(tab => tab.id === PARTNER_TAB_ID ? [tab, { id: ASTRO_TAB_ID, label: 'Астро', icon: Sparkles }] : [tab])
       : tabs
 
   return (
@@ -52,11 +51,12 @@ export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, 
               return <button
                 key={tab.id}
                 type="button"
+                aria-label={tab.label}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => onTabChange(tab.id)}
                 className={cn(
                   'christmas-nav-tab relative flex flex-col items-center justify-center',
-                  'flex-1 py-2 px-0.5 rounded-xl lg:py-1.5',
+                  'min-w-0 flex-1 py-2 px-0.5 rounded-xl lg:py-1.5',
                   'transition-all duration-300 ease-out',
                   'focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   isActive ? 'text-gold' : 'text-muted-foreground hover:text-foreground',
@@ -72,7 +72,7 @@ export function AppTabBar({ activeTab, onTabChange, isVk, astroVisible = false, 
                   <Icon className="w-5 h-5" strokeWidth={isActive ? 2.5 : 2} />
                 </span>
                 <span className={cn(
-                  'text-[9px] mt-1 font-medium',
+                  'max-w-full truncate text-[9px] mt-1 font-medium',
                   'transition-all duration-300',
                   isActive ? 'opacity-100' : 'opacity-70',
                 )}>

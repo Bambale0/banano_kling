@@ -71,6 +71,12 @@ const secondaryServices = [
     description: 'Рефералка, материалы и условия.',
   },
   {
+    id: 'motion-control',
+    icon: Sparkles,
+    title: 'Motion Control',
+    description: 'Перенос движения по видео-референсу.',
+  },
+  {
     id: 'more',
     icon: MoreHorizontal,
     title: 'Ещё',
@@ -185,7 +191,7 @@ export function ServiceGrid({ activeServiceId, onServiceClick, enabledServiceIds
         <h3 className="font-serif text-lg text-foreground">Помощь и разделы</h3>
 
         <div className="rounded-[1.5rem] border border-border/55 bg-card/40">
-          {secondaryServices.map((service, index) => {
+          {secondaryServices.filter(service => service.id !== 'motion-control' || !enabledServiceIds).map((service, index) => {
             const Icon = service.icon
             const available = enabledServiceIds?.has(service.id) ?? true
 

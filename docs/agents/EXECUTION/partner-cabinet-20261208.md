@@ -24,3 +24,7 @@ Exact ef6f3bfb backend executed against production PostgreSQL via the actual Pos
 ## Mobile reference 2026-12-09 — backend first
 
 Add owner-scoped repeat history with date/amount, real repeat counts per period, distinct purchase counts; preserve existing ledger-derived money and payout authority. No financial writes, no synthetic growth rates. Next UI replaces Motion nav position without renumbering existing Motion route, retains access from services, and removes mobile chart. Desktop presentation uses same API.
+
+## Full-page UI
+
+New stable tab ID 9 occupies the Telegram Motion navigation slot; existing Motion ID 3 remains reachable via Services, Astro authorization retained and rendered independently, native VK bar unchanged. New full-page layout follows mobile black/gold reference, desktop uses left section navigation and responsive panels. No graph or unverified period-growth percentages. Summary, referral list/payment history, repeat history, withdrawal history and rules all use existing authenticated data. Existing legacy sheet retained for backwards compatibility. Independent browser-only financial authority is not silently mapped to Telegram; standalone web-account cabinet remains a separate verification task.
