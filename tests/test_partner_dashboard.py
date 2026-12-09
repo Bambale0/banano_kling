@@ -120,3 +120,63 @@ async def test_repeat_history_is_owner_scoped_and_counted_by_credit_date():
     assert "repeater_id" not in result["entries"][0]
     assert "telegram_id" not in result["entries"][0]
     assert result["available_rub"] == 0
+
+@pytest.mark.asyncio
+async def test_dashboard_lists_historical_purchases_without_fabricating_income():
+    owner = await database.get_or_create_user(910040)
+    direct = await database.get_or_create_user(910041)
+    indirect = await database.get_or_create_user(910042)
+    outsider = await database.get_or_create_user(910043)
+    async with db_backend.connect() as conn:
+        for parent, child in [(owner, direct), (direct, indirect)]:
+            await conn.execute("UPDATE users SET referred_by=? WHERE id=?", (parent.id, child.id))
+            await conn.execute(
+                "INSERT INTO referrals(referrer_id,referred_id,created_at) VALUES (?,?,'2026-07-01 10:00:00')",
+                (parent.id, child.id),
+            )
+        for payer, order, amount, status, date in [
+            (direct, "old-direct", 100, "completed", "2026-07-02 10:00:00"),
+            (indirect, "old-indirect", 200, "completed", "2026-07-03 10:00:00"),
+            (direct, "before-attachment", 400, "completed", "2026-06-30 10:00:00"),
+            (direct, "failed-invoice", 800, "failed", "2026-07-02 10:00:00"),
+            (outsider, "other-account", 1600, "completed", "2026-07-02 10:00:00"),
+        ]:
+            await conn.execute(
+                """INSERT INTO transactions(order_id,user_id,payment_id,provider,credits,amount_rub,status,created_at)
+                   VALUES (?, ?, ?, 'test', 25, ?, ?, ?)""",
+                (order, payer.id, order, amount, status, date),
+            )
+        await conn.commit()
+    now = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    data = await get_partner_dashboard(owner.id, now=now)
+    assert data["periods"]["all"]["purchase_count"] == 2
+    assert data["periods"]["all"]["turnover_rub"] == 300
+    assert data["periods"]["all"]["income_rub"] == 0
+    assert data["available_rub"] == 0
+    assert data["recorded_turnover_rub"] == 0
+    assert data["entries"][0]["payments"] == 1
+    assert data["entries"][0]["turnover_rub"] == 100
+    for level, amount in [(1, 100), (2, 200)]:
+        page = await get_partner_dashboard(owner.id, now=now, detail="payments", level=level)
+        assert len(page["entries"]) == 1
+        entry = page["entries"][0]
+        assert entry["turnover_rub"] == amount
+        assert entry["commission_recorded"] is False
+        assert entry["commission_rub"] is None
+        assert entry["percent"] is None
+    # A conflicting historical beneficiary must not be reattributed to this owner.
+    async with db_backend.connect() as conn:
+        await conn.execute(
+            """INSERT INTO partner_commissions(transaction_id,order_id,referrer_id,referred_id,level,
+                   base_amount_rub,percent,amount_rub,created_at)
+               SELECT id,order_id,?,?,1,amount_rub,10,10,created_at
+               FROM transactions WHERE order_id='old-direct'""",
+            (outsider.id, direct.id),
+        )
+        await conn.commit()
+    scoped = await get_partner_dashboard(owner.id, now=now, detail="payments", level=1)
+    assert scoped["entries"] == []
+    assert scoped["periods"]["all"]["purchase_count"] == 1
+    assert scoped["available_rub"] == 0
+    recent = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
+    assert recent["entries"] == []

@@ -1,5 +1,6 @@
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -198,10 +199,11 @@ async def test_legacy_partner_is_grandfathered_on_postgres():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_projection_on_postgres():
+async def test_dashboard_projection_on_postgres(monkeypatch):
     import psycopg
 
     from bot import database
+    from bot import db as db_backend
     from bot.partner_dashboard import get_partner_dashboard
 
     await _bootstrap_production_like_partner_schema()
@@ -244,8 +246,19 @@ async def test_dashboard_projection_on_postgres():
     assert data["entries"][0]["id"] == str(payer.id)
     assert data["available_rub"] == 25
     assert data["history_coverage"]["status"] == "matched"
-    details = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
+    connect = db_backend.connect
+
+    @asynccontextmanager
+    async def connect_after_probe(*args, **kwargs):
+        async with connect(*args, **kwargs) as conn:
+            await conn.execute("SELECT 1")
+            yield conn
+
+    with monkeypatch.context() as patched:
+        patched.setattr(db_backend, "connect", connect_after_probe)
+        details = await get_partner_dashboard(owner.id, now=now, detail="payments", period="today")
     assert details["entries"][0]["percent"] == 25
+    assert details["available_rub"] == 25
 
     assert data["periods"]["today"]["purchase_count"] == 1
     async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:

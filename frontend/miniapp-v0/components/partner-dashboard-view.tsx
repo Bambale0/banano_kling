@@ -13,7 +13,7 @@ const periods: { key: PartnerPeriod; label: string }[] = [
 export const initialPartnerQuery: PartnerQuery = {
   dashboard: true, detail: 'team', level: 1, offset: 0, search: '', period: 'all',
 }
-const money = (value: number | undefined) => typeof value === 'number'
+const money = (value: number | null | undefined) => typeof value === 'number'
   ? new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2 }).format(value)
   : '—'
 const date = (value?: string | null) => {
@@ -69,7 +69,7 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
       </div>
     </div>
     {incompleteHistory && <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-foreground">
-      <p>Исторические счётчики не совпадают с журналом или обнаружены покупки без записи начисления. Доход и оборот ниже показаны только по сохранённым записям. Накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.</p>
+      <p>Исторические счётчики не совпадают с журналом или обнаружены покупки без записи начисления. Оборот включает подтверждённые покупки, доход — только сохранённые начисления. Накопленный оборот аккаунта: {money(data.account_turnover_rub)}. Доступный баланс берётся из финансового счёта, а не пересчитывается.</p>
       {!!data.history_coverage?.unmatched_direct_payments && <p className="mt-2 text-xs">Покупок без подтверждённой записи первой линии: {data.history_coverage.unmatched_direct_payments}. Сумма покупок: {money(data.history_coverage.unmatched_direct_turnover_rub)}. Это не сумма задолженности или невыплаченных комиссий.</p>}
     </div>}
     <div className={card}>
@@ -129,20 +129,20 @@ export function PartnerDashboardView({ data, query, onQuery, loading }: {
         <input aria-label="Поиск реферала" className="min-w-0 flex-1 rounded-xl border border-border bg-background px-3 py-2 text-sm" value={search} maxLength={80} onChange={event => setSearch(event.target.value)} placeholder="Имя, username или номер"/>
         <Button type="submit" variant="outline" disabled={loading}>Найти</Button>
       </form>}
-      <p className="mt-3 text-xs text-muted-foreground">{query.detail === 'team' ? 'Текущая команда; оборот и начисления за всё время по журналу.' : query.detail === 'payments' ? 'Подтверждённые покупки с сохранённой записью начисления за выбранный период.' : 'История заявок на вывод без банковских реквизитов.'}</p>
+      <p className="mt-3 text-xs text-muted-foreground">{query.detail === 'team' ? 'Текущая команда; подтверждённые покупки и сохранённые начисления за всё время.' : query.detail === 'payments' ? 'Подтверждённые покупки за выбранный период, включая историю без записи комиссии.' : 'История заявок на вывод без банковских реквизитов.'}</p>
       <div className="mt-3 divide-y divide-border/60" aria-busy={loading}>
         {data.entries.length === 0 && <p className="py-4 text-sm text-muted-foreground">Нет записей</p>}
         {data.entries.map(entry => <div key={entry.id} className="flex items-start justify-between gap-3 py-3 text-sm">
           <div className="min-w-0">
             <p className="break-words font-medium">{query.detail === 'withdrawals' ? 'Заявка #' + entry.id : entry.name}</p>
             <p className="mt-1 text-xs text-muted-foreground">{query.detail === 'team' ? 'Привязка: ' + date(entry.joined_at) : date(entry.created_at)}</p>
-            {query.detail === 'team' && <p className="mt-1 break-all text-xs text-muted-foreground">{entry.username ? '@' + entry.username + ' · ' : ''}#{entry.id} · Покупок: {entry.payments}</p>}
-            {query.detail === 'payments' && <p className="mt-1 text-xs text-muted-foreground">Ставка при начислении: {entry.percent}%</p>}
+            {query.detail === 'team' && <p className="mt-1 break-all text-xs text-muted-foreground">{entry.username ? '@' + entry.username + ' · ' : ''}#{entry.id} · Покупок: {entry.payments}{Boolean(entry.unrecorded_payments) && ` · Без записи комиссии: ${entry.unrecorded_payments}`}</p>}
+            {query.detail === 'payments' && <p className="mt-1 text-xs text-muted-foreground">{entry.commission_recorded === false ? 'Историческая покупка: комиссия не зафиксирована' : `Ставка при начислении: ${entry.percent}%`}</p>}
             {query.detail === 'withdrawals' && <p className="mt-1 text-xs text-muted-foreground">{statuses[entry.status || ''] || entry.status || 'Неизвестный статус'}</p>}
           </div>
           <div className="shrink-0 text-right tabular-nums">
             <p>{money(query.detail === 'withdrawals' ? entry.amount_rub : entry.turnover_rub)}</p>
-            {query.detail !== 'withdrawals' && <p className="mt-1 text-xs text-emerald-400">Начислено: {money(entry.commission_rub)}</p>}
+            {query.detail !== 'withdrawals' && <p className="mt-1 text-xs text-emerald-400">{entry.commission_recorded === false ? 'Нет записи комиссии' : `Начислено: ${money(entry.commission_rub)}`}</p>}
           </div>
         </div>)}
       </div>

@@ -12,9 +12,17 @@ let applyCalls = 0
 let overviewCalls = 0
 let expandedDashboard = false
 let lastQuery = {}
-const line1 = { payments: 2, turnover_rub: 1234, commission_rub: 345 }
+const balance = { available_rub: 245.5, balance_rub: 345.5, pending_rub: 100, withdrawn_rub: 0 }
+const recentLine1 = { payments: 1, turnover_rub: 568, commission_rub: 170.4 }
+const line1 = { ...recentLine1, payments: 2, turnover_rub: 1234 }
 const line2 = { payments: 1, turnover_rub: 100, commission_rub: 7 }
-const period = { level1: line1, level2: line2, turnover_rub: 1334, commission_rub: 352, repeat_rub: 5, income_rub: 357, purchase_count: 3, repeat_count: 1 }
+const recentPeriod = { level1: recentLine1, level2: { payments: 0, turnover_rub: 0, commission_rub: 0 }, turnover_rub: 568, commission_rub: 170.4, repeat_rub: 5, income_rub: 175.4, purchase_count: 1, repeat_count: 1 }
+const allTime = { ...recentPeriod, level1: line1, level2: line2, turnover_rub: 1334, commission_rub: 177.4, income_rub: 182.4, purchase_count: 3 }
+const recentPurchase = { id: 'P1', name: 'Покупатель первой линии', created_at: '2026-12-08T10:00:00Z', turnover_rub: 568, commission_rub: 170.4, percent: 30, commission_recorded: true, level: 1 }
+const unrecordedPurchase = { id: 'P2', name: 'Исторический покупатель первой линии', created_at: '2026-09-08T10:00:00Z', turnover_rub: 666, commission_rub: null, percent: null, commission_recorded: false, level: 1 }
+const secondLinePurchase = { id: 'P3', name: 'Покупатель второго уровня', created_at: '2026-10-08T10:00:00Z', turnover_rub: 100, commission_rub: 7, percent: 7, commission_recorded: true, level: 2 }
+const money = amount => new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(amount)
+
 function fixture(query) {
   const detail = query.detail || 'team'
   const level = query.level || 1
@@ -22,17 +30,23 @@ function fixture(query) {
   const entry = detail === 'withdrawals'
     ? { id: 'W1', amount_rub: 100, status: 'requested', created_at: '2026-12-08T10:00:00Z' }
     : detail === 'payments'
-      ? { id: 'P1', name: 'Покупатель второго уровня', created_at: '2026-12-08T10:00:00Z', turnover_rub: 100, commission_rub: 7, percent: 7, level }
+      ? null
       : detail === 'repeats'
         ? { id: 'R1', name: 'Автор повтора', amount_rub: 5, credits_spent: 5, created_at: '2026-12-08T10:00:00Z' }
-        : { id: offset ? '22' : '21', name: offset ? 'Реферал со второй страницы' : 'Реферал команды', username: 'test_ref', payments: 2, turnover_rub: 1234, commission_rub: 345 }
+        : { id: offset ? '22' : level === 2 ? '23' : '21', name: offset ? 'Реферал со второй страницы' : level === 2 ? 'Реферал второй линии' : 'Реферал команды', username: 'test_ref', ...(level === 2 ? line2 : { ...line1, unrecorded_payments: 1 }) }
+  const allHistory = !query.period || query.period === 'all'
+  let entries = [entry]
+  if (detail === 'payments') {
+    entries = level === 1 ? [recentPurchase] : []
+    if (allHistory) entries.push(level === 1 ? unrecordedPurchase : secondLinePurchase)
+  }
   return {
-    timezone: 'Europe/Moscow', as_of: '2026-12-08', periods: { today: period, week: period, month: period, all: period },
+    timezone: 'Europe/Moscow', as_of: '2026-12-08', periods: { today: recentPeriod, week: recentPeriod, month: recentPeriod, all: allTime },
     chart: Array.from({ length: 7 }, (_, index) => ({ day: '2026-12-0' + (index + 2), level1_rub: 30 + index, level2_rub: 7, repeat_rub: 5 })),
-    team_counts: { level1: 12, level2: 3 }, available_rub: 245, balance_rub: 345, pending_rub: 100, withdrawn_rub: 0,
-    recorded_turnover_rub: 1334, account_turnover_rub: 2000, ledger_totals_match: false,
+    team_counts: { level1: 12, level2: 3 }, ...balance,
+    recorded_turnover_rub: 668, account_turnover_rub: 1334, ledger_totals_match: false,
     history_coverage: { status: 'incomplete', unmatched_direct_payments: 1, unmatched_direct_turnover_rub: 666, first_invoice_at: null, last_invoice_at: null, turnover_counter_delta_rub: 666, repeat_counter_delta_rub: 0 },
-    minimum_withdrawal_rub: 500, detail, level, offset, next_offset: detail === 'team' && offset === 0 ? 20 : null, entries: [entry],
+    minimum_withdrawal_rub: 500, detail, level, offset, next_offset: detail === 'team' && offset === 0 ? 20 : null, entries,
   }
 }
 
@@ -112,7 +126,7 @@ try {
           level2_percent: secondLinePercent,
           level2_has_branch_overrides: hasBranchOverrides,
           referrals_count: 12,
-          balance_rub: 345.5,
+          balance_rub: balance.balance_rub,
           prompt_repeat_balance_rub: 0,
           prompt_repeat_total_rub: 0,
           channel_url: '',
@@ -189,9 +203,9 @@ try {
   await page.getByText('Реферал со второй страницы', { exact: true }).waitFor()
   assert(lastQuery.offset === 20, 'Pagination did not request the next page')
   await page.getByRole('button', { name: 'Покупки', exact: true }).click()
-  await page.getByText('Покупатель второго уровня', { exact: true }).waitFor()
+  await page.getByText(recentPurchase.name, { exact: true }).waitFor()
   await page.getByRole('button', { name: '2 линия', exact: true }).click()
-  await page.getByRole('button', { name: '2 линия', exact: true, pressed: true }).waitFor()
+  await page.getByText(secondLinePurchase.name, { exact: true }).waitFor()
   assert(lastQuery.level === 2, 'Second-line filter was not requested')
   await page.getByRole('button', { name: 'Выплаты', exact: true }).click()
   await page.getByText('Заявка #W1', { exact: true }).waitFor()
@@ -215,21 +229,58 @@ try {
   const full = page.getByRole('region', { name: 'Полноценный партнёрский кабинет' })
   await full.getByText('Мой доход', { exact: true }).waitFor()
   await full.getByText(expectedWebReferral, { exact: true }).waitFor()
-  assert(lastQuery.period === 'today', 'Initial full cabinet period is not today')
+  const periodButton = (name, pressed) => full.getByRole('button', { name, exact: true, pressed })
+  const balanceCard = full.getByRole('heading', { name: 'Мой баланс', exact: true }).locator('..')
+  await periodButton('Всё время', true).waitFor()
+  assert(lastQuery.period === 'all', 'Initial full cabinet request did not cover all history')
+  const incomeCard = full.getByText('Доход по начислениям', { exact: true }).locator('../..')
+  await incomeCard.getByText(money(allTime.income_rub), { exact: true }).waitFor()
+  for (const [label, totals] of [['Первая линия', line1], ['Вторая линия', line2]]) {
+    const lineCard = full.getByRole('heading', { name: label, exact: true }).locator('..')
+    await lineCard.getByText(money(totals.turnover_rub), { exact: true }).waitFor()
+    await lineCard.getByText(money(totals.commission_rub), { exact: true }).waitFor()
+  }
+  await balanceCard.getByText(money(balance.available_rub), { exact: true }).waitFor()
   assert(await full.getByRole('button', { name: 'Вывести средства' }).isDisabled(), 'Payout enabled below configured minimum')
   const sectionNav = full.getByRole('navigation', { name: 'Разделы партнёрского кабинета' })
-  await full.getByRole('button', { name: 'Неделя', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('[aria-label="Полноценный партнёрский кабинет"] [aria-busy="false"]') !== null)
+  await periodButton('Неделя').click()
+  await periodButton('Неделя', true).waitFor()
+  await full.locator('[aria-busy="false"]').waitFor()
   assert(lastQuery.period === 'week', 'Period selection did not load backend period')
+  await incomeCard.getByText(money(recentPeriod.income_rub), { exact: true }).waitFor()
+  await balanceCard.getByText(money(balance.available_rub), { exact: true }).waitFor()
   await sectionNav.getByRole('button', { name: 'Рефералы', exact: true }).click()
   await full.getByText('Реферал команды', { exact: true }).waitFor()
+  await full.getByRole('button', { name: '2 линия', exact: true }).click()
+  await full.getByText('Реферал второй линии', { exact: true }).waitFor()
+  assert(lastQuery.detail === 'team' && lastQuery.level === 2, 'Second-line referrals were not fetched')
+  await full.getByRole('button', { name: '1 линия', exact: true }).click()
+  await full.getByText('Реферал команды', { exact: true }).waitFor()
   await full.getByRole('button', { name: 'Покупки', exact: true }).click()
-  await full.getByText('Покупатель второго уровня', { exact: true }).waitFor()
+  await full.getByText(recentPurchase.name, { exact: true }).waitFor()
+  assert(lastQuery.detail === 'payments' && lastQuery.period === 'week' && lastQuery.level === 1, 'First-line purchases did not retain the selected week')
+  const historicalName = full.getByText(unrecordedPurchase.name, { exact: true })
+  assert(await historicalName.count() === 0, 'An old purchase appeared in the weekly history')
+  await periodButton('Всё время').click()
+  await historicalName.waitFor()
+  assert(lastQuery.detail === 'payments' && lastQuery.period === 'all', 'All-time purchase history was not fetched')
+  const historicalRow = historicalName.locator('../..')
+  await historicalRow.getByText(money(unrecordedPurchase.turnover_rub), { exact: true }).waitFor()
+  await historicalRow.getByText('Историческая покупка: комиссия не зафиксирована', { exact: true }).waitFor()
+  await historicalRow.getByText('Нет записи комиссии', { exact: true }).waitFor()
+  assert(!/начислено:|ставка:|\b(?:null|0)%/i.test(await historicalRow.innerText()), 'Historical purchase showed a fabricated commission or rate')
+  await full.getByRole('button', { name: '2 линия', exact: true }).click()
+  const secondLineRow = full.getByText(secondLinePurchase.name, { exact: true }).locator('../..')
+  await secondLineRow.getByText('Ставка: 7%', { exact: true }).waitFor()
+  await secondLineRow.getByText(`Начислено: ${money(secondLinePurchase.commission_rub)}`, { exact: true }).waitFor()
+  assert(lastQuery.detail === 'payments' && lastQuery.period === 'all' && lastQuery.level === 2, 'Second-line historical purchases were not fetched')
+  assert(await historicalName.count() === 0, 'First-line purchase appeared under the second line')
   await sectionNav.getByRole('button', { name: 'Повторы', exact: true }).click()
   await full.getByText('Автор повтора', { exact: true }).waitFor()
   assert(lastQuery.detail === 'repeats', 'Repeat history was not fetched')
   await sectionNav.getByRole('button', { name: 'Выплаты', exact: true }).click()
   await full.getByText('Заявка #W1', { exact: true }).waitFor()
+  await balanceCard.getByText(money(balance.available_rub), { exact: true }).waitFor()
   await sectionNav.getByRole('button', { name: 'Правила', exact: true }).click()
   await full.getByText('Правила программы', { exact: true }).waitFor()
   await sectionNav.getByRole('button', { name: 'Обзор', exact: true }).click()

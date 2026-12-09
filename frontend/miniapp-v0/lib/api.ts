@@ -2029,6 +2029,7 @@ export type PartnerDashboard = {
   history_coverage?: {
     status: 'matched' | 'incomplete'
     unmatched_direct_payments: number
+    unrecorded_payments?: { level1: number; level2: number }
     unmatched_direct_turnover_rub: number
     first_invoice_at: string | null
     last_invoice_at: string | null
@@ -2039,7 +2040,7 @@ export type PartnerDashboard = {
   entries: {
     id: string; name?: string; username?: string | null; member_id?: string; joined_at?: string | null;
     created_at?: string; updated_at?: string; payments?: number; turnover_rub?: number;
-    commission_rub?: number; percent?: number; level?: number; amount_rub?: number; status?: string;
+    commission_rub?: number | null; percent?: number | null; commission_recorded?: boolean; unrecorded_payments?: number; invoice_at?: string | null; level?: number; amount_rub?: number; status?: string;
     credits_spent?: number; source_type?: string
   }[]
 }

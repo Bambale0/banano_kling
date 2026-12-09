@@ -1,4 +1,4 @@
-"""Read-only partner cabinet projection; never reconstruct historical commissions."""
+"""Read-only purchase history and actual commissions; never reconstruct historical income."""
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -75,7 +75,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                                 search="", period="all", now=None):
     """Only call with the internal ID of an authenticated actor.
 
-    Ledger dates are completion/credit dates, not invoice creation dates.
+    Recorded commissions use credit dates; unrecorded purchases use invoice dates.
     Current team membership is distinct from historical ledger attribution.
     The existing user balance remains authoritative for withdrawals.
     """
@@ -86,14 +86,60 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
     starts = {key: (today - timedelta(days=days - 1)).isoformat() if days else None
               for key, days in PERIOD_DAYS.items()}
     daily = {}
+    # Ledger rows prove historical attribution even after a team changes.
+    # Otherwise require both current edges AND dated referral records before
+    # the invoice; never expose an old purchase to a newly assigned partner.
+    # A recorded commission for a different partner on that line is conflicting
+    # evidence, not permission to guess historical attribution.
+    history = """
+        WITH historical_team AS (
+            SELECT u.id AS member_id, 1 AS level, r.created_at AS joined_at,
+                   r.created_at AS upstream_at
+            FROM users u JOIN referrals r
+              ON r.referred_id = u.id AND r.referrer_id = u.referred_by
+            WHERE u.referred_by = ?
+            UNION ALL
+            SELECT child.id AS member_id, 2 AS level, r.created_at AS joined_at,
+                   upstream.created_at AS upstream_at
+            FROM users child JOIN users parent ON child.referred_by = parent.id
+            JOIN referrals r ON r.referred_id = child.id AND r.referrer_id = parent.id
+            JOIN referrals upstream
+              ON upstream.referred_id = parent.id AND upstream.referrer_id = parent.referred_by
+            WHERE parent.referred_by = ?
+        ), purchase_history AS (
+            SELECT pc.transaction_id, pc.referred_id, pc.level,
+                   pc.created_at, t.created_at AS invoice_at,
+                   t.amount_rub AS base_amount_rub,
+                   pc.base_amount_rub AS recorded_base_rub, pc.percent,
+                   pc.amount_rub, 1 AS commission_recorded
+            FROM partner_commissions pc
+            JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
+            WHERE pc.referrer_id = ?
+            UNION ALL
+            SELECT t.id, team.member_id, team.level, t.created_at, t.created_at,
+                   t.amount_rub, 0, NULL, NULL, 0
+            FROM historical_team team
+            JOIN transactions t ON t.user_id = team.member_id AND t.status = 'completed'
+            WHERE datetime(t.created_at) >= datetime(team.joined_at)
+              AND datetime(t.created_at) >= datetime(team.upstream_at)
+              AND NOT EXISTS (
+                  SELECT 1 FROM partner_commissions pc
+                  WHERE pc.transaction_id = t.id
+                    AND (pc.level = team.level OR pc.referrer_id = ?)
+              )
+        )
+    """
+    history_args = (user_id, user_id, user_id, user_id)
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row
-        if db_backend.is_postgres():
+        postgres = db_backend.is_postgres()
+        if postgres:
+            # Start the snapshot before any query, even if connection setup opened a transaction.
+            await db.rollback()
             await db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         else:
             await db.execute("BEGIN")
         try:
-            postgres = db_backend.is_postgres()
             source_zone = (ZoneInfo(str((await _one(db, "SHOW timezone"))[0]))
                            if postgres else UTC)
 
@@ -115,15 +161,14 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 raise PermissionError("Partner account not found")
             # PostgreSQL timestamps are naive local session timestamps (production
             # currently Europe/London); SQLite CURRENT_TIMESTAMP is UTC.
-            commission_rows = await _rows(db, f"""
-                SELECT {report_day("pc.created_at")} AS day,
-                       pc.level, COUNT(*) AS payments,
-                       SUM(pc.base_amount_rub) AS turnover, SUM(pc.amount_rub) AS commission
-                FROM partner_commissions pc
-                JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
-                WHERE pc.referrer_id = ?
-                GROUP BY 1, 2
-            """, (user_id,))
+            commission_rows = await _rows(db, history + f"""
+                SELECT {report_day("created_at")} AS day,
+                       level, COUNT(*) AS payments,
+                       SUM(base_amount_rub) AS turnover, SUM(amount_rub) AS commission,
+                       SUM(recorded_base_rub) AS recorded_turnover,
+                       SUM(CASE WHEN commission_recorded = 0 THEN 1 ELSE 0 END) AS unrecorded
+                FROM purchase_history GROUP BY 1, 2
+            """, history_args)
             repeat_rows = await _rows(db, f"""
                 SELECT {report_day("created_at")} AS day,
                        COUNT(*) AS events, SUM(amount_rub) AS amount
@@ -140,7 +185,11 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             def applicable(day, key):
                 return key == "all" or (day and starts[key] <= day <= today.isoformat())
 
+            recorded_turnover = Decimal(0)
+            unrecorded_counts = {1: 0, 2: 0}
             for row in commission_rows:
+                recorded_turnover += _money(row["recorded_turnover"])
+                unrecorded_counts[int(row["level"])] += int(row["unrecorded"])
                 day = row["day"]
                 line = int(row["level"])
                 amount = _money(row["commission"])
@@ -162,16 +211,14 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 if day and starts["month"] <= day <= today.isoformat():
                     day_bucket(day)["repeat_rub"] += amount
 
-            payment_counts = await _one(db, f"""
-                SELECT COUNT(DISTINCT pc.transaction_id) AS lifetime,
-                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS today,
-                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS week,
-                       COUNT(DISTINCT CASE WHEN {report_day("pc.created_at")} BETWEEN ? AND ? THEN pc.transaction_id END) AS month
-                FROM partner_commissions pc
-                JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
-                WHERE pc.referrer_id = ?
-            """, (starts["today"], today.isoformat(), starts["week"], today.isoformat(),
-                  starts["month"], today.isoformat(), user_id))
+            payment_counts = await _one(db, history + f"""
+                SELECT COUNT(DISTINCT transaction_id) AS lifetime,
+                       COUNT(DISTINCT CASE WHEN {report_day("created_at")} BETWEEN ? AND ? THEN transaction_id END) AS today,
+                       COUNT(DISTINCT CASE WHEN {report_day("created_at")} BETWEEN ? AND ? THEN transaction_id END) AS week,
+                       COUNT(DISTINCT CASE WHEN {report_day("created_at")} BETWEEN ? AND ? THEN transaction_id END) AS month
+                FROM purchase_history
+            """, (*history_args, starts["today"], today.isoformat(), starts["week"], today.isoformat(),
+                  starts["month"], today.isoformat()))
             summary = {key: {
                 **_serialize_period(lines, repeats[key]),
                 "purchase_count": int(payment_counts["lifetime" if key == "all" else key]),
@@ -203,8 +250,8 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
             rows = []
             if detail == "team":
                 # Never expose telegram IDs, email, phone or payment credentials.
-                rows = await _rows(db, """
-                    WITH team AS (
+                rows = await _rows(db, history + """,
+                    team AS (
                         SELECT u.id, u.username, u.first_name, u.referred_by,
                                1 AS level
                         FROM users u WHERE u.referred_by = ?
@@ -223,42 +270,44 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                     SELECT p.id, p.username, p.first_name,
                            (SELECT MIN(r.created_at) FROM referrals r
                             WHERE r.referred_id = p.id AND r.referrer_id = p.referred_by) AS joined_at,
-                           COUNT(pc.id) AS purchases,
-                           COALESCE(SUM(pc.base_amount_rub), 0) AS turnover,
-                           COALESCE(SUM(pc.amount_rub), 0) AS commission
+                           COUNT(ph.transaction_id) AS purchases,
+                           COALESCE(SUM(ph.base_amount_rub), 0) AS turnover,
+                           COALESCE(SUM(ph.amount_rub), 0) AS commission,
+                           SUM(CASE WHEN ph.commission_recorded = 0 THEN 1 ELSE 0 END) AS unrecorded
                     FROM page p
-                    LEFT JOIN partner_commissions pc ON pc.referred_id = p.id
-                        AND pc.referrer_id = ? AND pc.level = p.level
-                        AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = pc.transaction_id
-                                    AND t.status = 'completed')
+                    LEFT JOIN purchase_history ph ON ph.referred_id = p.id AND ph.level = p.level
                     GROUP BY p.id, p.username, p.first_name, p.referred_by
                     ORDER BY p.id DESC
-                """, (user_id, user_id, level, _search_pattern(search),
-                      _search_pattern(search), _search_pattern(search), PAGE_SIZE + 1, offset, user_id))
+                """, (*history_args, user_id, user_id, level, _search_pattern(search),
+                      _search_pattern(search), _search_pattern(search), PAGE_SIZE + 1, offset))
                 entries = [{
                     "id": str(row["id"]), "name": row["first_name"] or f'Участник #{row["id"]}',
                     "username": row["username"] or None,
                     "joined_at": _iso(row["joined_at"], source_zone), "payments": int(row["purchases"]),
                     "turnover_rub": _number(row["turnover"]), "commission_rub": _number(row["commission"]),
+                    "unrecorded_payments": int(row["unrecorded"]),
                 } for row in rows[:PAGE_SIZE]]
             elif detail == "payments":
-                rows = await _rows(db, f"""
-                    SELECT pc.id, pc.created_at, pc.referred_id, u.first_name,
-                           pc.base_amount_rub, pc.percent, pc.amount_rub, pc.level
-                    FROM partner_commissions pc
-                    JOIN transactions t ON t.id = pc.transaction_id AND t.status = 'completed'
-                    JOIN users u ON u.id = pc.referred_id
-                    WHERE pc.referrer_id = ? AND pc.level = ?
-                      AND (? = 'all' OR {report_day("pc.created_at")}
+                rows = await _rows(db, history + f"""
+                    SELECT ph.*, u.first_name, u.username
+                    FROM purchase_history ph
+                    JOIN users u ON u.id = ph.referred_id
+                    WHERE ph.level = ?
+                      AND (? = 'all' OR {report_day("ph.created_at")}
                            BETWEEN ? AND ?)
-                    ORDER BY pc.created_at DESC, pc.id DESC LIMIT ? OFFSET ?
-                """, (user_id, level, period, starts[period] or "", today.isoformat(),
+                    ORDER BY ph.created_at DESC, ph.transaction_id DESC LIMIT ? OFFSET ?
+                """, (*history_args, level, period, starts[period] or "", today.isoformat(),
                       PAGE_SIZE + 1, offset))
                 entries = [{
-                    "id": str(row["id"]), "member_id": str(row["referred_id"]),
+                    "id": str(row["transaction_id"]), "member_id": str(row["referred_id"]),
                     "name": row["first_name"] or f'Участник #{row["referred_id"]}',
-                    "created_at": _iso(row["created_at"], source_zone), "turnover_rub": _number(row["base_amount_rub"]),
-                    "percent": float(row["percent"]), "commission_rub": _number(row["amount_rub"]),
+                    "username": row["username"] or None,
+                    "created_at": _iso(row["created_at"], source_zone),
+                    "invoice_at": _iso(row["invoice_at"], source_zone),
+                    "turnover_rub": _number(row["base_amount_rub"]),
+                    "commission_recorded": bool(row["commission_recorded"]),
+                    "percent": float(row["percent"]) if row["percent"] is not None else None,
+                    "commission_rub": _number(row["amount_rub"]) if row["amount_rub"] is not None else None,
                     "level": int(row["level"]),
                 } for row in rows[:PAGE_SIZE]]
             elif detail == "repeats":
@@ -293,14 +342,13 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
 
             raw = _money(account["partner_balance_rub"])
             pending = _money(account["pending"])
-            recorded_turnover = _money(summary["all"]["turnover_rub"])
             account_turnover = _money(account["partner_total_revenue_rub"])
             recorded_repeats = repeats["all"]
             account_repeats = _money(account["prompt_repeat_total_rub"])
             # Lifetime counters can include legacy paths lacking a ledger row.
             # Do not backfill by multiplying old turnover by the current rate.
             totals_match = recorded_turnover == account_turnover and recorded_repeats == account_repeats
-            coverage_complete = totals_match and int(gap["payments"]) == 0
+            coverage_complete = totals_match and int(gap["payments"]) == 0 and not any(unrecorded_counts.values())
             return {
                 "timezone": str(REPORT_TIMEZONE), "source_timezone": str(source_zone), "as_of": today.isoformat(),
                 "periods": summary, "chart": chart,
@@ -315,6 +363,7 @@ async def get_partner_dashboard(user_id: int, *, detail="team", level=1, offset=
                 "history_coverage": {
                     "status": "matched" if coverage_complete else "incomplete",
                     "unmatched_direct_payments": int(gap["payments"]),
+                    "unrecorded_payments": {"level1": unrecorded_counts[1], "level2": unrecorded_counts[2]},
                     "unmatched_direct_turnover_rub": _number(gap["turnover"]),
                     "first_invoice_at": _iso(gap["first_at"], source_zone),
                     "last_invoice_at": _iso(gap["last_at"], source_zone),
