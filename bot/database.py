@@ -1148,6 +1148,19 @@ async def init_db():
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS generation_repeat_choice_uploads (
+                asset_path TEXT PRIMARY KEY,
+                owner_telegram_id BIGINT NOT NULL,
+                published_generation_id BIGINT NULL,
+                published_once INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS ix_repeat_choice_upload_owner_expiry "
+            "ON generation_repeat_choice_uploads (owner_telegram_id, published_once, created_at)"
+        )
         try:
             await db.execute(
                 "ALTER TABLE generation_repeat_personalization "
@@ -8625,6 +8638,7 @@ async def share_to_feed(
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
+    happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> Optional[dict[str, Any]]:
     normalized_scope = str(publication_scope or "feed").strip().lower()
     if normalized_scope not in {"feed", "profile"}:
@@ -8688,7 +8702,17 @@ async def share_to_feed(
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 
-        await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        if happywan_choice_fields is None:
+            await validate_saved_catalog_slots(db, row, repeat_reference_selection)
+        else:
+            from bot.services.happywan_repeat_choices import (
+                write_choices_in_publication,
+            )
+
+            actor_telegram_id, fields = happywan_choice_fields
+            await write_choices_in_publication(
+                db, row, repeat_reference_selection, actor_telegram_id=actor_telegram_id, fields=fields,
+            )
         references_visible = bool(references_visible and (selected_images or selected_videos))
 
         result_urls = _generation_result_urls(row)

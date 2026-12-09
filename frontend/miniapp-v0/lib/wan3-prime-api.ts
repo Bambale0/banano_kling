@@ -276,6 +276,7 @@ export interface HappyWanRecipe {
   source_feed_gen_id?: number
   trend_id?: number
   repeat_plan_hash?: string
+  repeat_user_values?: Record<string, string>
   repeat_replacements?: Record<string, string>
   scenario: HappyWanScenario
   prompt: string
