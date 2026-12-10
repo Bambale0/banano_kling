@@ -1,4 +1,4 @@
-import { webProfileUrl, webReferralUrl, publicProfileCodeFromSearch, incomingWebReferralCode, webReferralFromPlatformLink } from '../web-public-links'
+import { webProfileUrl, webReferralUrl, publicProfileCodeFromSearch, incomingWebReferralCode, webReferralFromPlatformLink, telegramBotReferralLink } from '../web-public-links'
 
 beforeEach(() => window.history.replaceState({}, '', '/mini-app/?web=1'))
 
@@ -30,4 +30,18 @@ test('Telegram partner link translates to a standalone web invitation without tr
     .toBe('http://localhost/login?web=1&ref=SEL4DQAP')
   expect(webReferralFromPlatformLink('https://evil.test?startapp=ref_TESTCODE')).toBe('')
   expect(webReferralFromPlatformLink('https://t.me.evil.test/example_bot?start=ref_TESTCODE')).toBe('')
+})
+
+
+test('Telegram referral is preserved and never derived from another platform URL', () => {
+  const bot = 'https://t.me/Configured_Bot?start=ref_PARTNER_42'
+  expect(telegramBotReferralLink(bot)).toBe(bot)
+  for (const invalid of [
+    'https://t.me/Configured_Bot?startapp=ref_PARTNER_42',
+    'https://neuromixbot.com/login?web=1&ref=PARTNER_42',
+    'https://vk.com/app123#ref_PARTNER_42',
+    'https://t.me.other.example/Configured_Bot?start=ref_PARTNER_42',
+    'https://evil@t.me/Configured_Bot?start=ref_PARTNER_42',
+    'https://t.me/Configured_Bot?start=ref_PARTNER_42&start=ref_OTHER',
+  ]) expect(telegramBotReferralLink(invalid)).toBe('')
 })

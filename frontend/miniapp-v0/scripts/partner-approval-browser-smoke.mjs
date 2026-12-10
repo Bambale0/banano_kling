@@ -2,7 +2,8 @@ import { mkdir } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright'
 
 const baseUrl = process.env.PARTNER_BROWSER_URL || 'http://127.0.0.1:4173/mini-app/'
-const referralLink = 'https://t.me/example_bot?start=ref_BROWSERTEST'
+const referralLink = 'https://t.me/example_bot?startapp=ref_BROWSERTEST'
+const expectedBotReferral = 'https://t.me/example_bot?start=ref_BROWSERTEST'
 const expectedWebReferral = new URL('/login?web=1&ref=BROWSERTEST', baseUrl).toString()
 let partnerStatus = 'partner'
 let firstLinePercent = 30
@@ -70,6 +71,10 @@ const page = await browser.newPage({ viewport: { width: 430, height: 900 } })
 
 try {
   await page.addInitScript(() => {
+    window.__fixtureCopied = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async url => { window.__fixtureCopied.push(url) },
+    } })
     const initData = 'query_id=browser-test&user=%7B%22id%22%3A710099%2C%22first_name%22%3A%22Browser%22%7D&auth_date=1786200000&hash=test'
     window.__BANANO_TG_INIT_DATA__ = initData
     window.Telegram = {
@@ -140,6 +145,7 @@ try {
           prompt_repeat_total_rub: 0,
           channel_url: '',
           referral_link: referralLink,
+          referral_bot_link: expectedBotReferral,
           status: partnerStatus,
           ...(expandedDashboard ? { dashboard: fixture(lastQuery) } : {}),
         }),
@@ -175,7 +181,10 @@ try {
 
   await page.getByText('Ваш партнёрский кабинет', { exact: true }).waitFor()
   await page.getByText(expectedWebReferral, { exact: true }).waitFor()
-  await page.getByRole('button', { name: /Скопировать ссылку/i }).waitFor()
+  await page.getByText(expectedBotReferral, { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Скопировать веб-ссылку', exact: true }).click()
+  await page.getByRole('button', { name: 'Скопировать ссылку бота', exact: true }).click()
+  await page.waitForFunction(([web, bot]) => JSON.stringify(window.__fixtureCopied) === JSON.stringify([web, bot]), [expectedWebReferral, expectedBotReferral])
   await page.getByText(/1 уровня: 30%/).waitFor()
   const compactSupport = page.getByRole('link', { name: 'поддержку', exact: true })
   await compactSupport.waitFor()
@@ -201,7 +210,7 @@ try {
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
   await page.getByText(/2 уровня: 0%/).waitFor()
   await page.getByText('Для отдельных реферальных веток действуют индивидуальные ставки.', { exact: true }).waitFor()
-  assert((await page.getByText(referralLink, { exact: true }).count()) === 0, 'Legacy Telegram referral URL leaked into web cabinet')
+  assert((await page.getByText(referralLink, { exact: true }).count()) === 0, 'Mini App launch URL should not be displayed as a bot referral')
   for (const width of [320, 390, 430]) {
     await page.setViewportSize({ width, height: 900 })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `Partner cabinet overflows at ${width}px`)
@@ -253,6 +262,10 @@ try {
   const full = page.getByRole('region', { name: 'Полноценный партнёрский кабинет' })
   await full.getByText('Мой доход', { exact: true }).waitFor()
   await full.getByText(expectedWebReferral, { exact: true }).waitFor()
+  await full.getByText(expectedBotReferral, { exact: true }).waitFor()
+  await full.getByRole('button', { name: 'Скопировать ссылку бота', exact: true }).click()
+  await full.getByRole('button', { name: 'Скопировать веб-ссылку', exact: true }).click()
+  await page.waitForFunction(([bot, web]) => JSON.stringify(window.__fixtureCopied) === JSON.stringify([bot, web]), [expectedBotReferral, expectedWebReferral])
   const periodButton = (name, pressed) => full.getByRole('button', { name, exact: true, pressed })
   const balanceCard = full.getByRole('heading', { name: 'Мой баланс', exact: true }).locator('..')
   await periodButton('Всё время', true).waitFor()

@@ -73,3 +73,18 @@ export function webReferralFromPlatformLink(rawLink: string): string {
     return ''
   }
 }
+
+/** Accept only the server-supplied Telegram bot start link; never derive it from a web/Mini App link. */
+export function telegramBotReferralLink(rawLink: string): string {
+  try {
+    const url = new URL(rawLink)
+    if (url.protocol !== 'https:' || !['t.me', 'www.t.me'].includes(url.hostname)
+      || url.username || url.password || url.port || url.hash
+      || !/^\/[A-Za-z0-9_]{5,32}\/?$/.test(url.pathname)
+      || Array.from(url.searchParams.keys()).length !== 1
+      || !/^ref_[A-Za-z0-9_-]{1,60}$/.test(url.searchParams.get('start') || '')) return ''
+    return rawLink
+  } catch {
+    return ''
+  }
+}

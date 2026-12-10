@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PartnerApprovalSheet } from '@/components/partner-approval-sheet'
 import { executeMiniAppAction, fetchPartnerOverview } from '@/lib/api'
 import { useApp } from '@/lib/app-context'
+import { copyTextToClipboard } from '@/lib/clipboard'
 
 jest.mock('recharts', () => {
   const Chart = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
@@ -28,6 +29,8 @@ jest.mock('@/lib/api', () => ({
   executeMiniAppAction: jest.fn(),
   fetchPartnerOverview: jest.fn(),
 }))
+
+jest.mock('@/lib/clipboard', () => ({ copyTextToClipboard: jest.fn() }))
 
 jest.mock('@/lib/app-context', () => ({
   useApp: jest.fn(),
@@ -54,7 +57,8 @@ const mockedExecuteMiniAppAction = executeMiniAppAction as jest.MockedFunction<t
 const overview = (status = 'partner') => ({
   is_partner: status === 'partner', referrals_count: 12, balance_rub: 345.5,
   prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0, channel_url: '',
-  referral_link: 'https://t.me/example_bot?start=ref_TESTCODE',
+  referral_link: 'https://t.me/example_bot?startapp=ref_TESTCODE',
+  referral_bot_link: 'https://t.me/example_bot?start=ref_TESTCODE',
   percent: 30, level2_percent: 7, status,
 })
 
@@ -71,11 +75,27 @@ describe('PartnerApprovalSheet', () => {
       expect(await screen.findByText('Ваш партнёрский кабинет')).toBeTruthy()
       expect(screen.getByText('http://localhost/login?web=1&ref=TESTCODE')).toBeTruthy()
       expect(screen.getByText(/1 уровня: 30%/)).toBeTruthy()
-      expect(screen.getByRole('button', { name: /скопировать ссылку/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Скопировать веб-ссылку' })).toBeTruthy()
       expect(screen.queryByRole('button', { name: /активировать|подать заявку/i })).toBeNull()
       expect(mockedExecuteMiniAppAction).not.toHaveBeenCalled()
     },
   )
+
+  it('copies the independently labelled web and exact server bot links', async () => {
+    mockedFetchPartnerOverview.mockResolvedValue(overview())
+    jest.mocked(copyTextToClipboard).mockResolvedValue(undefined)
+    render(<PartnerApprovalSheet />)
+    const web = await screen.findByRole('button', { name: 'Скопировать веб-ссылку' })
+    const bot = screen.getByRole('button', { name: 'Скопировать ссылку бота' })
+    expect(screen.getByText('Веб-версия')).toBeVisible()
+    expect(screen.getByText('Telegram-бот')).toBeVisible()
+    fireEvent.click(web)
+    fireEvent.click(bot)
+    await waitFor(() => expect(copyTextToClipboard).toHaveBeenCalledTimes(2))
+    expect(copyTextToClipboard).toHaveBeenNthCalledWith(1, 'http://localhost/login?web=1&ref=TESTCODE')
+    expect(copyTextToClipboard).toHaveBeenNthCalledWith(2, 'https://t.me/example_bot?start=ref_TESTCODE')
+    expect(mockedExecuteMiniAppAction).not.toHaveBeenCalled()
+  })
 
   it('keeps the conditions and support copy available before a support contact is provided', async () => {
     mockedFetchPartnerOverview.mockResolvedValue(overview())
@@ -90,12 +110,13 @@ describe('PartnerApprovalSheet', () => {
   it('never falls back to a Telegram link or an untrusted URL for malformed platform referral', async () => {
     mockedFetchPartnerOverview.mockResolvedValue({
       ...overview(), referral_link: 'https://t.me/other_bot?startapp=bad_token',
+      referral_bot_link: 'https://t.me.evil.test/example_bot?start=ref_TESTCODE',
     })
     render(<PartnerApprovalSheet />)
     expect(await screen.findByText('Ваш партнёрский кабинет')).toBeTruthy()
-    expect(screen.getByText('Ссылка временно недоступна')).toBeTruthy()
+    expect(screen.getAllByText('Ссылка временно недоступна')).toHaveLength(2)
     expect(screen.queryByText(/https:\/\/t\.me/)).toBeNull()
-    expect(screen.getByRole('button', { name: /скопировать ссылку/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Скопировать веб-ссылку' })).toBeDisabled()
   })
 
   it.each([0, 30, 40])('uses the server-provided individual commission %s without fallback', async (percent) => {
@@ -152,10 +173,10 @@ describe('PartnerApprovalSheet', () => {
   })
 
   it('disables copying while the server has no referral link', async () => {
-    mockedFetchPartnerOverview.mockResolvedValue({ ...overview(), referral_link: '' })
+    mockedFetchPartnerOverview.mockResolvedValue({ ...overview(), referral_link: '', referral_bot_link: '' })
     render(<PartnerApprovalSheet />)
-    expect(await screen.findByText('Ссылка временно недоступна')).toBeTruthy()
-    expect((screen.getByRole('button', { name: /скопировать ссылку/i }) as HTMLButtonElement).disabled).toBe(true)
+    expect(await screen.findAllByText('Ссылка временно недоступна')).toHaveLength(2)
+    expect((screen.getByRole('button', { name: 'Скопировать веб-ссылку' }) as HTMLButtonElement).disabled).toBe(true)
     expect(mockedExecuteMiniAppAction).not.toHaveBeenCalled()
   })
 })
