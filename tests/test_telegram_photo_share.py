@@ -39,14 +39,17 @@ def local_redis(monkeypatch):
 def request(bot, owner, token, launch=None):
     data = {"token": token, "init_data": signed_data(owner, launch or f"sharephoto_{token}")}
     class Request(dict):
-        app = {"bot": bot}
-        method = "POST"
-        can_read_body = True
-        content_type = "application/json"
-        headers = {}
-        query = {}
-        match_info = {}
-        json = AsyncMock(return_value=data)
+        def __init__(self):
+            super().__init__()
+            self.app = {"bot": bot}
+            self.method = "POST"
+            self.can_read_body = True
+            self.content_type = "application/json"
+            self.headers = {}
+            self.query = {}
+            self.match_info = {}
+            self.json = AsyncMock(return_value=data)
+
     return Request()
 
 
@@ -90,6 +93,7 @@ def test_no_hidden_model_or_unmatched_attribution():
 @pytest.mark.asyncio
 async def test_bot_uses_existing_private_result_photo_only(monkeypatch, local_redis):
     from aiogram import types
+
     from bot.handlers import generation
 
     task = SimpleNamespace(type="image", model="banana_2", preset_id="")

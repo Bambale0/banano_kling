@@ -5138,7 +5138,10 @@ async def miniapp_feed_like(request: web.Request) -> web.Response:
 
 
 async def miniapp_prepare_telegram_photo_share(request: web.Request) -> web.Response:
-    from bot.services.telegram_photo_share import consume_photo_intent, prepare_cached_photo
+    from bot.services.telegram_photo_share import (
+        consume_photo_intent,
+        prepare_cached_photo,
+    )
 
     try:
         body = await _miniapp_payload(request)
@@ -5154,7 +5157,7 @@ async def miniapp_prepare_telegram_photo_share(request: web.Request) -> web.Resp
             raise web.HTTPNotFound(reason="Срок ссылки истёк. Нажмите «Поделиться» под результатом ещё раз.")
         prepared = await prepare_cached_photo(request.app["bot"], telegram_id, intent)
         return web.json_response({"ok": True, "message_id": prepared.id}, headers={"Cache-Control": "private, no-store"})
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - sanitize storage and Telegram errors at the HTTP boundary
         response = _miniapp_error_response(
             exc, log_message="Mini App prepare Telegram photo share failed",
             default_error="Не удалось подготовить фото. Нажмите «Поделиться» под результатом ещё раз.",

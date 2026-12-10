@@ -1019,7 +1019,7 @@ def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: st
 
 
 def get_image_result_keyboard(
-    image_url: str, task_id: str = None, is_public_feed: bool = False,
+    image_url: str, task_id: str | None = None, is_public_feed: bool = False,
     is_prompt_library: bool = False, *, telegram_photo_model: str | None = None,
 ):
     from bot.services.original_download import original_download_url

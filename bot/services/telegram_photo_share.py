@@ -4,7 +4,11 @@ import json
 import re
 from uuid import uuid4
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultCachedPhoto
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultCachedPhoto,
+)
 
 from bot.miniapp_links import bot_start_link
 from bot.services.redis_service import redis_service
