@@ -34,7 +34,10 @@ def photo_inline_webhook_updates(current, wanted: list[str]) -> list[str]:
 
 
 async def direct_share_available(bot, *, fresh: bool = False) -> bool:
-    cached = _ready.get(bot.id)
+    bot_id = getattr(bot, "id", None)
+    if not isinstance(bot_id, int):
+        return False
+    cached = _ready.get(bot_id)
     if not fresh and cached and cached[0] > monotonic():
         return cached[1]
     enabled = False
@@ -48,7 +51,7 @@ async def direct_share_available(bot, *, fresh: bool = False) -> bool:
                 )
     except (TelegramAPIError, OSError, TimeoutError):
         pass
-    _ready[bot.id] = (monotonic() + 30, enabled)
+    _ready[bot_id] = (monotonic() + 30, enabled)
     return enabled
 
 

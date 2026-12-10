@@ -156,3 +156,4 @@ async def test_existing_default_webhook_subscription_includes_inline(local_redis
     assert await sharing.direct_share_available(bot)
     bot.get_webhook_info.side_effect = TimeoutError
     assert not await sharing.direct_share_available(bot, fresh=True)
+    assert not await sharing.direct_share_available(SimpleNamespace(), fresh=True)
