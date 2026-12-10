@@ -1825,6 +1825,11 @@ async def _send_polled_nexus_image_result(
         persisted_url,
         task_id=_task_callback_id(task, task_lookup_id),
     )
+    photo_keyboard = get_image_result_keyboard(
+        persisted_url,
+        task_id=_task_callback_id(task, task_lookup_id),
+        telegram_photo_model=(task.model or task.preset_id),
+    )
 
     sent_media = False
     image_bytes = await _download_remote_bytes(persisted_url, timeout_seconds=30)
@@ -1842,7 +1847,7 @@ async def _send_polled_nexus_image_result(
                     photo=photo,
                     caption=preview_caption,
                     parse_mode="HTML",
-                    reply_markup=keyboard,
+                    reply_markup=photo_keyboard,
                 )
                 preview_sent = True
                 logger.info(
@@ -1872,7 +1877,7 @@ async def _send_polled_nexus_image_result(
                 photo=persisted_url,
                 caption=preview_caption,
                 parse_mode="HTML",
-                reply_markup=keyboard,
+                reply_markup=photo_keyboard,
             )
             preview_sent = True
             logger.info(
@@ -5477,7 +5482,11 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                 except Exception:
                                     pass
                 else:
-                    # Image
+                    # Image. The share action belongs only to a Telegram Photo, not fallbacks.
+                    photo_keyboard = get_image_result_keyboard(
+                        result_url, task_id=_task_callback_id(task, task_id),
+                        telegram_photo_model=(task.model or task.preset_id) if task else None,
+                    )
                     image_bytes = await _download_remote_bytes(result_url, timeout_seconds=30)
                     preview_sent = False
                     preview_caption = _build_single_result_caption(_with_original_link(full_caption, result_url), task, reference_preview_urls)
@@ -5493,7 +5502,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                     photo=photo,
                                     caption=preview_caption,
                                     parse_mode="HTML",
-                                    reply_markup=kb_link,
+                                    reply_markup=photo_keyboard,
                                 )
                                 logger.info(
                                     f"{service_name} image preview sent as file-photo to user {telegram_id}"
@@ -5518,7 +5527,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                 photo=result_url,
                                 caption=preview_caption,
                                 parse_mode="HTML",
-                                reply_markup=kb_link,
+                                reply_markup=photo_keyboard,
                             )
                             logger.info(
                                 f"{service_name} image preview sent via URL to user {telegram_id}"

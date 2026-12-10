@@ -1018,7 +1018,10 @@ def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: st
     return builder.as_markup()
 
 
-def get_image_result_keyboard(image_url: str, task_id: str = None, is_public_feed: bool = False, is_prompt_library: bool = False):
+def get_image_result_keyboard(
+    image_url: str, task_id: str = None, is_public_feed: bool = False,
+    is_prompt_library: bool = False, *, telegram_photo_model: str | None = None,
+):
     from bot.services.original_download import original_download_url
 
     builder = InlineKeyboardBuilder()
@@ -1030,8 +1033,11 @@ def get_image_result_keyboard(image_url: str, task_id: str = None, is_public_fee
         builder.button(text="🗑 Убрать из промптов" if is_prompt_library else "📚 В промпты", callback_data=f"promptrm_{task_id}" if is_prompt_library else f"promptsave_{task_id}")
         builder.button(text="🆕 Новый промпт", callback_data=f"retry_prompt_image_{task_id}")
         builder.button(text="🔁 Повторить", callback_data=f"repeat_result_{task_id}")
-        if len(f"tps_{task_id}".encode()) <= 64:
-            builder.button(text="Поделиться в Telegram", callback_data=f"tps_{task_id}")
+        if telegram_photo_model and len(f"tps_{task_id}".encode()) <= 64:
+            from bot.services.telegram_photo_share import repeat_model
+
+            if repeat_model(telegram_photo_model):
+                builder.button(text="Поделиться в Telegram", callback_data=f"tps_{task_id}")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     builder.adjust(1, 2, 2, 2, 2, 1)
     return builder.as_markup()

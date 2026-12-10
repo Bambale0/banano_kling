@@ -119,3 +119,34 @@ async def test_bot_uses_existing_private_result_photo_only(monkeypatch, local_re
         message=message, from_user=SimpleNamespace(id=321), bot=bot, data="tps_456", answer=AsyncMock(),
     ))
     answer.assert_not_awaited()
+
+
+def test_result_keyboard_only_offers_share_to_explicit_supported_photo_delivery():
+    from bot.handlers.publication_scope_compat import get_image_result_keyboard_scoped
+
+    def share_buttons(**options):
+        markup = get_image_result_keyboard_scoped("https://example.test/generated.jpg", task_id="456", **options)
+        return [button.callback_data for row in markup.inline_keyboard for button in row
+                if (button.callback_data or "").startswith("tps_")]
+
+    assert share_buttons() == []  # Document, URL fallback or no specific Photo delivery.
+    assert share_buttons(telegram_photo_model="banana_3") == []
+    assert share_buttons(telegram_photo_model="nano-banana-2-lite") == ["tps_456"]
+    assert share_buttons(telegram_photo_model="banana_2") == ["tps_456"]
+
+
+@pytest.mark.asyncio
+async def test_clean_repeat_uses_real_lite_model_route_and_no_inherited_inputs(monkeypatch):
+    from bot.handlers import generation
+
+    screen = AsyncMock()
+    monkeypatch.setattr(generation, "_show_image_creation_screen", screen)
+    callback = SimpleNamespace(data="tpr_nano_banana_2_lite", answer=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock(), update_data=AsyncMock())
+    await generation.open_clean_shared_photo_repeat(callback, state)
+    state.clear.assert_awaited_once()
+    values = state.update_data.await_args.kwargs
+    assert values["img_service"] == "nano-banana-2-lite"
+    assert values["img_ratio"] == "auto" and values["reference_images"] == []
+    assert values["generation_type"] == "image"
+    screen.assert_awaited_once_with(callback, state)

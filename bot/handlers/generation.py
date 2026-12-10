@@ -2296,6 +2296,8 @@ async def _refresh_image_result_reply_markup(
     callback: types.CallbackQuery,
     task_id: str,
 ) -> None:
+    from bot.services.telegram_photo_share import retain_photo_model
+
     task = await get_task_by_id(task_id)
     if not task or not task.result_url or not callback.message:
         return
@@ -2306,6 +2308,7 @@ async def _refresh_image_result_reply_markup(
                 task_id=str(task.id),
                 is_public_feed=task.is_public_feed,
                 is_prompt_library=task.is_prompt_library,
+                telegram_photo_model=retain_photo_model(callback.message, task.model or task.preset_id),
             )
         )
     except TelegramBadRequest as e:
@@ -2319,6 +2322,8 @@ async def _refresh_feed_result_reply_markup(
     callback: types.CallbackQuery,
     task_id: str,
 ) -> None:
+    from bot.services.telegram_photo_share import retain_photo_model
+
     task = await get_task_by_id(task_id)
     if not task or not task.result_url or not callback.message:
         return
@@ -2335,6 +2340,7 @@ async def _refresh_feed_result_reply_markup(
             task_id=str(task.id),
             is_public_feed=task.is_public_feed,
             is_prompt_library=task.is_prompt_library,
+            telegram_photo_model=retain_photo_model(callback.message, task.model or task.preset_id),
         )
     try:
         await callback.message.edit_reply_markup(reply_markup=reply_markup)
@@ -2457,9 +2463,7 @@ async def open_clean_shared_photo_repeat(callback: types.CallbackQuery, state: F
         await callback.answer("Эта модель недоступна.", show_alert=True)
         return
     await state.clear()
-    await state.update_data(img_service=model)
-    await _show_image_creation_screen(callback, state)
-    await callback.answer()
+    await _open_image_model_from_main(callback, state, model=model)
 
 
 @router.callback_query(F.data.startswith("feedpub_"))
@@ -3221,7 +3225,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"]
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service,
                 ),
             )
             await _send_original_document(
@@ -3523,7 +3527,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"]
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service,
                 ),
             )
             await _send_original_document(
