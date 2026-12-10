@@ -3950,6 +3950,21 @@ async def cmd_start(
         )
         return
 
+    elif args and args[0].startswith("repeatphoto_"):
+        from bot.services.telegram_photo_share import repeat_model
+
+        model = repeat_model(args[0].removeprefix("repeatphoto_").partition("_ref_")[0])
+        if model:
+            await message.answer(
+                "Создайте новую работу в той же модели. Добавьте своё фото или напишите свой промпт.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Открыть модель", callback_data=f"tpr_{model}")
+                ]]),
+            )
+        else:
+            await message.answer("Эта модель недоступна. Выберите другую в меню.")
+        return
+
     elif args and args[0].startswith("remix_"):
         feed_gen_id, _referral_code = _split_feed_deeplink(
             args[0].replace("remix_", "", 1)

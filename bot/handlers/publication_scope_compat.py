@@ -630,12 +630,15 @@ def get_image_result_keyboard_scoped(
     task_id: str | None = None,
     is_public_feed: bool = False,
     is_prompt_library: bool = False,
+    *,
+    telegram_photo_model: str | None = None,
 ):
     markup = _ORIGINAL_IMAGE_RESULT_KEYBOARD(
         image_url,
         task_id=task_id,
         is_public_feed=is_public_feed,
         is_prompt_library=is_prompt_library,
+        **({"telegram_photo_model": telegram_photo_model} if telegram_photo_model else {}),
     )
     return _replace_publication_button(
         markup,
@@ -671,7 +674,7 @@ async def _task_and_user(callback: types.CallbackQuery, task_id: str):
     return user, task
 
 
-def _task_result_markup(task: dict[str, Any], scope: str) -> InlineKeyboardMarkup:
+def _task_result_markup(task: dict[str, Any], scope: str, message=None) -> InlineKeyboardMarkup:
     task_id = str(task.get("task_id") or "")
     is_public = scope == "feed"
     if str(task.get("type") or "") == "video":
@@ -682,18 +685,21 @@ def _task_result_markup(task: dict[str, Any], scope: str) -> InlineKeyboardMarku
             is_public_feed=is_public,
         )
     else:
+        from bot.services.telegram_photo_share import retain_photo_model
+
         markup = get_image_result_keyboard_scoped(
             str(task.get("result_url") or ""),
             task_id=task_id,
             is_public_feed=is_public,
             is_prompt_library=bool(task.get("is_prompt_library")),
+            telegram_photo_model=retain_photo_model(message, task.get("model") or task.get("preset_id")),
         )
     return _replace_publication_button(markup, task_id, scope=scope)
 
 
 async def _refresh_result_markup(callback: types.CallbackQuery, task: dict[str, Any], scope: str) -> None:
     try:
-        await callback.message.edit_reply_markup(reply_markup=_task_result_markup(task, scope))
+        await callback.message.edit_reply_markup(reply_markup=_task_result_markup(task, scope, callback.message))
     except (AttributeError, TelegramBadRequest, TypeError):
         logger.debug("Could not refresh publication result keyboard", exc_info=True)
 

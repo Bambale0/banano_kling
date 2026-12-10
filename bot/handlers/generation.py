@@ -47,6 +47,8 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
+from bot.handlers.telegram_direct_photo_share import direct_share_button
+from bot.handlers.telegram_direct_photo_share import router as direct_photo_share_router
 from bot.keyboards import (
     get_back_keyboard,
     get_create_image_keyboard,
@@ -94,6 +96,7 @@ from bot.services.reference_storage_service import save_reference_file
 from bot.services.seedream55_pricing import image_generation_cost as seedream55_cost
 from bot.services.seedream55_service import seedream55_service
 from bot.services.seedream_service import seedream_service
+from bot.services.telegram_photo_share import direct_share_available
 from bot.services.telegram_transport import telegram_api_call
 from bot.services.veo_service import veo_service
 from bot.services.wan27_service import wan27_service
@@ -115,6 +118,7 @@ from bot.video_reference_policy import (
 
 logger = logging.getLogger(__name__)
 router = Router()
+router.include_router(direct_photo_share_router)
 _reference_upload_locks: dict[int, asyncio.Lock] = {}
 IMAGE_REFERENCE_DOCUMENT_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
 IMAGE_REFERENCE_MIN_SIDE_PX = 300
@@ -2296,6 +2300,8 @@ async def _refresh_image_result_reply_markup(
     callback: types.CallbackQuery,
     task_id: str,
 ) -> None:
+    from bot.services.telegram_photo_share import retain_photo_model
+
     task = await get_task_by_id(task_id)
     if not task or not task.result_url or not callback.message:
         return
@@ -2306,6 +2312,7 @@ async def _refresh_image_result_reply_markup(
                 task_id=str(task.id),
                 is_public_feed=task.is_public_feed,
                 is_prompt_library=task.is_prompt_library,
+                telegram_photo_model=retain_photo_model(callback.message, task.model or task.preset_id),
             )
         )
     except TelegramBadRequest as e:
@@ -2319,6 +2326,8 @@ async def _refresh_feed_result_reply_markup(
     callback: types.CallbackQuery,
     task_id: str,
 ) -> None:
+    from bot.services.telegram_photo_share import retain_photo_model
+
     task = await get_task_by_id(task_id)
     if not task or not task.result_url or not callback.message:
         return
@@ -2335,6 +2344,7 @@ async def _refresh_feed_result_reply_markup(
             task_id=str(task.id),
             is_public_feed=task.is_public_feed,
             is_prompt_library=task.is_prompt_library,
+            telegram_photo_model=retain_photo_model(callback.message, task.model or task.preset_id),
         )
     try:
         await callback.message.edit_reply_markup(reply_markup=reply_markup)
@@ -2407,6 +2417,58 @@ async def animate_image_result_with_grok_v15(
     )
     await _show_video_creation_screen(callback, state)
     await callback.answer("Фото передано в Grok 1.5. Напишите промпт движения.")
+
+
+@router.callback_query(F.data.startswith("tps_"))
+async def offer_native_photo_share(callback: types.CallbackQuery):
+    from bot.services.telegram_photo_share import create_photo_intent, repeat_model
+
+    message = callback.message
+    if (
+        not isinstance(message, types.Message) or message.chat.type != "private"
+        or message.chat.id != callback.from_user.id or not message.from_user
+        or message.from_user.id != callback.bot.id or not message.photo or message.media_group_id
+        or not any(button.callback_data == callback.data
+                   for row in (message.reply_markup.inline_keyboard if message.reply_markup else [])
+                   for button in row)
+    ):
+        await callback.answer("Нужно готовое фото из личного чата с ботом. Документ можно переслать вручную.", show_alert=True)
+        return
+    task, _ = await _owned_completed_feed_task(callback, str(callback.data)[4:])
+    model = repeat_model(task.model or task.preset_id) if task and task.type == "image" else ""
+    if not model:
+        await callback.answer("Не удалось подготовить повтор этой работы.", show_alert=True)
+        return
+    if not await direct_share_available(callback.bot, fresh=True):
+        await callback.answer("Публикация через Telegram пока недоступна. Попробуйте позже.", show_alert=True)
+        return
+    owner = await get_or_create_user(callback.from_user.id)
+    token = await create_photo_intent(
+        callback.from_user.id, message.photo[-1].file_id, model, owner.referral_code,
+    )
+    if not token:
+        await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
+        return
+    await message.answer(
+        "В пост попадут только это фото, подпись и кнопка «Повторить». Она откроет ту же модель "
+        "с чистыми настройками: исходный промпт и референсы не передаются. Чат или канал выберете сами.",
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+            direct_share_button(token)
+        ]]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("tpr_"))
+async def open_clean_shared_photo_repeat(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.telegram_photo_share import repeat_model
+
+    model = repeat_model(str(callback.data)[4:])
+    if not model:
+        await callback.answer("Эта модель недоступна.", show_alert=True)
+        return
+    await state.clear()
+    await _open_image_model_from_main(callback, state, model=model)
 
 
 @router.callback_query(F.data.startswith("feedpub_"))
@@ -3168,7 +3230,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"]
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(
@@ -3470,7 +3532,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"]
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(

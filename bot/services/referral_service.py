@@ -7,6 +7,7 @@
 
 import html
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -50,6 +51,12 @@ def referral_code_from_start_param(start_param: Any) -> str:
         payload = raw.split("_", 1)[1]
         profile_code, sep, referral_code = payload.partition("_ref_")
         return (referral_code if sep else profile_code).strip().upper()
+
+    if raw.startswith("repeatphoto_"):
+        from bot.services.telegram_photo_share import repeat_model
+
+        model, sep, code = raw.removeprefix("repeatphoto_").partition("_ref_")
+        return code.upper() if sep and repeat_model(model) and re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", code) else ""
 
     for prefix in ("feed_", "remix_", "prompt_"):
         if raw.startswith(prefix):

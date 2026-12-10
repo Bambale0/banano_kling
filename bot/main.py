@@ -41,6 +41,7 @@ import aiohttp
 
 from bot import db as db_backend
 from bot.config import config
+from bot.services.telegram_photo_share import direct_share_available, photo_inline_webhook_updates
 from bot.services.telegram_video_geometry import telegram_video_geometry
 from bot.services.kie_webhook_verification import serialize_kie_callback
 from bot.services.delivery_state import (
@@ -1825,6 +1826,11 @@ async def _send_polled_nexus_image_result(
         persisted_url,
         task_id=_task_callback_id(task, task_lookup_id),
     )
+    photo_keyboard = get_image_result_keyboard(
+        persisted_url,
+        task_id=_task_callback_id(task, task_lookup_id),
+        telegram_photo_model=(task.model or task.preset_id) if await direct_share_available(bot_instance) else None,
+    )
 
     sent_media = False
     image_bytes = await _download_remote_bytes(persisted_url, timeout_seconds=30)
@@ -1842,7 +1848,7 @@ async def _send_polled_nexus_image_result(
                     photo=photo,
                     caption=preview_caption,
                     parse_mode="HTML",
-                    reply_markup=keyboard,
+                    reply_markup=photo_keyboard,
                 )
                 preview_sent = True
                 logger.info(
@@ -1872,7 +1878,7 @@ async def _send_polled_nexus_image_result(
                 photo=persisted_url,
                 caption=preview_caption,
                 parse_mode="HTML",
-                reply_markup=keyboard,
+                reply_markup=photo_keyboard,
             )
             preview_sent = True
             logger.info(
@@ -3133,7 +3139,18 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         try:
             webhook_kwargs = {}
             if dispatcher is not None:
-                webhook_kwargs["allowed_updates"] = dispatcher.resolve_used_update_types()
+                try:
+                    async with asyncio.timeout(2):
+                        current = await bot.get_webhook_info()
+                except Exception:  # noqa: BLE001 - preserve previous subscription on Telegram API failure
+                    logger.warning("Webhook subscription readback failed; preserving existing allowed updates")
+                else:
+                    webhook_kwargs["allowed_updates"] = photo_inline_webhook_updates(
+                        current, dispatcher.resolve_used_update_types()
+                    )
+                    if current.max_connections is not None:
+                        webhook_kwargs["max_connections"] = current.max_connections
+            webhook_kwargs["drop_pending_updates"] = False
             await bot.set_webhook(config.webhook_url, **webhook_kwargs)
             logger.info(f"Webhook set to {config.webhook_url}")
         except Exception:
@@ -5477,7 +5494,11 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                 except Exception:
                                     pass
                 else:
-                    # Image
+                    # Image. The share action belongs only to a Telegram Photo, not fallbacks.
+                    photo_keyboard = get_image_result_keyboard(
+                        result_url, task_id=_task_callback_id(task, task_id),
+                        telegram_photo_model=(task.model or task.preset_id) if task and await direct_share_available(bot_instance) else None,
+                    )
                     image_bytes = await _download_remote_bytes(result_url, timeout_seconds=30)
                     preview_sent = False
                     preview_caption = _build_single_result_caption(_with_original_link(full_caption, result_url), task, reference_preview_urls)
@@ -5493,7 +5514,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                     photo=photo,
                                     caption=preview_caption,
                                     parse_mode="HTML",
-                                    reply_markup=kb_link,
+                                    reply_markup=photo_keyboard,
                                 )
                                 logger.info(
                                     f"{service_name} image preview sent as file-photo to user {telegram_id}"
@@ -5518,7 +5539,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                                 photo=result_url,
                                 caption=preview_caption,
                                 parse_mode="HTML",
-                                reply_markup=kb_link,
+                                reply_markup=photo_keyboard,
                             )
                             logger.info(
                                 f"{service_name} image preview sent via URL to user {telegram_id}"
