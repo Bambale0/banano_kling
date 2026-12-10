@@ -5137,35 +5137,6 @@ async def miniapp_feed_like(request: web.Request) -> web.Response:
         return _miniapp_error_response(e, log_message="Mini App feed like failed")
 
 
-async def miniapp_prepare_telegram_photo_share(request: web.Request) -> web.Response:
-    from bot.services.telegram_photo_share import (
-        consume_photo_intent,
-        prepare_cached_photo,
-    )
-
-    try:
-        body = await _miniapp_payload(request)
-        payload = _validate_init_data(body.get("init_data", ""), config.BOT_TOKEN)
-        if str(payload.get("query_id") or "").startswith("webstudio_"):
-            raise web.HTTPForbidden(reason="Откройте публикацию из Telegram.")
-        telegram_id = int(payload["user"]["id"])
-        token = str(body.get("token") or "")
-        if payload.get("start_param") != f"sharephoto_{token}":
-            raise web.HTTPForbidden(reason="Откройте отправку повторно из своего результата в боте.")
-        intent = await consume_photo_intent(telegram_id, token)
-        if not intent:
-            raise web.HTTPNotFound(reason="Срок ссылки истёк. Нажмите «Поделиться» под результатом ещё раз.")
-        prepared = await prepare_cached_photo(request.app["bot"], telegram_id, intent)
-        return web.json_response({"ok": True, "message_id": prepared.id}, headers={"Cache-Control": "private, no-store"})
-    except Exception as exc:  # noqa: BLE001 - sanitize storage and Telegram errors at the HTTP boundary
-        response = _miniapp_error_response(
-            exc, log_message="Mini App prepare Telegram photo share failed",
-            default_error="Не удалось подготовить фото. Нажмите «Поделиться» под результатом ещё раз.",
-        )
-        response.headers["Cache-Control"] = "private, no-store"
-        return response
-
-
 async def miniapp_feed_share(request: web.Request) -> web.Response:
     try:
         body = await _miniapp_payload(request)
@@ -7119,7 +7090,6 @@ def setup_miniapp_routes(app: web.Application):
     app.router.add_post(miniapp_root + "/api/profile/channel", miniapp_profile_channel_save)
     app.router.add_post(miniapp_root + "/api/feed/like", miniapp_feed_like)
     app.router.add_post(miniapp_root + "/api/feed/share", miniapp_feed_share)
-    app.router.add_post(miniapp_root + "/api/feed/telegram-photo-share", miniapp_prepare_telegram_photo_share)
     app.router.add_get(miniapp_root + "/api/feed/comments", miniapp_feed_comments)
     app.router.add_post(miniapp_root + "/api/feed/comments", miniapp_feed_comments)
     app.router.add_post(miniapp_root + "/api/feed/comment", miniapp_feed_comment_add)

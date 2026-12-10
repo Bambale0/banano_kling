@@ -47,6 +47,8 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
+from bot.handlers.telegram_direct_photo_share import direct_share_button
+from bot.handlers.telegram_direct_photo_share import router as direct_photo_share_router
 from bot.keyboards import (
     get_back_keyboard,
     get_create_image_keyboard,
@@ -94,6 +96,7 @@ from bot.services.reference_storage_service import save_reference_file
 from bot.services.seedream55_pricing import image_generation_cost as seedream55_cost
 from bot.services.seedream55_service import seedream55_service
 from bot.services.seedream_service import seedream_service
+from bot.services.telegram_photo_share import direct_share_available
 from bot.services.telegram_transport import telegram_api_call
 from bot.services.veo_service import veo_service
 from bot.services.wan27_service import wan27_service
@@ -115,6 +118,7 @@ from bot.video_reference_policy import (
 
 logger = logging.getLogger(__name__)
 router = Router()
+router.include_router(direct_photo_share_router)
 _reference_upload_locks: dict[int, asyncio.Lock] = {}
 IMAGE_REFERENCE_DOCUMENT_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
 IMAGE_REFERENCE_MIN_SIDE_PX = 300
@@ -2417,7 +2421,6 @@ async def animate_image_result_with_grok_v15(
 
 @router.callback_query(F.data.startswith("tps_"))
 async def offer_native_photo_share(callback: types.CallbackQuery):
-    from bot.miniapp_links import miniapp_startapp_link
     from bot.services.telegram_photo_share import create_photo_intent, repeat_model
 
     message = callback.message
@@ -2436,11 +2439,13 @@ async def offer_native_photo_share(callback: types.CallbackQuery):
     if not model:
         await callback.answer("Не удалось подготовить повтор этой работы.", show_alert=True)
         return
+    if not await direct_share_available(callback.bot, fresh=True):
+        await callback.answer("Публикация через Telegram пока недоступна. Попробуйте позже.", show_alert=True)
+        return
     owner = await get_or_create_user(callback.from_user.id)
-    me = await callback.bot.get_me()
     token = await create_photo_intent(
         callback.from_user.id, message.photo[-1].file_id, model, owner.referral_code,
-    ) if me.username else None
+    )
     if not token:
         await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
         return
@@ -2448,7 +2453,7 @@ async def offer_native_photo_share(callback: types.CallbackQuery):
         "В пост попадут только это фото, подпись и кнопка «Повторить». Она откроет ту же модель "
         "с чистыми настройками: исходный промпт и референсы не передаются. Чат или канал выберете сами.",
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Открыть отправку в Telegram", url=miniapp_startapp_link(me.username, f"sharephoto_{token}"))
+            direct_share_button(token)
         ]]),
     )
     await callback.answer()
@@ -3225,7 +3230,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service,
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(
@@ -3527,7 +3532,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service,
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(

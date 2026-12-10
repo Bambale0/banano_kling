@@ -1,9 +1,12 @@
-"""Owner-bound single-use Telegram-native share, without transporting source media URLs."""
+"""Owner-bound direct Telegram inline share, without transporting source media URLs."""
 
+import asyncio
 import json
 import re
+from time import monotonic
 from uuid import uuid4
 
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -16,6 +19,37 @@ from bot.services.redis_service import redis_service
 # Only public handlers with a clean image creation screen. Never re-enable a hidden model.
 _REPEAT_MODELS = frozenset({"nanobanana", "banana_pro", "banana_2", "banana_2_classic", "nano-banana-2-lite"})
 _ALIASES = {"nano_banana": "nanobanana", "nano_banana_pro": "banana_pro", "nano_banana_2": "banana_2", "nano_banana_2_lite": "nano-banana-2-lite"}
+
+
+# Bound bot API work on deliveries. This is a soft availability signal,
+# never a substitute for the owner and photo checks in the share callback.
+_ready: dict[int, tuple[float, bool]] = {}
+
+
+def photo_inline_webhook_updates(current, wanted: list[str]) -> list[str]:
+    """An existing empty Telegram allowlist is the broad default, not an empty set."""
+    if current.url and not current.allowed_updates:
+        return []
+    return sorted(set(wanted).union(current.allowed_updates or ()))
+
+
+async def direct_share_available(bot, *, fresh: bool = False) -> bool:
+    cached = _ready.get(bot.id)
+    if not fresh and cached and cached[0] > monotonic():
+        return cached[1]
+    enabled = False
+    try:
+        async with asyncio.timeout(2):
+            me = await bot.get_me()
+            if me.supports_inline_queries and me.username:
+                webhook = await bot.get_webhook_info()
+                enabled = bool(webhook.url) and (
+                    not webhook.allowed_updates or "inline_query" in webhook.allowed_updates
+                )
+    except (TelegramAPIError, OSError, TimeoutError):
+        pass
+    _ready[bot.id] = (monotonic() + 30, enabled)
+    return enabled
 
 
 def repeat_model(value: str | None) -> str:
@@ -51,36 +85,30 @@ async def create_photo_intent(owner_id: int, file_id: str, model: str, referral_
     return None
 
 
-async def consume_photo_intent(owner_id: int, token: str) -> tuple[str, str, str] | None:
-    if type(owner_id) is not int or owner_id <= 0 or not re.fullmatch(r"[a-f0-9]{32}", token):
-        return None
-    client = await redis_service.get_client()
-    if client is None:
-        return None
-    raw = await client.getdel(_key(owner_id, token))
-    if not raw:
-        return None
-    file_id, model, code = json.loads(raw)
-    return file_id, model, code
-
-
-async def prepare_cached_photo(bot, owner_id: int, intent: tuple[str, str, str]):
+async def cached_photo_result(bot, intent: tuple[str, str, str]):
     file_id, model, code = intent
     me = await bot.get_me()
     if not me.username or not repeat_model(model):
         raise ValueError("Invalid photo share intent")
     start = f"repeatphoto_{model}" + (f"_ref_{code}" if code else "")
-    return await bot.save_prepared_inline_message(
-        user_id=owner_id,
-        result=InlineQueryResultCachedPhoto(
-            id=uuid4().hex,
-            photo_file_id=file_id,
-            caption="Создано в NEUROMIX",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Повторить", url=bot_start_link(me.username, start))
-            ]]),
-        ),
-        allow_user_chats=True,
-        allow_group_chats=True,
-        allow_channel_chats=True,
+    if len(start) > 64:
+        start = f"repeatphoto_{model}"
+    return InlineQueryResultCachedPhoto(
+        id=uuid4().hex,
+        photo_file_id=file_id,
+        caption="Создано в NEUROMIX",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Повторить", url=bot_start_link(me.username, start))
+        ]]),
     )
+
+
+async def peek_photo_intent(owner_id: int, token: str) -> tuple[str, str, str] | None:
+    """Inline clients repeat queries before selection; keep this owner-bound until TTL."""
+    if type(owner_id) is not int or owner_id <= 0 or not re.fullmatch(r"[a-f0-9]{32}", token):
+        return None
+    raw = await redis_service.get(_key(owner_id, token))
+    if not raw:
+        return None
+    file_id, model, code = json.loads(raw)
+    return file_id, model, code

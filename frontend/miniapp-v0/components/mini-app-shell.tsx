@@ -17,7 +17,6 @@ import { TelegramOpenGate } from './telegram-open-gate'
 import { PartnerApprovalSheet } from './partner-approval-sheet'
 import { GenjutsuEntry } from './genjutsu-entry'
 import { BotWriteAccessGate } from './bot-write-access-gate'
-import { TelegramPhotoShare } from './telegram-photo-share'
 
 const TaskDetailPanel = dynamic(() =>
   import('./task-detail-panel').then((module) => module.TaskDetailPanel),
@@ -84,7 +83,6 @@ function MiniAppBody({ children }: MiniAppShellProps) {
             <main className="christmas-main min-w-0 flex-1 overflow-y-auto overflow-x-hidden pb-[calc(6rem+var(--miniapp-safe-bottom))]">
               <div className="mx-auto w-full max-w-[1180px]">
                 {state.error && <p role="alert" className="mx-4 mt-4 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{state.error}</p>}
-                {!isVk && <TelegramPhotoShare />}
                 {children}
               </div>
             </main>
