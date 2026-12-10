@@ -1,13 +1,13 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { BarChart3, BriefcaseBusiness, Coins, Copy, CreditCard, Info, Link2, Network, Percent, RefreshCw, Repeat2, ShoppingCart, Users, Wallet } from 'lucide-react'
+import { BarChart3, BriefcaseBusiness, Coins, CreditCard, Info, Link2, Network, Percent, RefreshCw, Repeat2, ShoppingCart, Users, Wallet } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { PartnerEventDetails } from '@/components/partner-event-details'
 import { PartnerRateSupport } from '@/components/partner-rate-support'
 import { executeMiniAppAction, fetchPartnerOverview, type PartnerDetail, type PartnerPeriod, type PartnerQuery } from '@/lib/api'
-import { webReferralFromPlatformLink } from '@/lib/web-public-links'
+import { PartnerReferralLinks } from '@/components/partner-referral-links'
 
 type Overview = Awaited<ReturnType<typeof fetchPartnerOverview>>
 type Section = 'overview' | 'referrals' | 'repeats' | 'withdrawals' | 'rules'
@@ -43,7 +43,6 @@ export function PartnerTab() {
   const loading = loadedQuery !== query || loadedRevision !== revision
   const data = snapshot?.dashboard
   const selected = data?.periods[query.period]
-  const referralLink = webReferralFromPlatformLink(snapshot?.referral_link || '')
   const stale = Boolean(error) || loading
 
   useEffect(() => {
@@ -72,12 +71,6 @@ export function PartnerTab() {
   }
   function update(patch: Partial<PartnerQuery>) {
     setQuery(current => ({ ...current, offset: 0, ...patch }))
-  }
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(referralLink)
-      toast.success('Ссылка скопирована')
-    } catch { toast.error('Не удалось скопировать ссылку') }
   }
   async function payout() {
     if (stale || sending || !data || data.available_rub < data.minimum_withdrawal_rub) return
@@ -142,7 +135,11 @@ export function PartnerTab() {
             <p className="mt-2 text-xs text-muted-foreground">Московское время · покупки с комиссией — по дате начисления, старые покупки без комиссии — по дате счёта; команда — текущая. Неделя: 7 дней, месяц: 30 дней.</p>
           </section>
           <div className="grid min-w-0 gap-3 md:grid-cols-2">{balance}{conditions}</div>
-          <section className={panel}><h2 className="flex items-center gap-2 font-semibold"><Link2 className="size-5 text-gold"/>Моя реферальная ссылка</h2><p className="mt-1 text-xs text-muted-foreground">Делитесь ссылкой — новые пользователи закрепляются за вами по правилам программы.</p><div className="mt-4 flex flex-wrap items-center gap-2"><div className="min-w-0 flex-[1_1_16rem] break-all rounded-full border border-border/65 bg-background/50 px-4 py-3 text-sm">{referralLink || 'Ссылка временно недоступна'}</div><Button disabled={!referralLink || stale} onClick={() => void copy()} className="h-11 flex-1 rounded-full bg-gold text-primary-foreground sm:flex-none"><Copy className="mr-2 size-4"/>Скопировать ссылку</Button></div></section>
+          <section className={panel}>
+            <h2 className="flex items-center gap-2 font-semibold"><Link2 className="size-5 text-gold"/>Мои реферальные ссылки</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Выберите, куда пригласить пользователя. Обе ссылки закрепляют его за вами по правилам программы.</p>
+            <PartnerReferralLinks platformLink={snapshot?.referral_link} botLink={snapshot?.referral_bot_link} disabled={stale}/>
+          </section>
           <section className={panel}><h2 className="font-serif text-xl">Оборот и вознаграждения</h2>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">{([1,2] as const).map(level => { const line = level === 1 ? selected?.level1 : selected?.level2; return <div key={level} className="rounded-2xl border border-border/60 bg-secondary/25 p-3"><h3 className="font-medium text-gold">{level === 1 ? 'Первая линия' : 'Вторая линия'}</h3><dl className="mt-3 space-y-2 text-sm"><div className="flex justify-between gap-2"><dt>Покупок</dt><dd>{count(line?.payments)}</dd></div><div className="flex justify-between gap-2"><dt>Оборот</dt><dd>{money(line?.turnover_rub)}</dd></div><div className="flex justify-between gap-2"><dt>Вознаграждение</dt><dd className="text-emerald-400">{money(line?.commission_rub)}</dd></div></dl></div> })}</div>
             <div className="mt-3 flex flex-wrap justify-between gap-2 border-t border-border/50 pt-3 text-sm"><span>Общий оборот: <strong>{money(selected?.turnover_rub)}</strong></span><span>Подтверждённый доход с покупок: <strong>{money(selected?.commission_rub)}</strong></span></div>

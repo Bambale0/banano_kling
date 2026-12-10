@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BriefcaseBusiness, CheckCircle2, Copy, Loader2, RefreshCw } from 'lucide-react'
+import { BriefcaseBusiness, CheckCircle2, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,7 @@ import { useApp } from '@/lib/app-context'
 import { fetchPartnerOverview, type PartnerQuery } from '@/lib/api'
 import { initialPartnerQuery, PartnerDashboardView } from '@/components/partner-dashboard-view'
 import { PartnerRateSupport } from '@/components/partner-rate-support'
-import { webReferralFromPlatformLink } from '@/lib/web-public-links'
+import { PartnerReferralLinks } from '@/components/partner-referral-links'
 
 type PartnerOverview = Awaited<ReturnType<typeof fetchPartnerOverview>>
 
@@ -84,7 +84,6 @@ export function PartnerApprovalSheet() {
             </div>}
             <PartnerCabinet
               partner={partner}
-              referralLink={webReferralFromPlatformLink(partner.referral_link || '')}
               isLoading={isLoading}
               stale={Boolean(error)}
               onRefresh={loadPartnerData}
@@ -115,7 +114,6 @@ export function PartnerApprovalSheet() {
 
 function PartnerCabinet({
   partner,
-  referralLink,
   isLoading,
   stale,
   onRefresh,
@@ -123,7 +121,6 @@ function PartnerCabinet({
   onQuery,
 }: {
   partner: PartnerOverview
-  referralLink: string
   isLoading: boolean
   stale: boolean
   onRefresh: () => Promise<void>
@@ -181,9 +178,9 @@ function PartnerCabinet({
       <div className="rounded-[1.5rem] border border-gold/20 bg-gold/10 p-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs uppercase tracking-[0.16em] text-gold/80">Ваша ссылка</p>
+            <p className="text-xs uppercase tracking-[0.16em] text-gold/80">Ваши ссылки</p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Делитесь ей — новые пользователи закрепляются за вами по правилам партнёрки.
+              Выберите, куда пригласить пользователя. Обе ссылки закрепляют его за вами по правилам программы.
             </p>
           </div>
           <Button
@@ -197,25 +194,7 @@ function PartnerCabinet({
           </Button>
         </div>
 
-        <div className="mt-4 rounded-2xl border border-border/50 bg-background/45 p-3">
-          <p className="break-all text-sm leading-6 text-foreground">
-            {referralLink || 'Ссылка временно недоступна'}
-          </p>
-        </div>
-
-        <Button
-          disabled={!referralLink}
-          onClick={() => {
-            void navigator.clipboard.writeText(referralLink).then(
-              () => toast.success('Реферальная ссылка скопирована'),
-              () => toast.error('Не удалось скопировать ссылку'),
-            )
-          }}
-          className="mt-4 h-12 w-full rounded-2xl bg-gold text-primary-foreground hover:bg-gold/90 disabled:opacity-50"
-        >
-          <Copy className="mr-2 h-4 w-4" />
-          Скопировать ссылку
-        </Button>
+        <PartnerReferralLinks platformLink={partner.referral_link} botLink={partner.referral_bot_link} disabled={stale}/>
       </div>
 
       <div className="rounded-2xl border border-border/50 bg-secondary/20 p-4">

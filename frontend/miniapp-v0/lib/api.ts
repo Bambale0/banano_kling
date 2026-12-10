@@ -2056,6 +2056,7 @@ export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortS
   prompt_repeat_total_rub: number
   channel_url: string
   referral_link: string
+  referral_bot_link?: string
   status: string
   dashboard?: PartnerDashboard
 }> {
@@ -2076,6 +2077,7 @@ export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortS
     prompt_repeat_total_rub: number
     channel_url: string
     referral_link: string
+    referral_bot_link?: string
     status: string
   dashboard?: PartnerDashboard
   }>('partner-overview', {
@@ -2094,6 +2096,7 @@ export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortS
     prompt_repeat_total_rub: response.prompt_repeat_total_rub || 0,
     channel_url: response.channel_url || '',
     referral_link: response.referral_link,
+    referral_bot_link: response.referral_bot_link,
     status: response.status,
     dashboard: response.dashboard,
   }
