@@ -1030,6 +1030,8 @@ def get_image_result_keyboard(image_url: str, task_id: str = None, is_public_fee
         builder.button(text="🗑 Убрать из промптов" if is_prompt_library else "📚 В промпты", callback_data=f"promptrm_{task_id}" if is_prompt_library else f"promptsave_{task_id}")
         builder.button(text="🆕 Новый промпт", callback_data=f"retry_prompt_image_{task_id}")
         builder.button(text="🔁 Повторить", callback_data=f"repeat_result_{task_id}")
+        if len(f"tps_{task_id}".encode()) <= 64:
+            builder.button(text="Поделиться в Telegram", callback_data=f"tps_{task_id}")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     builder.adjust(1, 2, 2, 2, 2, 1)
     return builder.as_markup()

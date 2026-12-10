@@ -38,6 +38,7 @@ declare global {
         isVersionAtLeast?: (version: string) => boolean
         requestWriteAccess?: (callback?: (allowed: boolean) => void) => void
         openTelegramLink?: (url: string) => void
+        shareMessage?: (id: string, callback?: (sent: boolean) => void) => void
         openInvoice?: (url: string, callback?: (status: string) => void) => void
       }
     }
@@ -2043,6 +2044,14 @@ export type PartnerDashboard = {
     commission_rub?: number | null; percent?: number | null; commission_recorded?: boolean; unrecorded_payments?: number; invoice_at?: string | null; level?: number; amount_rub?: number; status?: string;
     credits_spent?: number | null; source_type?: string | null
   }[]
+}
+
+export async function prepareTelegramPhotoShare(token: string): Promise<string> {
+  const result = await postJson<{ ok: boolean; message_id?: string }>('feed/telegram-photo-share', {
+    init_data: getInitData(), token,
+  })
+  if (!result.ok || !result.message_id) throw new Error('Не удалось подготовить фото для Telegram.')
+  return result.message_id
 }
 
 export async function fetchPartnerOverview(query?: PartnerQuery, signal?: AbortSignal): Promise<{

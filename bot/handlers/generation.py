@@ -2409,6 +2409,59 @@ async def animate_image_result_with_grok_v15(
     await callback.answer("Фото передано в Grok 1.5. Напишите промпт движения.")
 
 
+@router.callback_query(F.data.startswith("tps_"))
+async def offer_native_photo_share(callback: types.CallbackQuery):
+    from bot.miniapp_links import miniapp_startapp_link
+    from bot.services.telegram_photo_share import create_photo_intent, repeat_model
+
+    message = callback.message
+    if (
+        not isinstance(message, types.Message) or message.chat.type != "private"
+        or message.chat.id != callback.from_user.id or not message.from_user
+        or message.from_user.id != callback.bot.id or not message.photo or message.media_group_id
+        or not any(button.callback_data == callback.data
+                   for row in (message.reply_markup.inline_keyboard if message.reply_markup else [])
+                   for button in row)
+    ):
+        await callback.answer("Нужно готовое фото из личного чата с ботом. Документ можно переслать вручную.", show_alert=True)
+        return
+    task, _ = await _owned_completed_feed_task(callback, str(callback.data)[4:])
+    model = repeat_model(task.model or task.preset_id) if task and task.type == "image" else ""
+    if not model:
+        await callback.answer("Не удалось подготовить повтор этой работы.", show_alert=True)
+        return
+    owner = await get_or_create_user(callback.from_user.id)
+    me = await callback.bot.get_me()
+    token = await create_photo_intent(
+        callback.from_user.id, message.photo[-1].file_id, model, owner.referral_code,
+    ) if me.username else None
+    if not token:
+        await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
+        return
+    await message.answer(
+        "В пост попадут только это фото, подпись и кнопка «Повторить». Она откроет ту же модель "
+        "с чистыми настройками: исходный промпт и референсы не передаются. Чат или канал выберете сами.",
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+            types.InlineKeyboardButton(text="Открыть отправку в Telegram", url=miniapp_startapp_link(me.username, f"sharephoto_{token}"))
+        ]]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("tpr_"))
+async def open_clean_shared_photo_repeat(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.telegram_photo_share import repeat_model
+
+    model = repeat_model(str(callback.data)[4:])
+    if not model:
+        await callback.answer("Эта модель недоступна.", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(img_service=model)
+    await _show_image_creation_screen(callback, state)
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("feedpub_"))
 async def publish_image_result_to_feed(
     callback: types.CallbackQuery, state: FSMContext
