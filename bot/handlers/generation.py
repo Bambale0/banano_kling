@@ -47,8 +47,10 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
-from bot.handlers.telegram_direct_photo_share import direct_share_button
-from bot.handlers.telegram_direct_photo_share import router as direct_photo_share_router
+from bot.handlers.telegram_photo_channel_share import offer_channel_picker
+from bot.handlers.telegram_photo_channel_share import (
+    router as photo_channel_share_router,
+)
 from bot.keyboards import (
     get_back_keyboard,
     get_create_image_keyboard,
@@ -96,7 +98,7 @@ from bot.services.reference_storage_service import save_reference_file
 from bot.services.seedream55_pricing import image_generation_cost as seedream55_cost
 from bot.services.seedream55_service import seedream55_service
 from bot.services.seedream_service import seedream_service
-from bot.services.telegram_photo_share import direct_share_available
+from bot.services.telegram_photo_share import photo_share_available
 from bot.services.telegram_transport import telegram_api_call
 from bot.services.veo_service import veo_service
 from bot.services.wan27_service import wan27_service
@@ -118,7 +120,7 @@ from bot.video_reference_policy import (
 
 logger = logging.getLogger(__name__)
 router = Router()
-router.include_router(direct_photo_share_router)
+router.include_router(photo_channel_share_router)
 _reference_upload_locks: dict[int, asyncio.Lock] = {}
 IMAGE_REFERENCE_DOCUMENT_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
 IMAGE_REFERENCE_MIN_SIDE_PX = 300
@@ -2084,6 +2086,11 @@ async def retry_image_with_new_prompt(callback: types.CallbackQuery, state: FSMC
     task_id = callback.data.replace("retry_prompt_image_", "", 1)
     task = await get_task_by_id(task_id)
 
+    user = await get_or_create_user(callback.from_user.id)
+    if not task or task.user_id != user.id:
+        await callback.answer("Не удалось найти эту генерацию.", show_alert=True)
+        return
+
     restored, error_message = await _restore_image_task_to_state(task, state)
     if not restored:
         await callback.answer(error_message or "Не удалось открыть повтор.", show_alert=True)
@@ -2422,10 +2429,84 @@ async def animate_image_result_with_grok_v15(
     await callback.answer("Фото передано в Grok 1.5. Напишите промпт движения.")
 
 
+def _shareable_photo_recipe(task) -> dict | None:
+    from bot.services.telegram_photo_share import repeat_model
+
+    if (
+        not task or task.type != "image" or task.status != "completed"
+        or not task.result_url or generation_has_private_recipe(task)
+    ):
+        return None
+    try:
+        request_data = json.loads(task.request_data) if task.request_data else {}
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(request_data, dict) or _private_repeat_reference_images(request_data):
+        return None
+    model = repeat_model(request_data.get("img_service", task.model or task.preset_id))
+    if not model or model != repeat_model(task.model or task.preset_id):
+        return None
+    if not _repeat_source_prompt(request_data, task).strip():
+        return None
+    return {
+        "img_service": model,
+        "img_ratio": request_data.get("img_ratio") or task.aspect_ratio or "1:1",
+        "img_quality": request_data.get("img_quality") or "2K",
+    }
+
+
+async def get_shared_photo_repeat(token: str):
+    from bot.services.telegram_photo_repeat_links import resolve_photo_repeat_link
+
+    link = await resolve_photo_repeat_link(token)
+    if not link:
+        return None
+    task = await _classify_repeat_image_task(await get_task_by_id(link.task_id))
+    if not task or task.id != link.generation_id or task.user_id != link.owner_id:
+        return None
+    recipe = _shareable_photo_recipe(task)
+    if recipe is None:
+        return None
+    return link, task, recipe
+
+
+async def open_shared_photo_repeat(message: types.Message, state: FSMContext, token: str, shared) -> None:
+    link, task, recipe = shared
+    # Keep the author's prompt and all input media out of the viewer's session.
+    await state.update_data(
+        generation_type="image",
+        **recipe,
+        img_count=1,
+        reference_images=[],
+        preset_id="new",
+        img_flow_step="configure",
+        repeat_source_task_id=str(link.generation_id),
+        photo_repeat_link_token=token,
+        photo_repeat_session=uuid.uuid4().hex,
+        repeat_prompt_hidden=True,
+        repeat_unit_cost=task.cost or 0,
+        repeat_inherited_reference_count=0,
+    )
+    await state.set_state(GenerationStates.waiting_for_input)
+    await _show_repeat_image_screen(message, state)
+
+
+def _can_open_existing_photo_repeat(task, user_id: int) -> bool:
+    return bool(task and (
+        task.user_id == user_id or getattr(task, "is_public_feed", False) or getattr(task, "is_profile_visible", False)
+    ))
+
+
+async def _shared_photo_for_session(data: dict, task_id: str):
+    token = data.get("photo_repeat_link_token")
+    if not token or data.get("repeat_source_task_id") != task_id:
+        return None
+    shared = await get_shared_photo_repeat(token)
+    return shared if shared and str(shared[0].generation_id) == task_id else None
+
+
 @router.callback_query(F.data.startswith("tps_"))
 async def offer_native_photo_share(callback: types.CallbackQuery):
-    from bot.services.telegram_photo_share import create_photo_intent, repeat_model
-
     message = callback.message
     if (
         not isinstance(message, types.Message) or message.chat.type != "private"
@@ -2438,28 +2519,28 @@ async def offer_native_photo_share(callback: types.CallbackQuery):
         await callback.answer("Нужно готовое фото из личного чата с ботом. Документ можно переслать вручную.", show_alert=True)
         return
     task, _ = await _owned_completed_feed_task(callback, str(callback.data)[4:])
-    model = repeat_model(task.model or task.preset_id) if task and task.type == "image" else ""
-    if not model:
-        await callback.answer("Не удалось подготовить повтор этой работы.", show_alert=True)
+    task = await _classify_repeat_image_task(task)
+    if _shareable_photo_recipe(task) is None:
+        await callback.answer("Для этой работы нельзя открыть повтор по ссылке.", show_alert=True)
         return
-    if not await direct_share_available(callback.bot, fresh=True):
-        await callback.answer("Публикация через Telegram пока недоступна. Попробуйте позже.", show_alert=True)
-        return
-    owner = await get_or_create_user(callback.from_user.id)
-    token = await create_photo_intent(
-        callback.from_user.id, message.photo[-1].file_id, model, owner.referral_code,
-    )
-    if not token:
+    if not await offer_channel_picker(message, callback.from_user.id, task.id, message.photo[-1].file_id):
         await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
         return
-    await message.answer(
-        "В пост попадут только это фото, подпись и кнопка «Повторить». Она откроет ту же модель "
-        "с чистыми настройками: исходный промпт и референсы не передаются. Чат или канал выберете сами.",
-        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            direct_share_button(token)
-        ]]),
-    )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("tpsrevoke_"))
+async def revoke_shared_photo_repeat(callback: types.CallbackQuery):
+    from bot.services.telegram_photo_repeat_links import revoke_photo_repeat_link
+
+    if not isinstance(callback.message, types.Message) or callback.message.chat.id != callback.from_user.id:
+        await callback.answer()
+        return
+    revoked = await revoke_photo_repeat_link(str(callback.data)[10:], callback.from_user.id)
+    if revoked:
+        await callback.message.edit_text("Ссылка на повтор отключена. Само фото в публикации останется.")
+    await callback.answer("Ссылка отключена" if revoked else "Ссылка уже не действует")
+
 
 
 @router.callback_query(F.data.startswith("tpr_"))
@@ -2850,14 +2931,22 @@ async def _ensure_repeat_image_state(
     state: FSMContext,
     task_id: str,
 ) -> tuple[bool, str | None]:
+    data = await state.get_data()
+    if data.get("photo_repeat_link_token"):
+        from bot.services.telegram_photo_repeat_links import UNAVAILABLE
+
+        if not await _shared_photo_for_session(data, task_id):
+            return False, UNAVAILABLE
+        return True, None
     task_id, task = await _resolve_repeat_image_task(task_id)
     if _nano_3_hidden_in_ui(getattr(task, "model", None)):
         return False, "Эта фото-модель скрыта. Выберите другую модель."
-    data = await state.get_data()
+    user = await get_or_create_user(callback.from_user.id)
+    if not _can_open_existing_photo_repeat(task, user.id):
+        return False, "Не удалось открыть повтор."
     if data.get("repeat_source_task_id") == task_id:
         return True, None
 
-    user = await get_or_create_user(callback.from_user.id)
     return await _restore_image_task_to_state(
         task,
         state,
@@ -2887,6 +2976,9 @@ async def repeat_image_generation(callback: types.CallbackQuery, state: FSMConte
     task_id, task = await _resolve_repeat_image_task(task_id)
     user = await get_or_create_user(callback.from_user.id)
 
+    if not _can_open_existing_photo_repeat(task, user.id):
+        await callback.answer("Не удалось открыть повтор.", show_alert=True)
+        return
     hide_prompt = _repeat_source_prompt_hidden(task, user.id)
     restored, error_message = await _restore_image_task_to_state(
         task,
@@ -2973,6 +3065,12 @@ async def handle_repeat_image_prompt_text(message: types.Message, state: FSMCont
         )
         return
 
+    if data.get("photo_repeat_link_token") and not await _shared_photo_for_session(data, task_id):
+        from bot.services.telegram_photo_repeat_links import UNAVAILABLE
+
+        await state.clear()
+        await message.answer(UNAVAILABLE)
+        return
     await state.update_data(repeat_prompt=prompt, repeat_prompt_hidden=False)
     await message.answer("✅ Prompt обновлён.")
     await _show_repeat_image_screen(message, state)
@@ -2982,6 +3080,10 @@ async def handle_repeat_image_prompt_text(message: types.Message, state: FSMCont
 async def repeat_image_show_changes_hint(callback: types.CallbackQuery, state: FSMContext):
     """Show what the user can change when repeating with hidden references."""
     task_id = callback.data.replace("repeat_changes_", "", 1)
+    restored, error_message = await _ensure_repeat_image_state(callback, state, task_id)
+    if not restored:
+        await callback.answer(error_message or "Не удалось открыть повтор.", show_alert=True)
+        return
     data = await state.get_data()
     current_prompt = " ".join(str(data.get("repeat_prompt") or "").split())
     prompt_hidden = bool(data.get("repeat_prompt_hidden"))
@@ -3012,34 +3114,47 @@ async def repeat_image_show_changes_hint(callback: types.CallbackQuery, state: F
     await callback.answer("Жду новый prompt")
 
 
-@router.callback_query(F.data.startswith("repeat_run_"))
+@router.callback_query(F.data.startswith("repeat_run_") & ~F.data.startswith("repeat_run_confirm_"))
 async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMContext):
     """Launches repeat generation after explicit user confirmation."""
     task_id = callback.data.replace("repeat_run_", "", 1)
-    task_id, task = await _resolve_repeat_image_task(task_id)
+    data = await state.get_data()
+    shared_repeat = bool(data.get("photo_repeat_link_token"))
+    if shared_repeat:
+        from bot.services.telegram_photo_repeat_links import UNAVAILABLE
 
-    if not task or task.type != "image":
-        await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
-        return
-
-    try:
-        request_data = json.loads(task.request_data) if task.request_data else {}
-    except Exception:
-        await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
-        return
+        shared = await _shared_photo_for_session(data, task_id)
+        if not shared:
+            await callback.answer(UNAVAILABLE, show_alert=True)
+            return
+        _, task, request_data = shared
+        source_request = json.loads(task.request_data) if task.request_data else {}
+    else:
+        task_id, task = await _resolve_repeat_image_task(task_id)
+        if not task or task.type != "image":
+            await callback.answer("Не удалось найти данные для повтора.", show_alert=True)
+            return
+        try:
+            request_data = json.loads(task.request_data) if task.request_data else {}
+        except (TypeError, ValueError):
+            await callback.answer("Данные исходной задачи повреждены.", show_alert=True)
+            return
+        source_request = request_data
 
     if _nano_3_hidden_in_ui(request_data.get("img_service", task.model)):
         await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
         return
     user = await get_or_create_user(callback.from_user.id)
-    data = await state.get_data()
+    if not shared_repeat and not _can_open_existing_photo_repeat(task, user.id):
+        await callback.answer("Не удалось открыть повтор.", show_alert=True)
+        return
     state_matches_repeat = data.get("repeat_source_task_id") == task_id
 
     img_service = request_data.get("img_service", task.model or "banana_pro")
     prompt = (
         data.get("repeat_prompt")
         if state_matches_repeat and data.get("repeat_prompt")
-        else _repeat_source_prompt(request_data, task)
+        else _repeat_source_prompt(source_request, task)
     )
     img_ratio = request_data.get("img_ratio", task.aspect_ratio or "1:1")
     if state_matches_repeat:
@@ -3052,7 +3167,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         raw_reference_images = _source_reference_images_from_request(request_data)
     else:
         raw_reference_images = []
-    private_refs, source_feed_gen_id = await _image_repeat_private_context(task, user.id, fresh_repeat=True)
+    private_refs, source_feed_gen_id = ([], None) if shared_repeat else await _image_repeat_private_context(
+        task, user.id, fresh_repeat=True,
+    )
     if generation_has_private_recipe(task):
         # A stale/legacy FSM must not bypass the non-transitive child boundary.
         inherited = {reference_source_identity(ref) for ref in _snapshot_reference_images(
@@ -3105,7 +3222,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             preset_id="new",
             img_flow_step="configure",
             repeat_source_task_id=task_id,
-            repeat_prompt=prompt,
+            repeat_prompt=data.get("repeat_prompt") if shared_repeat else prompt,
             repeat_prompt_hidden=bool(data.get("repeat_prompt_hidden")),
             repeat_unit_cost=unit_cost,
             repeat_original_ref_count=len(raw_reference_images),
@@ -3133,15 +3250,26 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
     if len(reference_images) > _get_max_image_references(img_service):
         await callback.answer("Слишком много референсов для выбранной модели.", show_alert=True)
         return
+    if shared_repeat:
+        error = _image_prompt_precharge_error(img_service, prompt)
+        if error:
+            await callback.answer(error, show_alert=True)
+            return
     is_admin = config.is_admin(callback.from_user.id)
     if unit_cost > 0 and not is_admin:
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
         if not can_afford:
             await callback.answer("Недостаточно бананов для повтора.", show_alert=True)
             return
-        if not await deduct_credits(callback.from_user.id, unit_cost):
-            await callback.answer("Не удалось списать бананы.", show_alert=True)
+    if shared_repeat:
+        from bot.services.telegram_photo_share import claim_photo_repeat_launch
+
+        if not await claim_photo_repeat_launch(str(data.get("photo_repeat_session") or "")):
+            await callback.answer("Не удалось запустить повтор. Если он не начался, откройте ссылку заново.", show_alert=True)
             return
+    if unit_cost > 0 and not is_admin and not await deduct_credits(callback.from_user.id, unit_cost):
+        await callback.answer("Не удалось списать бананы.", show_alert=True)
+        return
 
     callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
     model_label = get_image_model_label(img_service)
@@ -3182,10 +3310,10 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             nsfw_enabled=nsfw_enabled,
             callback_url=callback_url,
             source_feed_gen_id=source_feed_gen_id,
-            parent_generation_id=task.id if source_feed_gen_id or generation_has_private_recipe(task) else None,
+            parent_generation_id=task.id if shared_repeat or source_feed_gen_id or generation_has_private_recipe(task) else None,
             private_repeat_reference_images=private_refs,
-            private_recipe=generation_has_private_recipe(task),
-            action_type="repeat" if source_feed_gen_id or generation_has_private_recipe(task) else None,
+            private_recipe=shared_repeat or generation_has_private_recipe(task),
+            action_type="repeat" if shared_repeat or source_feed_gen_id or generation_has_private_recipe(task) else None,
             on_task_created=notify_local_task_created,
         )
         await progress_message.delete()
@@ -3233,7 +3361,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if photo_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(
@@ -3247,7 +3375,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 prompt,
                 task_id=launch_result["task_id"],
                 model_label=model_label,
-                hidden=bool(source_feed_gen_id or data.get("repeat_prompt_hidden")),
+                hidden=bool(shared_repeat or source_feed_gen_id or data.get("repeat_prompt_hidden")),
             )
         else:
             if unit_cost > 0 and not is_admin:
@@ -3295,6 +3423,9 @@ async def quick_repeat_image_result(callback: types.CallbackQuery, state: FSMCon
         await callback.answer("Эта фото-модель скрыта. Выберите другую модель.", show_alert=True)
         return
     user = await get_or_create_user(callback.from_user.id)
+    if not _can_open_existing_photo_repeat(task, user.id):
+        await callback.answer("Не удалось открыть повтор.", show_alert=True)
+        return
     if generation_has_private_recipe(task):
         restored, error = await _restore_image_task_to_state(
             task, state, include_references=False, repeat_source_task_id=task_id, hide_prompt=True,
@@ -3382,6 +3513,9 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         return
     user = await get_or_create_user(callback.from_user.id)
 
+    if not _can_open_existing_photo_repeat(task, user.id):
+        await callback.answer("Не удалось открыть повтор.", show_alert=True)
+        return
     if generation_has_private_recipe(task):
         restored, error = await _restore_image_task_to_state(
             task, state, include_references=False, repeat_source_task_id=task_id, hide_prompt=True,
@@ -3535,7 +3669,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
                 ),
                 parse_mode="HTML",
                 reply_markup=get_image_result_keyboard(
-                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if await direct_share_available(callback.bot) else None,
+                    saved_url, task_id=launch_result["task_id"], telegram_photo_model=img_service if photo_share_available(callback.bot) else None,
                 ),
             )
             await _send_original_document(
@@ -9466,6 +9600,10 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
     data = await state.get_data()
     if data.get("generation_type") != "image":
         return  # Not for images, let other handlers catch
+
+    if data.get("photo_repeat_link_token"):
+        await handle_repeat_image_prompt_text(message, state)
+        return
 
     prompt, confirmed_no_reference = _extract_no_reference_confirmation(message.text)
     if data.get("img_service") == "seedream_55_layers" and prompt.strip().lower() in {"авто", "auto", "-"}:

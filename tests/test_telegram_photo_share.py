@@ -1,26 +1,14 @@
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from bot.services import telegram_photo_repeat_links as links
 from bot.services import telegram_photo_share as sharing
 from bot.services.referral_service import referral_code_from_start_param
 
-
-@pytest.fixture
-def local_redis(monkeypatch):
-    entries = {}
-    async def put(key, value, ttl_seconds):
-        assert ttl_seconds == 600
-        entries[key] = value
-        return True
-    async def get(key):
-        return entries.get(key)
-    monkeypatch.setattr(sharing.redis_service, "set", put)
-    monkeypatch.setattr(sharing.redis_service, "get", get)
-    monkeypatch.setattr(sharing, "_ready", {})
+REPEAT_TOKEN = "4123" * 8
 
 
 def test_no_hidden_model_or_unmatched_attribution():
@@ -30,20 +18,48 @@ def test_no_hidden_model_or_unmatched_attribution():
 
 
 @pytest.mark.asyncio
-async def test_bot_uses_existing_private_result_photo_only(monkeypatch, local_redis):
+async def test_photo_is_published_to_chosen_channel_with_pink_button_only_after_confirmation(monkeypatch):
     from aiogram import types
 
     from bot.handlers import generation
+    from bot.handlers import telegram_photo_channel_share as channel_share
 
-    task = SimpleNamespace(type="image", model="banana_2", preset_id="")
+    task = SimpleNamespace(
+        id=456, user_id=12, type="image", status="completed", model="banana_2", preset_id="",
+        result_url="https://example.test/output.jpg", request_data='{"prompt":"hidden"}', aspect_ratio="9:16",
+    )
+    issue = AsyncMock(return_value=REPEAT_TOKEN)
+    monkeypatch.setattr(channel_share, "issue_photo_repeat_link", issue)
     owned = AsyncMock(return_value=(task, None))
     monkeypatch.setattr(generation, "_owned_completed_feed_task", owned)
-    monkeypatch.setattr(generation, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="CODE")))
+
+    entries = {}
+    async def put(key, value, ttl_seconds):
+        assert ttl_seconds == 600
+        entries[key] = value
+        return True
+
+    async def get(key):
+        return entries.get(key)
+
+    async def drop(key):
+        return entries.pop(key, None) is not None
+
+    monkeypatch.setattr(sharing.redis_service, "set", put)
+    monkeypatch.setattr(sharing.redis_service, "get", get)
+    monkeypatch.setattr(sharing.redis_service, "delete", drop)
+    claim = AsyncMock(return_value=True)
+    monkeypatch.setattr(sharing, "claim_photo_share_action", claim)
+
     answer = AsyncMock()
     monkeypatch.setattr(types.Message, "answer", answer)
+    private_chat = types.Chat(id=123, type="private")
+    bot_user = types.User(id=9, is_bot=True, first_name="Fixture")
+    owner = types.User(id=123, is_bot=False, first_name="Author")
+    channel_id = -1001234567890
     message = types.Message(
-        message_id=1, date=int(time.time()), chat=types.Chat(id=123, type="private"),
-        from_user=types.User(id=9, is_bot=True, first_name="Fixture"),
+        message_id=1, date=int(time.time()), chat=private_chat,
+        from_user=bot_user,
         photo=[types.PhotoSize(file_id="small", file_unique_id="s", width=128, height=128),
                types.PhotoSize(file_id="original-post-image", file_unique_id="p", width=768, height=768)],
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
@@ -52,29 +68,59 @@ async def test_bot_uses_existing_private_result_photo_only(monkeypatch, local_re
     )
     bot = SimpleNamespace(
         id=9, get_me=AsyncMock(return_value=SimpleNamespace(username="FixtureBot", supports_inline_queries=False)),
-        get_webhook_info=AsyncMock(return_value=SimpleNamespace(url="https://example.test/tg", allowed_updates=["message"])),
+        get_chat_member=AsyncMock(return_value=SimpleNamespace(status="administrator", can_post_messages=True)),
+        get_chat=AsyncMock(return_value=SimpleNamespace(id=channel_id, title="Test channel", type="channel")),
+        send_photo=AsyncMock(),
     )
-    callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=123), bot=bot, data="tps_456", answer=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data="tps_456", answer=AsyncMock())
     await generation.offer_native_photo_share(callback)
-    answer.assert_not_awaited()  # Telegram inline setting has not been enabled.
-    bot.get_me.return_value.supports_inline_queries = True
-    await generation.offer_native_photo_share(callback)
-    answer.assert_not_awaited()  # Wait for the deployed webhook to actually accept inline_query.
-    bot.get_webhook_info.return_value.allowed_updates.append("inline_query")
-    owned.reset_mock()
-    await generation.offer_native_photo_share(callback)
-    button = answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
-    assert button.url is None and button.web_app is None
-    assert button.switch_inline_query_chosen_chat.allow_channel_chats
-    token = button.switch_inline_query_chosen_chat.query.removeprefix("sharephoto ")
-    assert await sharing.peek_photo_intent(123, token) == ("original-post-image", "banana_2", "CODE")
-    assert await sharing.peek_photo_intent(321, token) is None
+    request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
+    assert request.chat_is_channel and request.bot_is_member
     owned.assert_awaited_once_with(callback, "456")
+    issue.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+
+    other = types.User(id=321, is_bot=False, first_name="Other")
     answer.reset_mock()
     await generation.offer_native_photo_share(SimpleNamespace(
-        message=message, from_user=SimpleNamespace(id=321), bot=bot, data="tps_456", answer=AsyncMock(),
+        message=message, from_user=other, bot=bot, data="tps_456", answer=AsyncMock(),
     ))
     answer.assert_not_awaited()
+
+    selection = SimpleNamespace(
+        chat=private_chat, from_user=owner, bot=bot,
+        chat_shared=types.ChatShared(request_id=request.request_id, chat_id=channel_id),
+        answer=AsyncMock(), answer_photo=AsyncMock(),
+    )
+    await channel_share.channel_selected(selection)
+    selection.answer_photo.assert_awaited_once()
+    preview_markup = selection.answer_photo.await_args.kwargs["reply_markup"]
+    button = preview_markup.inline_keyboard[0][0]
+    assert button.text == "Опубликовать" and button.url is None
+    bot.send_photo.assert_not_awaited()
+
+    preview = message.model_copy(update={"reply_markup": preview_markup})
+    confirm = SimpleNamespace(message=preview, from_user=owner, bot=bot, data=button.callback_data, answer=AsyncMock())
+
+    # If publishing rights disappear between preview and confirm, no post is sent.
+    bot.get_chat_member.return_value = SimpleNamespace(status="administrator", can_post_messages=False)
+    await channel_share.publish_photo_channel_post(confirm)
+    bot.send_photo.assert_not_awaited()
+    issue.assert_not_awaited()
+
+    bot.get_chat_member.return_value.can_post_messages = True
+    await channel_share.publish_photo_channel_post(confirm)
+    await channel_share.publish_photo_channel_post(confirm)
+    bot.send_photo.assert_awaited_once()
+    issue.assert_awaited_once_with(456, 12)
+    params = bot.send_photo.await_args.kwargs
+    assert params["photo"] == "original-post-image" and params["chat_id"] == channel_id
+    assert params["caption"] == channel_share.CAPTION and "1. Нажми «Повторить»" in params["caption"]
+    post_button = params["reply_markup"].inline_keyboard[0][0]
+    assert post_button.style == "danger" and "Повторить" in post_button.text
+    assert post_button.url == "https://t.me/FixtureBot?start=sharedphoto_" + REPEAT_TOKEN
+    assert not post_button.callback_data and not post_button.switch_inline_query
+    assert "inline_query" not in generation.router.resolve_used_update_types()
 
 
 def test_result_keyboard_only_offers_share_to_explicit_supported_photo_delivery():
@@ -108,31 +154,6 @@ async def test_clean_repeat_uses_real_lite_model_route_and_no_inherited_inputs(m
     screen.assert_awaited_once_with(callback, state)
 
 
-@pytest.mark.asyncio
-async def test_direct_inline_returns_native_photo_and_repeat_button_only_to_owner(local_redis):
-    from bot.handlers import generation
-    from bot.handlers import telegram_direct_photo_share as direct
-
-    assert "inline_query" in generation.router.resolve_used_update_types()
-    token = await sharing.create_photo_intent(123, "cached-file", "banana_2", "CODE")
-    bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="FixtureBot")))
-    query = SimpleNamespace(query=f"sharephoto {token}", from_user=SimpleNamespace(id=321), bot=bot, answer=AsyncMock())
-    await direct.answer_direct_photo_share(query)
-    query.answer.assert_awaited_once_with(results=[], is_personal=True, cache_time=0)
-    query.from_user.id = 123
-    await direct.answer_direct_photo_share(query)
-    result = query.answer.await_args.kwargs
-    assert result["is_personal"] is True and result["cache_time"] == 0
-    photo = result["results"][0]
-    assert photo.photo_file_id == "cached-file" and photo.caption == "Создано в NEUROMIX"
-    button = photo.reply_markup.inline_keyboard[0][0]
-    assert button.text == "Повторить"
-    assert referral_code_from_start_param(parse_qs(urlparse(button.url).query)["start"][0]) == "CODE"
-    query.query = f"sharephoto {token} trailing"
-    await direct.answer_direct_photo_share(query)
-    assert query.answer.await_args.kwargs["results"] == []
-
-
 def test_webhook_subscription_preserves_explicit_and_default_events():
     wanted = ["message", "callback_query", "inline_query"]
     current = SimpleNamespace(url="https://example.test/tg", allowed_updates=["message", "chat_join_request"])
@@ -146,14 +167,143 @@ def test_webhook_subscription_preserves_explicit_and_default_events():
     assert sharing.photo_inline_webhook_updates(current, wanted) == sorted(wanted)
 
 
+def test_channel_sharing_does_not_depend_on_botfather_inline_setting():
+    assert sharing.photo_share_available(SimpleNamespace(id=9))
+    assert not sharing.photo_share_available(SimpleNamespace())
+
+
 @pytest.mark.asyncio
-async def test_existing_default_webhook_subscription_includes_inline(local_redis):
-    bot = SimpleNamespace(
-        id=9,
-        get_me=AsyncMock(return_value=SimpleNamespace(username="FixtureBot", supports_inline_queries=True)),
-        get_webhook_info=AsyncMock(return_value=SimpleNamespace(url="https://example.test/tg", allowed_updates=[])),
+async def test_exact_photo_link_and_referral_survive_redis_expiry_and_revoke(monkeypatch, tmp_path, caplog):
+    import json
+
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+
+    from bot import database
+    from bot.handlers import common, generation
+    from bot.services import referral_service
+
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "share.sqlite"))
+    await database.init_db()
+    owner = await database.get_or_create_user(123)
+    viewer = await database.get_or_create_user(321)
+    async with database.db_backend.connect() as conn:
+        for i, status in ((1, "completed"), (2, "completed"), (3, "pending")):
+            await conn.execute("""
+                INSERT INTO generation_tasks (id,user_id,task_id,type,preset_id,model,status,result_url,request_data)
+                VALUES (?, ?, ?, 'image', 'new', 'banana_2', ?, ?, ?)
+            """, (i, owner.id, f"img_fixture_{i}", status, f"https://example.test/{i}.jpg",
+                  json.dumps({"img_ratio": "9:16", "img_quality": "4K",
+                              "prompt": f"private author prompt {i}",
+                              "reference_images": ["https://example.test/owner-source.jpg"]})))
+        await conn.commit()
+
+    assert await links.issue_photo_repeat_link(2, viewer.id) is None
+    assert await links.issue_photo_repeat_link(3, owner.id) is None
+    token = await links.issue_photo_repeat_link(2, owner.id)
+    assert token and len(links.START_PREFIX + token) <= 64
+    storage = MemoryStorage()
+    state = FSMContext(storage, StorageKey(bot_id=9, chat_id=321, user_id=321))
+    await state.update_data(unrelated_flow=True)
+    message = SimpleNamespace(
+        text=f"/start {links.START_PREFIX}{token}",
+        chat=SimpleNamespace(type="private"),
+        from_user=SimpleNamespace(id=321, username="fixture"),
+        answer=AsyncMock(),
     )
-    assert await sharing.direct_share_available(bot)
-    bot.get_webhook_info.side_effect = TimeoutError
-    assert not await sharing.direct_share_available(bot, fresh=True)
-    assert not await sharing.direct_share_available(SimpleNamespace(), fresh=True)
+    referral = AsyncMock(return_value=SimpleNamespace(attached=False))
+    monkeypatch.setattr(referral_service, "process_referral_click", referral)
+    monkeypatch.setattr(common, "_sync_telegram_profile", AsyncMock())
+    monkeypatch.setattr(generation, "_resolve_repeat_image_unit_cost", AsyncMock(return_value=11))
+    debit = AsyncMock(return_value=True)
+    monkeypatch.setattr(generation, "deduct_credits", debit)
+    await generation.cmd_start_interrupt(message, state, private_chat_evidence_recorded_for=321)
+    referral.assert_awaited_once_with(321, owner.referral_code, source="start", start_param=owner.referral_code)
+    data = await state.get_data()
+    assert data["repeat_source_task_id"] == "2"
+    assert (data["img_service"], data["img_ratio"], data["img_quality"]) == ("banana_2", "9:16", "4K")
+    assert data["reference_images"] == [] and data["repeat_prompt_hidden"] is True
+    assert "private author prompt" not in repr(data) and "unrelated_flow" not in data
+    text = message.answer.await_args.args[0]
+    assert "Скрыт автором" in text and "private author prompt" not in text and "owner-source" not in text
+    assert token not in caplog.text
+    markup = message.answer.await_args.kwargs["reply_markup"]
+    run_button = next(button for row in markup.inline_keyboard for button in row if button.callback_data == "repeat_run_2")
+    debit.assert_not_awaited()
+
+    # Explicit repeat keeps the exact source's private recipe, never its media.
+    monkeypatch.setattr(sharing, "claim_photo_repeat_launch", AsyncMock(return_value=True))
+    monkeypatch.setattr(generation, "check_can_afford", AsyncMock(return_value=True))
+    launch = AsyncMock(return_value={"status": "queued", "task_id": "img_new"})
+    monkeypatch.setattr(generation, "_start_image_generation_task", launch)
+    progress = SimpleNamespace(delete=AsyncMock())
+    message.answer.return_value = progress
+    callback = SimpleNamespace(
+        data=run_button.callback_data, from_user=message.from_user, message=message, answer=AsyncMock(),
+    )
+    await generation.run_repeat_image_generation(callback, state)
+    launch.assert_awaited_once()
+    values = launch.await_args.kwargs
+    assert values["prompt"] == "private author prompt 2" and values["parent_generation_id"] == 2
+    assert values["private_recipe"] and values["reference_images"] == values["private_repeat_reference_images"] == []
+    debit.assert_awaited_once_with(321, 11)
+    debit.reset_mock()
+    await generation.cmd_start_interrupt(message, state, private_chat_evidence_recorded_for=321)
+
+    # Revocation must also stop a viewer who already opened the screen.
+    assert not await links.revoke_photo_repeat_link(token, 321)
+    assert await links.revoke_photo_repeat_link(token, 123)
+    assert await links.resolve_photo_repeat_link(token) is None
+    callback = SimpleNamespace(data=run_button.callback_data, from_user=message.from_user, answer=AsyncMock())
+    await generation.run_repeat_image_generation(callback, state)
+    callback.answer.assert_awaited_once_with(links.UNAVAILABLE, show_alert=True)
+    debit.assert_not_awaited()
+    referral.reset_mock()
+    await generation.cmd_start_interrupt(message, state, private_chat_evidence_recorded_for=321)
+    message.answer.assert_awaited_with(links.UNAVAILABLE)
+    referral.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_photo_repeat_launch_claim_is_single_use(monkeypatch):
+    client = SimpleNamespace(set=AsyncMock(side_effect=[True, None]))
+    monkeypatch.setattr(sharing.redis_service, "get_client", AsyncMock(return_value=client))
+    assert await sharing.claim_photo_repeat_launch(REPEAT_TOKEN)
+    assert not await sharing.claim_photo_repeat_launch(REPEAT_TOKEN)
+    assert client.set.await_args.kwargs == {"nx": True, "ex": 3600}
+
+
+@pytest.mark.asyncio
+async def test_quick_confirmation_has_a_distinct_route_from_the_repeat_form():
+    from bot.handlers import generation
+
+    handlers = generation.router.callback_query.handlers
+    form = next(h for h in handlers if h.callback is generation.run_repeat_image_generation)
+    quick = next(h for h in handlers if h.callback is generation.quick_repeat_image_confirm)
+    regular = SimpleNamespace(data="repeat_run_42")
+    confirmation = SimpleNamespace(data="repeat_run_confirm_42")
+    assert (await form.check(regular))[0]
+    assert not (await form.check(confirmation))[0]
+    assert (await quick.check(confirmation))[0]
+
+
+@pytest.mark.asyncio
+async def test_unpublished_foreign_result_is_not_billable_from_the_legacy_confirmation(monkeypatch):
+    from bot.handlers import generation
+
+    task = SimpleNamespace(
+        id=42, type="image", user_id=8, model="banana_pro", request_data="{}", is_public_feed=False,
+    )
+    monkeypatch.setattr(generation, "_resolve_repeat_image_task", AsyncMock(return_value=("fixture", task)))
+    monkeypatch.setattr(generation, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(id=7)))
+    debit = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(generation, "deduct_credits", debit)
+    monkeypatch.setattr(generation, "_start_image_generation_task", submit)
+    callback = SimpleNamespace(
+        data="repeat_run_confirm_fixture", from_user=SimpleNamespace(id=101), answer=AsyncMock(),
+    )
+    await generation.quick_repeat_image_confirm(callback, SimpleNamespace())
+    callback.answer.assert_awaited_once_with("Не удалось открыть повтор.", show_alert=True)
+    debit.assert_not_awaited()
+    submit.assert_not_awaited()

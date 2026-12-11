@@ -264,6 +264,7 @@ async def test_telegram_repeat_confirmation_debits_actor_price(
 
     task = SimpleNamespace(
         id=42, type="image", user_id=8, model="banana_pro", cost=1.0,
+        status="completed", is_public_feed=True,
         aspect_ratio="1:1", prompt="Synthetic scene",
         request_data=json.dumps({"img_service": "banana_pro", "img_quality": "2K"}),
     )
