@@ -147,6 +147,32 @@ async def _exercise_publication(monkeypatch):
     )
     assert (await choices.published_path(*identity)).is_file()
     assert await personalization.get_repeat_fields(source_id) == fields
+    from bot.services import media_input_utils, wan3_prime_repeat as repeat, wan3_prime_trends as trends
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
+
+    monkeypatch.setattr(trends, "_prepare_published_media", AsyncMock())
+    monkeypatch.setattr(repeat, "ensure_repeat_model_available", lambda *_: None)
+    monkeypatch.setattr(media_input_utils, "_static_upload_hosts", lambda: {"miniapp.test"})
+    admin = Wan3PrimeActor(owner.id, 991701, is_admin=True)
+    viewer_row = await database.get_or_create_user(991702)
+    viewer = Wan3PrimeActor(viewer_row.id, 991702, is_admin=False)
+    trend = await trends.publish_trend(
+        admin, task_id="happywan-choice-fixture", title="Одежда", description="",
+        replacement_keys=["image:0", "image:1"],
+    )
+    plan = repeat.public_plan(await trends.get_trend_plan(viewer, trend["trend_id"]))
+    assert [slot["binding"] for slot in plan["slots"]] == ["upload", "choice"]
+    assert plan["repeat_user_fields"][0]["allow_custom_image"] is True
+    assert "private instructions" not in repr(plan) and "/coat.jpg" not in repr(plan)
+    own = "https://miniapp.test/uploads/refs/image/991702/own.jpg"
+    first = "https://miniapp.test/uploads/refs/image/991702/first.jpg"
+    body = {"model": "happywan", "trend_id": trend["trend_id"], "repeat_plan_hash": plan["repeat_plan_hash"],
+            "repeat_user_values": {"clothes": f"upload:{own}"}, "repeat_replacements": {"image:0": first}}
+    resolved, _, context, _ = await repeat.compile_repeat(viewer, body, object())
+    assert resolved["reference_image_urls"] == [first, own]
+    async with choices.db_backend.connect() as verify:
+        verify.row_factory = choices.db_backend.Row
+        await repeat.verify_repeat_in_transaction(verify, context)
     next_draft = await choices.stage_choice(_photo(), actor_telegram_id=991701)
     new = await choices.prepare_author_choices(
         [{**raw[0], "image_choices": [{"id": "coat", "label": "Новая куртка", "image_url": next_draft}]}],
@@ -199,6 +225,10 @@ async def _exercise_publication(monkeypatch):
         await repeat.verify_repeat_in_transaction(conn, launch_context)  # actual pre-reserve guard
     assert await choices.all_choices_still_published({identity})
     assert await publication_scope_compat.remove_publication(source_id, owner.id)
+    async with choices.db_backend.connect() as verify:
+        verify.row_factory = choices.db_backend.Row
+        with pytest.raises(ValueError, match="Параметры тренда изменились"):
+            await repeat.verify_repeat_in_transaction(verify, context)
     async with choices.db_backend.connect() as conn:
         conn.row_factory = choices.db_backend.Row
         with pytest.raises(ValueError, match="отозвано"):
