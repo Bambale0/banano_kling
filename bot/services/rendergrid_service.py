@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import mimetypes
 import os
@@ -12,10 +13,14 @@ from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 import aiohttp
+from PIL import Image, ImageOps
 
 from bot.services.media_input_utils import resolve_local_upload_path
 
 DEFAULT_RENDERGRID_BASE_URL = "https://api.rendergrid.io/api/public/v1"
+# RenderGrid's documented limit applies per reference, including URL inputs.
+MAX_REFERENCE_BYTES = 25 * 1024 * 1024
+REFERENCE_LONG_EDGE = 4096
 MIN_CREATION_POLL_INTERVAL_SECONDS = 5.0
 TERMINAL_CREATION_STATUSES = frozenset({"completed", "failed"})
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -238,15 +243,38 @@ class RenderGridClient:
             raise last_error
         raise RenderGridError("RenderGrid request failed")
 
+    @staticmethod
+    def _read_reference(path: Path) -> tuple[bytes, str, str]:
+        with path.open("rb") as source:
+            data = source.read(MAX_REFERENCE_BYTES + 1)
+        if len(data) <= MAX_REFERENCE_BYTES:
+            return data, path.name, mimetypes.guess_type(path.name)[0] or "image/png"
+
+        try:
+            with Image.open(path) as original:
+                image = ImageOps.exif_transpose(original)
+                image.thumbnail((REFERENCE_LONG_EDGE, REFERENCE_LONG_EDGE), Image.Resampling.LANCZOS)
+                mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+                with io.BytesIO() as output:
+                    image.convert(mode).save(output, "WEBP", quality=90)
+                    data = output.getvalue()
+                if len(data) <= MAX_REFERENCE_BYTES:
+                    return data, path.with_suffix(".webp").name, "image/webp"
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise RenderGridError(
+                "File exceeds the maximum allowed size", status=400, code="ERR_INVALID_REQUEST",
+            ) from exc
+        raise RenderGridError(
+            "File exceeds the maximum allowed size", status=400, code="ERR_INVALID_REQUEST",
+        )
+
     async def _upload_local_reference(self, source: str) -> str | None:
-        local_path = resolve_local_upload_path(source)
+        local_path = await asyncio.to_thread(resolve_local_upload_path, source)
         if not local_path:
             return None
 
         try:
-            file_bytes = await asyncio.to_thread(Path(local_path).read_bytes)
-            filename = os.path.basename(local_path) or "reference.png"
-            content_type = mimetypes.guess_type(filename)[0] or "image/png"
+            file_bytes, filename, content_type = await asyncio.to_thread(self._read_reference, Path(local_path))
             form = aiohttp.FormData()
             form.add_field(
                 "file",

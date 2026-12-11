@@ -53,3 +53,22 @@ async def test_slow_video_storage_allows_other_miniapp_requests(monkeypatch):
             response = await asyncio.wait_for(upload, timeout=3)
         assert response.status == 200, await response.text()
         assert (await response.json())["url"] == "/uploads/test.mp4"
+
+
+@pytest.mark.asyncio
+async def test_multipart_failure_logs_reason_and_upload_id_without_body(caplog):
+    app = web.Application()
+    app.router.add_post("/mini-app/api/upload", miniapp.miniapp_upload)
+    upload_id = "a" * 32
+
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            f"/mini-app/api/upload?upload_id={upload_id}",
+            data=b"private fixture content",
+            headers={"Content-Type": "multipart/form-data; boundary=fixture"},
+        )
+        assert response.status == 400
+        assert (await response.json())["code"] == "invalid_multipart"
+
+    assert f"upload_id={upload_id} code=invalid_multipart reason=missing_start_boundary" in caplog.text
+    assert "private fixture content" not in caplog.text

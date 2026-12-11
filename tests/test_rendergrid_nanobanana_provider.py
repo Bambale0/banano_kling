@@ -320,3 +320,43 @@ def test_rendergrid_status_poll_respects_provider_minimum_interval():
     assert second["status"] == "pending"
     assert second["poll_throttled"] is True
     provider.client.get_creation.assert_awaited_once_with("creation-throttled")
+
+
+def test_rendergrid_oversized_reference_is_a_terminal_input_error():
+    provider = _provider("nano-banana-pro")
+    provider.client.generate_image = AsyncMock(
+        side_effect=RenderGridProviderError(
+            "File exceeds the maximum allowed size", status=400, code="ERR_INVALID_REQUEST"
+        )
+    )
+
+    result = asyncio.run(
+        provider.generate_image("Portrait", "1:1", "2K", ["https://cdn.example/ref.jpg"], "png")
+    )
+
+    assert result["error_code"] == "reference_too_large"
+    assert result["retryable"] is False
+    provider.client.generate_image.assert_awaited_once()
+
+
+def test_rendergrid_compresses_oversized_local_reference_without_changing_original(tmp_path, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from bot.services import rendergrid_service
+
+    reference = tmp_path / "large.png"
+    Image.effect_noise((320, 160), 100).convert("RGBA").save(reference)
+    original = reference.read_bytes()
+    monkeypatch.setattr(rendergrid_service, "MAX_REFERENCE_BYTES", len(original) - 1)
+    monkeypatch.setattr(rendergrid_service, "REFERENCE_LONG_EDGE", 160)
+
+    payload, filename, content_type = rendergrid_service.RenderGridClient._read_reference(reference)
+
+    assert len(payload) < len(original)
+    assert filename == "large.webp"
+    assert content_type == "image/webp"
+    with Image.open(io.BytesIO(payload)) as compressed:
+        assert compressed.size == (160, 80)
+    assert reference.read_bytes() == original

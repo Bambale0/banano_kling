@@ -901,7 +901,17 @@ async def _run_image_trend(
         )
         if launch_result["status"] == "failed":
             if debited:
+                debited = False
                 await add_credits(telegram_id, cost)
+            if launch_result.get("error_code") == "reference_too_large":
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "code": "reference_too_large",
+                        "error": "Один из референсов слишком большой. Попробуйте загрузить фото меньшего размера.",
+                    },
+                    status=422,
+                )
             return web.json_response(
                 {
                     "ok": False,

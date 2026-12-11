@@ -3978,7 +3978,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
     stage_started = {"body": started_at}
     response = None
     try:
-        response = await _miniapp_upload(request, content_type, stage_started)
+        response = await _miniapp_upload(request, content_type, stage_started, upload_id=upload_id)
         return response
     finally:
         finished_at = time.monotonic()
@@ -3998,7 +3998,7 @@ async def miniapp_upload(request: web.Request) -> web.Response:
 
 
 async def _miniapp_upload(
-    request: web.Request, request_content_type: str, stage_started: dict[str, float]
+    request: web.Request, request_content_type: str, stage_started: dict[str, float], *, upload_id: str
 ) -> web.Response:
     try:
         upload = None
@@ -4025,7 +4025,18 @@ async def _miniapp_upload(
                 response = _miniapp_expected_error_response(exc)
                 if response is None or response.status != 400:
                     raise
-                logger.warning("Mini App upload rejected: code=invalid_multipart")
+                message = str(exc)
+                if "Could not find starting boundary" in message:
+                    reason = "missing_start_boundary"
+                elif "Invalid boundary" in message or "boundary" in message.lower():
+                    reason = "invalid_boundary"
+                else:
+                    reason = "multipart_parse_error"
+                logger.warning(
+                    "Mini App upload rejected: upload_id=%s code=invalid_multipart reason=%s",
+                    upload_id,
+                    reason,
+                )
                 return web.json_response(
                     {
                         "ok": False,
