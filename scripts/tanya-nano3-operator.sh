@@ -25,9 +25,9 @@ mapfile -t running < <(docker ps -q)
 [[ "${#running[@]}" -ge 1 ]] || exit 1
 mounts="$(docker inspect --format '{"Name":{{json .Name}},"Mounts":{{json .Mounts}}}' "${running[@]}" | jq -sc .)"
 jq -e --arg src "$data_dir" '
-  map(. as $c | .Mounts[]? | select(.RW and
-    (.Source == $src or ($src | startswith(.Source + "/")) or (.Source | startswith($src + "/"))))
-    | {name: $c.Name, source: .Source, dest: .Destination})
+  map(. as $c | .Mounts[]? | . as $m | select($m.RW and
+    ($m.Source == $src or ($src | startswith($m.Source + "/")) or ($m.Source | startswith($src + "/"))))
+    | {name: $c.Name, source: $m.Source, dest: $m.Destination})
   == [{"name":"/banano-kling-bot","source":$src,"dest":"/app/data"}]
 ' <<<"$mounts" >/dev/null
 
