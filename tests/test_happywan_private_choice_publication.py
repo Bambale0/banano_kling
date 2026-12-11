@@ -238,6 +238,7 @@ async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membersh
                                                         "https://example.test/private-coat.jpg"]}}
     fields = [{
         "key": "clothes", "label": "Одежда", "type": "text", "required": True, "image_slot_index": 1,
+        "allow_custom_image": False,
         "image_choices": [{"id": "coat", "label": "Пальто", "image_url": returned}],
     }]
     monkeypatch.setattr(database, "get_profile_generation_card", AsyncMock(return_value={"id": 45}))
@@ -259,6 +260,22 @@ async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membersh
     wire = build_request(model="happywan/video", scenario="reference", prompt=effective["prompt"],
                          images=effective["reference_image_urls"])["input"]
     assert wire["reference_image_urls"] == [viewer_image, returned]
+
+    from bot.services import media_input_utils
+
+    monkeypatch.setattr(media_input_utils, "_static_upload_hosts", lambda: {"miniapp.test"})
+    assert plan["repeat_user_fields"][0]["allow_custom_image"] is True
+    assert fields[0]["allow_custom_image"] is False
+    own = "https://miniapp.test/uploads/refs/image/22/viewer.jpg"
+    custom = {**body, "repeat_user_values": {"clothes": f"upload:{own}"}}
+    effective, _, custom_context, _ = await repeat.compile_repeat(actor, custom, object())
+    assert effective["reference_image_urls"] == [viewer_image, own]
+    assert custom_context["personalization_hash"] == context["personalization_hash"]
+    with pytest.raises(ValueError, match="Загрузите своё изображение"):
+        await repeat.compile_repeat(
+            actor, {**body, "repeat_user_values": {"clothes": "upload:https://miniapp.test/uploads/refs/image/11/author.jpg"}},
+            object(),
+        )
     fields[0]["image_choices"][0]["label"] = "Новый вариант"
     with pytest.raises(ValueError, match="Разрешение изменилось"):
         await repeat.compile_repeat(actor, body, object())

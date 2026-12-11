@@ -184,7 +184,10 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
                 plan["source_hash"] = plan["hash"]
                 plan["personalization_hash"] = publication_hash
                 plan["hash"] = hashlib.sha256(f"{plan['hash']}:{publication_hash}".encode()).hexdigest()
-            fields = photo_fields
+            # A viewer can supply their own upload for a replaceable photo slot.
+            # This does not grant access to any author media. Preserve the hash
+            # of the actual stored fields for the final publication recheck.
+            fields = [{**field, "allow_custom_image": True} for field in photo_fields]
         if fields:
             from bot.repeat_personalization import assign_catalog_image_slots
 
