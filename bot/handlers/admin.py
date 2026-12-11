@@ -1090,7 +1090,13 @@ def _admin_image_prices_keyboard() -> types.InlineKeyboardMarkup:
                 callback_data=f"admin_price_image_{key}",
             )
         )
+    nb3_enabled = _read_price_config().get("nano_banana_3", {}).get("enabled") is True
+    nb3_control = types.InlineKeyboardButton(
+        text=("⛔ Выключить Nano Banana 3" if nb3_enabled else "⏸ Nano Banana 3 выключена"),
+        callback_data=("admin_nb3_toggle" if nb3_enabled else "admin_prices_images"),
+    )
     rows = _chunk_buttons(buttons) + [
+        [nb3_control],
         [types.InlineKeyboardButton(text="🔙 К разделам", callback_data="admin_prices")]
     ]
     return types.InlineKeyboardMarkup(inline_keyboard=rows)
@@ -3340,40 +3346,32 @@ async def admin_prices_images(callback: types.CallbackQuery):
 
 @router.callback_query(F.data == "admin_nb3_toggle")
 async def admin_nb3_toggle(callback: types.CallbackQuery):
+    """Emergency selective disable; this control can never enable the model."""
     if not is_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа")
         return
-    from bot.services.nano_banana_3_settings import image_ui_enabled, quality_prices
-    from bot.services.neironych_nano_banana_admin_service import NanoLabError
-    from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
 
-    if not image_ui_enabled():
-        await callback.answer("Модель скрыта в интерфейсе.", show_alert=True)
-        return
     price_config = _read_price_config()
-    enabled = price_config.get("nano_banana_3", {}).get("enabled") is True
-    if not enabled:
-        try:
-            quality_prices()
-            if "nano-banana-3" not in await asyncio.wait_for(
-                nano_banana_3_provider.api.available_models(), timeout=10,
-            ):
-                raise ValueError("model unavailable")
-        except (NanoLabError, TimeoutError, ValueError, TypeError):
-            await callback.answer("Задайте все три цены и убедитесь, что модель доступна.", show_alert=True)
-            return
-    # Re-read after the network boundary to avoid overwriting unrelated edits.
-    price_config = _read_price_config()
-    current = price_config.get("nano_banana_3", {}).get("enabled") is True
-    if current != enabled:
-        await callback.answer("Настройки изменились. Откройте раздел снова.", show_alert=True)
+    gate = price_config.get("nano_banana_3", {})
+    if gate.get("enabled") is not True:
+        await callback.answer("Nano Banana 3 уже выключена.", show_alert=True)
+        await admin_prices_images(callback)
         return
-    price_config.setdefault("nano_banana_3", {})["enabled"] = not enabled
+
+    # Re-read immediately before the write to avoid overwriting unrelated edits.
+    price_config = _read_price_config()
+    gate = price_config.get("nano_banana_3", {})
+    if gate.get("enabled") is not True:
+        await callback.answer("Настройки уже изменились. Модель выключена.", show_alert=True)
+        await admin_prices_images(callback)
+        return
+    gate["enabled"] = False
     if not preset_manager.update_price_config(price_config):
-        await callback.answer("Не удалось сохранить настройки.", show_alert=True)
+        await callback.answer("Не удалось выключить Nano Banana 3.", show_alert=True)
         return
-    logger.info("nano_banana_3_availability actor=%s enabled=%s", callback.from_user.id, not enabled)
-    await callback.answer("Настройки сохранены")
+
+    logger.warning("nano_banana_3_emergency_disabled actor=%s", callback.from_user.id)
+    await callback.answer("Nano Banana 3 выключена для пользователей.", show_alert=True)
     await admin_prices_images(callback)
 
 

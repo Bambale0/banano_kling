@@ -107,13 +107,19 @@ async def test_hidden_admin_price_controls_and_stale_callbacks_preserve_rates(mo
 
     monkeypatch.setattr(admin, "is_admin", lambda actor: True)
     monkeypatch.setattr(banana_resolution_pricing_compat, "_admin_module", admin)
-    monkeypatch.setattr(admin, "_read_price_config", lambda: pytest.fail("hidden toggle read config"))
-    for markup in (
-        admin._admin_image_prices_keyboard(),
-        banana_resolution_pricing_compat._patched_image_prices_keyboard(),
-    ):
-        callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
-        assert "admin_nb3_toggle" not in callbacks
+    current = {"nano_banana_3": {"enabled": True}, "costs_reference": {"image_models": {}}}
+    writes = []
+    monkeypatch.setattr(admin, "_read_price_config", lambda: __import__("copy").deepcopy(current))
+    monkeypatch.setattr(admin.preset_manager, "get_price_config", lambda: __import__("copy").deepcopy(current))
+    monkeypatch.setattr(admin.preset_manager, "update_price_config", lambda value: writes.append(value) or True)
+    monkeypatch.setattr(admin, "admin_prices_images", AsyncMock())
+    admin_markup = admin._admin_image_prices_keyboard()
+    compat_markup = banana_resolution_pricing_compat._patched_image_prices_keyboard()
+    admin_callbacks = {btn.callback_data for row in admin_markup.inline_keyboard for btn in row}
+    compat_callbacks = {btn.callback_data for row in compat_markup.inline_keyboard for btn in row}
+    assert "admin_nb3_toggle" in admin_callbacks
+    assert "admin_nb3_toggle" in compat_callbacks
+    for callbacks in (admin_callbacks, compat_callbacks):
         assert not any(value.startswith("admin_price_image_banana_3_") for value in callbacks)
     assert creator_tariff_admin._editable_qualities({
         "required_qualities": {},
@@ -125,11 +131,13 @@ async def test_hidden_admin_price_controls_and_stale_callbacks_preserve_rates(mo
     response = AsyncMock()
     callback = SimpleNamespace(
         from_user=SimpleNamespace(id=1), data="admin_price_image_banana_3_4k", answer=response,
+        message=SimpleNamespace(edit_text=AsyncMock()),
     )
     state = AsyncMock()
     await admin.admin_price_image(callback, state)
     await admin.admin_nb3_toggle(callback)
     assert response.await_count == 2
+    assert writes == [{"nano_banana_3": {"enabled": False}, "costs_reference": {"image_models": {}}}]
     state.set_state.assert_not_awaited()
     state.get_data.return_value = {"price_target": "image", "price_key": "banana_3_4k"}
     await admin.admin_process_price_value(
@@ -340,7 +348,8 @@ async def test_admin_and_creator_price_pages_render_without_hidden_nano3_control
     buttons = edit.await_args.kwargs["reply_markup"].inline_keyboard
     assert "Цены на фото" in html
     assert "Nano Banana 3" not in html
-    assert all("Nano Banana 3" not in button.text for row in buttons for button in row)
+    assert sum("Nano Banana 3 выключена" in button.text for row in buttons for button in row) == 1
+    assert all(not button.text.startswith("Nano Banana 3 ·") for row in buttons for button in row)
     assert any("Nano Banana Pro / 2.1" in button.text for row in buttons for button in row)
 
     monkeypatch.setattr(creator_tariff_admin, "_raw_tariff", dict)

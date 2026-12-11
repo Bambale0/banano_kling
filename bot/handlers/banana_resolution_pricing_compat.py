@@ -140,11 +140,12 @@ def _patched_image_prices_keyboard() -> types.InlineKeyboardMarkup:
                 text=f"Nano Banana 3 · {quality} • {price_label}",
                 callback_data=f"admin_price_image_{key}",
             ))
-        enabled = preset_manager.get_price_config().get("nano_banana_3", {}).get("enabled") is True
-        buttons.append(types.InlineKeyboardButton(
-            text="Выключить Nano Banana 3" if enabled else "Включить Nano Banana 3",
-            callback_data="admin_nb3_toggle",
-        ))
+    read_config = getattr(_admin_module, "_read_price_config", preset_manager.get_price_config)
+    enabled = read_config().get("nano_banana_3", {}).get("enabled") is True
+    buttons.append(types.InlineKeyboardButton(
+        text="⛔ Выключить Nano Banana 3" if enabled else "⏸ Nano Banana 3 выключена",
+        callback_data="admin_nb3_toggle" if enabled else "admin_prices_images",
+    ))
     for key, value in image_models.items():
         if key in (*_BANANA_MODEL_KEYS, "seedream_5_pro", *QUALITY_PRICE_KEYS.values()):
             continue

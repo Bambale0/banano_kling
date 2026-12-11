@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import math
 
+from bot.services.nano_banana_3_contract import MODEL, QUALITY_PRICE_KEYS
 from bot.services.preset_manager import preset_manager
 
-MODEL = "banana_3"
-QUALITY_PRICE_KEYS = {"1K": "banana_3_1k", "2K": "banana_3_2k", "4K": "banana_3_4k"}
 _HIDDEN_FROM_UI = frozenset({MODEL})
 
 

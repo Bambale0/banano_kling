@@ -6258,11 +6258,20 @@ async def main():
             config.WEBHOOK_BIND_HOST,
             config.WEBHOOK_PORT,
         )
+        operator_publisher = None
         await on_startup(bot, dispatcher=dp)
+        try:
+            from bot.services.nano_banana_3_operator import start_nano3_operator_publisher
+
+            operator_publisher = await start_nano3_operator_publisher()
+        except Exception:
+            logger.exception("Nano Banana 3 container operator publisher unavailable")
         try:
             # Держим бота запущенным
             await asyncio.Event().wait()
         finally:
+            if operator_publisher is not None:
+                await operator_publisher.close()
             await on_shutdown(bot)
             await runner.cleanup()
     else:
