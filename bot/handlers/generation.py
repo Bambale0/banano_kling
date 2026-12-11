@@ -3114,7 +3114,7 @@ async def repeat_image_show_changes_hint(callback: types.CallbackQuery, state: F
     await callback.answer("Жду новый prompt")
 
 
-@router.callback_query(F.data.startswith("repeat_run_"))
+@router.callback_query(F.data.startswith("repeat_run_") & ~F.data.startswith("repeat_run_confirm_"))
 async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMContext):
     """Launches repeat generation after explicit user confirmation."""
     task_id = callback.data.replace("repeat_run_", "", 1)

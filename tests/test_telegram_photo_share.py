@@ -271,3 +271,39 @@ async def test_photo_repeat_launch_claim_is_single_use(monkeypatch):
     assert await sharing.claim_photo_repeat_launch(REPEAT_TOKEN)
     assert not await sharing.claim_photo_repeat_launch(REPEAT_TOKEN)
     assert client.set.await_args.kwargs == {"nx": True, "ex": 3600}
+
+
+@pytest.mark.asyncio
+async def test_quick_confirmation_has_a_distinct_route_from_the_repeat_form():
+    from bot.handlers import generation
+
+    handlers = generation.router.callback_query.handlers
+    form = next(h for h in handlers if h.callback is generation.run_repeat_image_generation)
+    quick = next(h for h in handlers if h.callback is generation.quick_repeat_image_confirm)
+    regular = SimpleNamespace(data="repeat_run_42")
+    confirmation = SimpleNamespace(data="repeat_run_confirm_42")
+    assert (await form.check(regular))[0]
+    assert not (await form.check(confirmation))[0]
+    assert (await quick.check(confirmation))[0]
+
+
+@pytest.mark.asyncio
+async def test_unpublished_foreign_result_is_not_billable_from_the_legacy_confirmation(monkeypatch):
+    from bot.handlers import generation
+
+    task = SimpleNamespace(
+        id=42, type="image", user_id=8, model="banana_pro", request_data="{}", is_public_feed=False,
+    )
+    monkeypatch.setattr(generation, "_resolve_repeat_image_task", AsyncMock(return_value=("fixture", task)))
+    monkeypatch.setattr(generation, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(id=7)))
+    debit = AsyncMock()
+    submit = AsyncMock()
+    monkeypatch.setattr(generation, "deduct_credits", debit)
+    monkeypatch.setattr(generation, "_start_image_generation_task", submit)
+    callback = SimpleNamespace(
+        data="repeat_run_confirm_fixture", from_user=SimpleNamespace(id=101), answer=AsyncMock(),
+    )
+    await generation.quick_repeat_image_confirm(callback, SimpleNamespace())
+    callback.answer.assert_awaited_once_with("Не удалось открыть повтор.", show_alert=True)
+    debit.assert_not_awaited()
+    submit.assert_not_awaited()

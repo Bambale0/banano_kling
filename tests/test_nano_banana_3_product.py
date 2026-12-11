@@ -201,7 +201,8 @@ async def test_stale_telegram_repeat_actions_are_rejected_before_billing(monkeyp
         ("repeat_run_confirm_", generation.quick_repeat_image_confirm),
     ):
         reply = AsyncMock()
-        await handler(SimpleNamespace(data=prefix + "task", answer=reply), AsyncMock())
+        state = SimpleNamespace(get_data=AsyncMock(return_value={}))
+        await handler(SimpleNamespace(data=prefix + "task", answer=reply), state)
         reply.assert_awaited_once()
         assert "скрыта" in reply.await_args.args[0]
     wallet.assert_not_awaited()
