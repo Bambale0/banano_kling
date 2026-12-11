@@ -235,3 +235,59 @@ async def test_happywan_trend_persists_owned_media_and_public_repeat_load_is_rea
     async with database.db_backend.connect(database.DATABASE_PATH) as db:
         tasks = await (await db.execute('SELECT COUNT(*) FROM generation_tasks')).fetchone()
     assert tasks[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path):
+    import io
+
+    from bot.services import happywan_repeat_choices as choices, media_input_utils, wan3_prime_repeat as repeat
+
+    admin, kwargs = await setup_publication(monkeypatch, tmp_path, 'happywan')
+    monkeypatch.setattr(choices, '_ROOT', tmp_path / 'private-options')
+    monkeypatch.setattr(repeat, 'ensure_repeat_model_available', lambda *_: None)
+    monkeypatch.setattr(media_input_utils, '_static_upload_hosts', lambda: {'miniapp.test'})
+    image = io.BytesIO()
+    Image.new('RGB', (320, 320), 'red').save(image, 'PNG')
+    viewer_row = await database.get_or_create_user(818181)
+    viewer = Wan3PrimeActor(viewer_row.id, viewer_row.telegram_id, is_admin=False)
+    foreign = await choices.stage_choice(image.getvalue(), actor_telegram_id=viewer.telegram_id)
+    settings = kwargs['settings']
+    settings['wan3_replacement_keys'] = ['image:0', 'image:1']
+    group = {'key': 'clothes', 'label': 'Одежда', 'image_slot_index': 1,
+             'image_choices': [{'id': 'coat', 'label': 'Пальто', 'image_url': foreign}]}
+    settings['happywan_repeat_fields'] = [group]
+    with pytest.raises(ValueError, match='своего аккаунта'):
+        await publish_manual_trend(admin, **kwargs)
+    async with database.db_backend.connect() as conn:
+        assert (await (await conn.execute('SELECT COUNT(*) FROM user_prompts')).fetchone())[0] == 0
+    draft = await choices.stage_choice(image.getvalue(), actor_telegram_id=admin.telegram_id)
+    group['image_choices'][0]['image_url'] = draft
+    proposed = choices.choice_url(-1, draft.split(':')[1])
+    assert await choices.published_path(*choices.choice_identity(proposed)) is None
+    created = await publish_manual_trend(admin, **kwargs)
+    assert (await publish_manual_trend(admin, **kwargs))['trend_id'] == created['trend_id']
+    public = public_plan(await get_trend_plan(viewer, created['trend_id']))
+    assert [slot['binding'] for slot in public['slots']] == ['upload', 'choice']
+    assert public['repeat_user_fields'][0]['allow_custom_image'] is True
+    assert 'PRIVATE' not in repr(public) and 'input-' not in repr(public) and draft not in repr(public)
+    url = public['repeat_user_fields'][0]['image_choices'][0]['image_url']
+    identity = choices.choice_identity(url)
+    assert identity[0] == -created['trend_id']
+    assert (await choices.published_path(*identity)).is_file()
+    first = 'https://miniapp.test/uploads/refs/image/818181/first.jpg'
+    own = 'https://miniapp.test/uploads/refs/image/818181/own.jpg'
+    request = {**public['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': public['repeat_plan_hash'],
+               'repeat_replacements': {'image:0': first}, 'repeat_user_values': {'clothes': 'coat'}}
+    effective, _, context, _ = await compile_repeat(viewer, request, wan3_prime_probe)
+    assert effective['reference_image_urls'] == [first, url]
+    request['repeat_user_values']['clothes'] = f'upload:{own}'
+    active_context = context
+    effective, _, _, _ = await compile_repeat(viewer, request, wan3_prime_probe)
+    assert effective['reference_image_urls'] == [first, own]
+    await database.deactivate_prompt(created['trend_id'], author_id=admin.user_id)
+    assert await choices.published_path(*identity) is None
+    async with database.db_backend.connect() as conn:
+        conn.row_factory = database.db_backend.Row
+        with pytest.raises(Wan3PrimeValidationError):
+            await repeat.verify_repeat_in_transaction(conn, active_context)
