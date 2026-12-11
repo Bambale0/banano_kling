@@ -160,6 +160,14 @@ CREATE INDEX IF NOT EXISTS idx_generation_tasks_profile ON generation_tasks(user
 CREATE INDEX IF NOT EXISTS idx_generation_tasks_source_feed ON generation_tasks(source_feed_gen_id);
 CREATE INDEX IF NOT EXISTS idx_generation_tasks_parent_status ON generation_tasks(parent_generation_id, status);
 
+CREATE TABLE IF NOT EXISTS telegram_photo_repeat_links (
+    token_digest TEXT PRIMARY KEY NOT NULL,
+    generation_id BIGINT NOT NULL REFERENCES generation_tasks(id) ON DELETE CASCADE,
+    owner_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_photo_repeat_generation ON telegram_photo_repeat_links(generation_id);
+CREATE INDEX IF NOT EXISTS idx_photo_repeat_owner ON telegram_photo_repeat_links(owner_id);
+
 -- ============================================================
 -- GENERATION HISTORY
 -- ============================================================

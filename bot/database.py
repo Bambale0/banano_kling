@@ -1139,6 +1139,9 @@ async def init_db():
                 FOREIGN KEY (user_id) REFERENCES users (id)
             )
         """)
+        from bot.services.telegram_photo_repeat_links import init_photo_repeat_links
+
+        await init_photo_repeat_links(db)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS generation_repeat_personalization (
                 generation_id BIGINT PRIMARY KEY,

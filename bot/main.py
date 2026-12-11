@@ -41,7 +41,7 @@ import aiohttp
 
 from bot import db as db_backend
 from bot.config import config
-from bot.services.telegram_photo_share import direct_share_available, photo_inline_webhook_updates
+from bot.services.telegram_photo_share import photo_share_available, photo_inline_webhook_updates
 from bot.services.telegram_video_geometry import telegram_video_geometry
 from bot.services.kie_webhook_verification import serialize_kie_callback
 from bot.services.delivery_state import (
@@ -1829,7 +1829,7 @@ async def _send_polled_nexus_image_result(
     photo_keyboard = get_image_result_keyboard(
         persisted_url,
         task_id=_task_callback_id(task, task_lookup_id),
-        telegram_photo_model=(task.model or task.preset_id) if await direct_share_available(bot_instance) else None,
+        telegram_photo_model=(task.model or task.preset_id) if photo_share_available(bot_instance) else None,
     )
 
     sent_media = False
@@ -5497,7 +5497,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                     # Image. The share action belongs only to a Telegram Photo, not fallbacks.
                     photo_keyboard = get_image_result_keyboard(
                         result_url, task_id=_task_callback_id(task, task_id),
-                        telegram_photo_model=(task.model or task.preset_id) if task and await direct_share_available(bot_instance) else None,
+                        telegram_photo_model=(task.model or task.preset_id) if task and photo_share_available(bot_instance) else None,
                     )
                     image_bytes = await _download_remote_bytes(result_url, timeout_seconds=30)
                     preview_sent = False

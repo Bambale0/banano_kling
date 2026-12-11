@@ -3808,6 +3808,8 @@ async def cmd_start(
     message: types.Message, state: FSMContext, private_chat_evidence_recorded_for: int | None = None,
 ):
     """Обработчик команды /start"""
+    from bot.services.telegram_photo_repeat_links import START_PREFIX, UNAVAILABLE
+
     # Извлекаем аргументы deep linking
     args = message.text.split()[1:] if message.text and len(message.text.split()) > 1 else []
     # Website sign-in is not a navigation command: preserve any generation FSM.
@@ -3817,7 +3819,8 @@ async def cmd_start(
         "Start command received: user_id=%s username=%s args=%s",
         getattr(message.from_user, "id", None),
         getattr(message.from_user, "username", None),
-        ["<browser-login>"] if args and args[0].startswith("auth_") else args,
+        ["<browser-login>"] if args and args[0].startswith("auth_")
+        else ["<photo-repeat>"] if args and args[0].startswith(START_PREFIX) else args,
     )
 
     if args and args[0].startswith("auth_"):
@@ -3832,10 +3835,23 @@ async def cmd_start(
         await send_confirmation(message, args[0][5:])
         return
 
+    shared_photo = None
+    if args and args[0].startswith(START_PREFIX):
+        from bot.handlers.generation import get_shared_photo_repeat
+
+        if message.chat.type != "private":
+            return
+        shared_photo = await get_shared_photo_repeat(args[0].removeprefix(START_PREFIX))
+        if not shared_photo:
+            await message.answer(UNAVAILABLE)
+            return
+
     # Определяем реферальный код из любого типа deep link (единая функция)
     from bot.services.referral_service import referral_code_from_start_param
     referral_code_from_args: str | None = None
-    if args:
+    if shared_photo:
+        referral_code_from_args = shared_photo[0].referral_code
+    elif args:
         code = referral_code_from_start_param(args[0])
         if code:
             referral_code_from_args = code
@@ -3866,6 +3882,12 @@ async def cmd_start(
                 )
         # Обновляем пользователя после возможной привязки
         user = await get_or_create_user(message.from_user.id)
+
+    if shared_photo:
+        from bot.handlers.generation import open_shared_photo_repeat
+
+        await open_shared_photo_repeat(message, state, args[0].removeprefix(START_PREFIX), shared_photo)
+        return
 
     if args and args[0].startswith("success_"):
         # Извлекаем order_id из аргумента
@@ -3951,18 +3973,9 @@ async def cmd_start(
         return
 
     elif args and args[0].startswith("repeatphoto_"):
-        from bot.services.telegram_photo_share import repeat_model
-
-        model = repeat_model(args[0].removeprefix("repeatphoto_").partition("_ref_")[0])
-        if model:
-            await message.answer(
-                "Создайте новую работу в той же модели. Добавьте своё фото или напишите свой промпт.",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Открыть модель", callback_data=f"tpr_{model}")
-                ]]),
-            )
-        else:
-            await message.answer("Эта модель недоступна. Выберите другую в меню.")
+        await message.answer(
+            "Старая ссылка не содержит саму работу. Попросите автора поделиться фото заново."
+        )
         return
 
     elif args and args[0].startswith("remix_"):
