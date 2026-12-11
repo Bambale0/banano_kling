@@ -16,6 +16,7 @@ def test_nano_banana_3_hot_badge_does_not_change_availability(monkeypatch):
     assert "model_banana_3" not in closed
 
     monkeypatch.setattr(nano_banana_3_settings, "public_enabled", lambda: True)
+    monkeypatch.setattr(nano_banana_3_settings, "_HIDDEN_FROM_UI", frozenset())
     monkeypatch.setattr(nano_banana_3_settings, "quality_prices", lambda: {"1K": 2, "2K": 2, "4K": 3})
     opened = model_buttons()
     assert opened.pop("model_banana_3") == "🍌 Nano Banana 3 🔥 HOT • 2🍌"
