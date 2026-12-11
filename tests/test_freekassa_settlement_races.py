@@ -220,6 +220,39 @@ async def test_pending_checkout_keeps_normal_redirect_without_adding_credits(mon
 
 
 @pytest.mark.asyncio
+async def test_failed_latest_attempt_keeps_order_open_for_older_paid_webhook(monkeypatch, local_service):
+    user = await fixture_order()
+    initial, _ = await wallet_and_notifications(user.id)
+    bot = object()
+    async with database.db_backend.connect(database.DATABASE_PATH) as conn:
+        await conn.execute(
+            "UPDATE transactions SET payment_id=? WHERE order_id=?", ("222", ORDER)
+        )
+        await conn.commit()
+
+    monkeypatch.setattr(
+        local_service,
+        "get_payment",
+        AsyncMock(return_value={
+            "paid": False, "failed": True, "status": "cancelled",
+            "merchant_order_id": ORDER, "other_attempts_open": True,
+        }),
+    )
+    callback = payment_callback(bot)
+    await payments.check_freekassa_payment(callback)
+    callback.answer.assert_awaited_once_with("Платёж ещё в обработке", show_alert=True)
+    saved = await database.get_transaction_by_order(ORDER)
+    assert saved.status == "pending" and saved.payment_id == "222"
+
+    response = await payments.handle_freekassa_webhook(FixtureWebhook("111", bot))
+    assert response.status == 200 and response.text == "YES"
+    saved = await database.get_transaction_by_order(ORDER)
+    assert saved.status == "completed" and saved.payment_id == "111"
+    assert await wallet_and_notifications(user.id) == (initial + 10, 1)
+    payments._notify_user.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lookup", ["manual", "reconciler"])
 @pytest.mark.parametrize("old_attempt", [None, ORDER, "attempt-A"])
 async def test_failed_old_attempt_does_not_close_new_checkout(monkeypatch, local_service, lookup, old_attempt):

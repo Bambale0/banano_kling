@@ -93,6 +93,54 @@ async def test_unverified_history_never_settles_and_one_off_does_not_move_cursor
     assert [r["order_id"] for r in second if r.get("scan_lane") == "history"] == ["freekassa-1"]
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sibling_orders", "expected_action", "expected_status"),
+    [
+        ([
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "111", "status": 0},
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "222", "status": 9},
+        ], "still_pending", "pending"),
+        ([
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "111", "status": 1},
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "222", "status": 9},
+        ], "still_pending", "pending"),
+        ([
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "111", "status": 8},
+            {"merchant_order_id": "freekassa-0", "fk_order_id": "222", "status": 9},
+        ], "failed", "failed"),
+        (None, "still_pending", "pending"),
+    ],
+)
+async def test_failed_latest_attempt_does_not_close_order_with_payable_or_unverified_sibling(
+    monkeypatch, sibling_orders, expected_action, expected_status
+):
+    user = await database.get_or_create_user(12345)
+    await insert_orders(user.id, 0, 1)
+    assert await database.remember_freekassa_pending_attempt("freekassa-0", "222")
+    current = FreeKassaService()
+    current.api_enabled = True
+
+    async def api_post(endpoint, payload):
+        assert endpoint == "orders"
+        if payload == {"orderId": 222}:
+            return {"orders": [{
+                "merchant_order_id": "freekassa-0", "fk_order_id": "222",
+                "status": 9, "amount": "100.00", "currency": "RUB",
+            }]}
+        assert payload == {"paymentId": "freekassa-0"}
+        return {"orders": sibling_orders} if sibling_orders is not None else None
+
+    monkeypatch.setattr(current, "_api_post", api_post)
+    rows = await current.poll_pending_transactions(rotate_history=False)
+    assert rows[0]["action"] == expected_action
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        row = await (await db.execute(
+            "SELECT status FROM transactions WHERE order_id = ?", ("freekassa-0",)
+        )).fetchone()
+    assert row[0] == expected_status
+
+
+@pytest.mark.asyncio
 async def test_cursor_schema_uses_native_ddl_on_postgres(monkeypatch):
     from unittest.mock import AsyncMock
 

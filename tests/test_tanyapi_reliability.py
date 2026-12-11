@@ -21,8 +21,8 @@ def test_expired_telegram_session_has_safe_machine_readable_reason(caplog):
     ("bound", "statuses", "expected_id"),
     [
         ("111", [1, 0], "111"),
-        ("111", [1, 1], None),
-        ("111", [9, 0], None),
+        ("111", [1, 1], "111"),
+        ("111", [9, 0], "111"),
         ("999", [1, 0], None),
         ("legacy", [1, 0], None),
         ("legacy", [1], "111"),
@@ -38,6 +38,16 @@ async def test_freekassa_matches_bound_provider_attempt(monkeypatch, bound, stat
         {"merchant_order_id": "legacy", "fk_order_id": str(111 + index), "status": status}
         for index, status in enumerate(statuses)
     ]
-    monkeypatch.setattr(service, "_api_post", AsyncMock(return_value={"orders": orders}))
+    async def api_post(endpoint, payload):
+        assert endpoint == "orders"
+        if payload.get("orderId") is not None:
+            assert payload == {"orderId": int(bound)}
+            return {"orders": [
+                order for order in orders if order["fk_order_id"] == bound
+            ]}
+        assert payload == {"paymentId": "legacy"}
+        return {"orders": orders}
+
+    monkeypatch.setattr(service, "_api_post", AsyncMock(side_effect=api_post))
     result = await service.get_payment(merchant_order_id="legacy", provider_order_id=bound)
     assert (result["id"] if result else None) == expected_id
