@@ -179,6 +179,44 @@ async def test_terminal_audit_fsync_failure_truncates_record_before_price_rollba
 
 
 @pytest.mark.asyncio
+async def test_uncertain_audit_truncation_leaves_reconcilable_intent(operator, monkeypatch):
+    publisher, runtime, request, _ = operator
+    original = runtime.path.read_bytes()
+    preview = await publisher.execute(request, uid=0)
+    real_fsync = os.fsync
+    audit_fsyncs = 0
+
+    def fail_append_and_recovery_fsync(fd):
+        nonlocal audit_fsyncs
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if target == str(publisher.audit_path):
+            audit_fsyncs += 1
+            if audit_fsyncs in {2, 3}:
+                raise OSError("injected audit durability failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(operator_module.os, "fsync", fail_append_and_recovery_fsync)
+    with pytest.raises(PublishRejected, match="audit_append_uncertain_requires_manual_review"):
+        await publisher.execute(
+            {**request, "action": "apply", "preview": preview["preview"]}, uid=0
+        )
+
+    assert runtime.path.read_bytes() == original
+    audit = [json.loads(row) for row in publisher.audit_path.read_text().splitlines()]
+    assert [row["outcome"] for row in audit] == ["requested"]
+    assert preview["preview"] in publisher._pending_audit()
+    reconciled = await publisher.execute(
+        {"action": "reconcile", "release": REVISION, "preview": preview["preview"]},
+        uid=0,
+    )
+    assert reconciled["status"] == "reconciled_not_applied"
+    assert runtime.path.read_bytes() == original
+
+
+@pytest.mark.asyncio
 async def test_bad_runtime_readback_restores_exact_original_and_audits(operator):
     publisher, runtime, request, _ = operator
     original = runtime.path.read_bytes()

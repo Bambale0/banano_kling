@@ -149,7 +149,10 @@ def _append_audit(path: Path, record: dict) -> None:
         try:
             offset = 0
             while offset < len(payload):
-                offset += os.write(fd, payload[offset:])
+                written = os.write(fd, payload[offset:])
+                if written <= 0:
+                    raise OSError("short audit write")
+                offset += written
             os.fsync(fd)
         except OSError:
             # A failed fsync can happen after the full line reached the page
@@ -313,13 +316,17 @@ class Nano3OperatorPublisher:
                 _append_audit(self.audit_path, {
                     **audit, "outcome": "applied", "after_fingerprint": _fingerprint(after),
                 })
-            except Exception:
+            except Exception as exc:
                 # A directory fsync can fail after os.replace succeeded.
                 if written or self.price_path.read_bytes() == after:
                     written = True
                     _replace_if_current(self.price_path, after, before)
                     if not self.reload_configuration() or self.price_path.read_bytes() != before:
                         raise PublishRejected("rollback_readback_failed")
+                if isinstance(exc, PublishRejected) and str(exc) == "audit_append_uncertain_requires_manual_review":
+                    # Do not append another terminal event to an audit stream
+                    # whose attempted truncation could not be durably confirmed.
+                    raise
                 _append_audit(self.audit_path, {**audit, "outcome": "rolled_back" if written else "not_applied"})
                 raise
             return {"status": "applied", **result}
