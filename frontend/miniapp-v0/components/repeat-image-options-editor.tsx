@@ -65,10 +65,12 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
           }
         }} />
     </label>
-    {options.length ? <label className="flex items-center gap-2 text-xs">
-      <input type="checkbox" checked={Boolean(field.allow_custom_image)}
-        onChange={event => onChange({ allow_custom_image: event.target.checked })} /> Разрешить загрузить свой вариант
-    </label> : null}
+    {options.length ? privatePreview
+      ? <p className="text-xs text-muted-foreground">При повторе можно выбрать этот вариант или загрузить своё фото.</p>
+      : <label className="flex items-center gap-2 text-xs">
+        <input type="checkbox" checked={Boolean(field.allow_custom_image)}
+          onChange={event => onChange({ allow_custom_image: event.target.checked })} /> Разрешить загрузить свой вариант
+      </label> : null}
     {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
   </fieldset>
 }
