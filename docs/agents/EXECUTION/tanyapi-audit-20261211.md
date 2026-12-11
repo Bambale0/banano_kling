@@ -4,3 +4,4 @@
 - Propagate a typed media-size rejection through the trend route, preserve the existing refund, and correlate parser failures by upload ID with fixed reason labels. No schema or runtime configuration changes. Verify provider and API regressions before protected CI and exact deployed SHA verification.
 
 - Local verification: 112 focused Python tests passed, including refund, provider rejection, multipart telemetry, FreeKassa and Prodamus.
+- RenderGrid documents 25 MiB per reference. Managed uploads above that threshold are resized and encoded as WebP for the provider, preserving original files and aspect ratio. Public external URLs keep existing handling. https://rendergrid.io/docs/refs
