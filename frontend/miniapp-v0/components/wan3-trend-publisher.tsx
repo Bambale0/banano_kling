@@ -13,6 +13,7 @@ function slotLabel(slot: Wan3PrimeRepeatSlot) {
 }
 export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
   const [slots, setSlots] = useState<Array<Wan3PrimeRepeatSlot & { url: string }> | null>(null)
+  const [happyWan, setHappyWan] = useState(false)
   const [replace, setReplace] = useState<string[]>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -25,6 +26,7 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
     try {
       const data = await fetchWan3PrimeTrendRecipe(taskId)
       setSlots(data.slots)
+      setHappyWan(data.recipe?.model === 'happywan' || data.recipe?.model === 'happywan_prime')
       const identity = data.slots.find(slot => slot.kind === 'image')
       setReplace(identity ? [identity.key] : [])
     } catch (error) { setError(error instanceof Error ? error.message : 'Не удалось восстановить рецепт.') }
@@ -43,6 +45,7 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
     {!slots ? <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => { void open() }}>{busy ? 'Загружаю…' : 'Создать тренд из Wan'}</Button> : trendId ?
       <p role="status" className="text-sm">Тренд #{trendId} опубликован в существующем разделе «Тренды». Все настройки модели сохранены.</p> : <>
       <p className="text-xs text-muted-foreground">Отметьте места, куда пользователь подставит свои файлы. Остальные материалы и промпт будут скрыты и подставлены сервером. Публикуя, вы разрешаете их использование в повторах.</p>
+      {happyWan ? <p className="text-xs text-muted-foreground">Чтобы перенести варианты одежды или другие варианты фото, сначала сохраните их в публикации этой работы. Затем отметьте те же фото как заменяемые в тренде.</p> : null}
       {slots.map(slot => <label key={slot.key} className="flex min-w-0 items-start gap-2 rounded-lg border border-border p-2 text-xs">
         <input type="checkbox" disabled={busy} checked={replace.includes(slot.key)} aria-label={`Пользователь заменяет ${slotLabel(slot)}`} onChange={event => setReplace(old => event.target.checked ? [...old, slot.key] : old.filter(key => key !== slot.key))} />
         <span className="min-w-0 break-all">{slotLabel(slot)}{slot.role === 'source_video' ? ' — исходное видео' : ''}<span className="block text-muted-foreground">{slot.url.split('/').pop()}</span></span>
