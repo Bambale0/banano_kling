@@ -348,7 +348,7 @@ class FreeKassaService:
                         _lookup_reason.set("invalid_shape")
                         return None
                     return data
-            except (aiohttp.ClientError, asyncio.TimeoutError):
+            except (TimeoutError, aiohttp.ClientError):
                 _lookup_reason.set("transport_error")
                 logger.warning("FreeKassa API request error: endpoint=%s", endpoint)
                 return None
@@ -372,7 +372,15 @@ class FreeKassaService:
                 "merchant_order_id": lookup_id,
             }
 
-        response = await self._api_post("orders", {"paymentId": lookup_id})
+        # FreeKassa exposes two distinct lookup keys: orderId is the provider's
+        # numeric FK order ID, while paymentId is our merchant order ID. Prefer
+        # the immutable provider attempt ID saved at checkout creation; querying
+        # only by paymentId can return several attempts or an empty result and
+        # makes an otherwise known attempt unnecessarily ambiguous.
+        bound_id = str(provider_order_id or "").strip()
+        exact_provider_lookup = bound_id.isascii() and bound_id.isdigit() and int(bound_id) > 0
+        lookup_payload = {"orderId": int(bound_id)} if exact_provider_lookup else {"paymentId": lookup_id}
+        response = await self._api_post("orders", lookup_payload)
         orders = (response or {}).get("orders")
         if response is None:
             return None
@@ -386,40 +394,37 @@ class FreeKassaService:
             _lookup_reason.set("empty_orders")
             return None
 
-        matches = [
-            item for item in orders
-            if isinstance(item, dict)
-            and str(item.get("merchant_order_id") or "") == lookup_id
-        ]
-        # Legacy hosted checkouts store the merchant ID as a placeholder.
-        bound_id = str(provider_order_id or "").strip()
-        if bound_id and bound_id != lookup_id and matches:
-            bound_matches = [
-                item for item in matches
-                if str(item.get("fk_order_id") or "") == bound_id
+        if exact_provider_lookup:
+            # Never trust orderId alone: bind the result to both the exact
+            # provider attempt and the locally owned merchant transaction.
+            matches = [
+                item for item in orders
+                if isinstance(item, dict)
+                and str(item.get("fk_order_id") or "") == bound_id
+                and str(item.get("merchant_order_id") or "") == lookup_id
             ]
-            if len(bound_matches) != 1:
+            if len(matches) != 1:
                 _lookup_reason.set("provider_identity_mismatch")
-                return None
-            if len(matches) > 1:
-                # A terminal attempt must not close an order with another
-                # attempt still in flight. Two paid attempts need review.
-                selected_status = normalize_order_status(bound_matches[0].get("status"))
-                other_paid = any(
-                    normalize_order_status(item.get("status"))["paid"]
-                    for item in matches if item is not bound_matches[0]
+                logger.warning(
+                    "FreeKassa exact order lookup unverified: exact_matches=%s",
+                    len(matches),
                 )
-                if selected_status["paid"] and not other_paid:
-                    matches = bound_matches
-                else:
-                    _lookup_reason.set("ambiguous_identity")
-                    return None
-        # Never infer a merchant order from an unrelated or ambiguous response.
-        if len(matches) > 1 and all(str(item.get("status")) == "0" for item in matches):
-            # Several checkout attempts can share a merchant order. No attempt
-            # is payable yet, and there is no unique provider ID to return.
-            _lookup_reason.set("multiple_new_attempts")
-            return None
+                return None
+        else:
+            # Legacy hosted checkouts may have no numeric provider attempt ID;
+            # retain the merchant-ID lookup and fail closed on multiple attempts.
+            matches = [
+                item for item in orders
+                if isinstance(item, dict)
+                and str(item.get("merchant_order_id") or "") == lookup_id
+            ]
+            if len(matches) > 1 and all(str(item.get("status")) == "0" for item in matches):
+                _lookup_reason.set("multiple_new_attempts")
+                return None
+            if len(matches) != 1:
+                _lookup_reason.set("identity_mismatch" if not matches else "ambiguous_identity")
+                logger.warning("FreeKassa order lookup unverified: exact_matches=%s", len(matches))
+                return None
         if len(matches) != 1:
             _lookup_reason.set("identity_mismatch" if not matches else "ambiguous_identity")
             logger.warning("FreeKassa order lookup unverified: exact_matches=%s", len(matches))
