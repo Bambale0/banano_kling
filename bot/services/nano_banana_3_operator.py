@@ -24,7 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bot.services.nano_banana_3_settings import MODEL, QUALITY_PRICE_KEYS
+# Keep the root-side socket client independent of app-owned price.json.
+from bot.services.nano_banana_3_contract import MODEL, QUALITY_PRICE_KEYS
 
 LOGGER = logging.getLogger(__name__)
 SOCKET_DIR = Path("/tmp/banano-kling-nano3-operator")

@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -68,6 +71,30 @@ def operator(tmp_path):
     )
     request = {"action": "preview", "release": REVISION, "standard": STANDARD, "creator": CREATOR, "enabled": True}
     return publisher, runtime, request, initial
+
+
+def test_root_socket_client_import_does_not_open_app_owned_price_config():
+    script = r"""
+import sys
+
+class BlockPresetManagerImport:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "bot.services.preset_manager":
+            raise AssertionError("root socket client imported app-owned price manager")
+
+sys.meta_path.insert(0, BlockPresetManagerImport())
+import bot.services.nano_banana_3_operator  # noqa: E402
+assert "bot.services.preset_manager" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 @pytest.mark.asyncio
