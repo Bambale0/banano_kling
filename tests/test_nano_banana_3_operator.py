@@ -119,6 +119,39 @@ async def test_denies_unauthorized_wrong_release_changed_config_or_unavailable_p
 
 
 @pytest.mark.asyncio
+async def test_terminal_audit_fsync_failure_truncates_record_before_price_rollback(operator, monkeypatch):
+    publisher, runtime, request, _ = operator
+    original = runtime.path.read_bytes()
+    preview = await publisher.execute(request, uid=0)
+    real_fsync = os.fsync
+    audit_fsyncs = 0
+
+    def fail_once_after_terminal_record(fd):
+        nonlocal audit_fsyncs
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = ""
+        if target == str(publisher.audit_path):
+            audit_fsyncs += 1
+            if audit_fsyncs == 2:
+                raise OSError("injected audit fsync failure after terminal write")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(operator_module.os, "fsync", fail_once_after_terminal_record)
+    with pytest.raises(OSError, match="injected audit fsync failure"):
+        await publisher.execute(
+            {**request, "action": "apply", "preview": preview["preview"]}, uid=0
+        )
+
+    assert runtime.path.read_bytes() == original
+    audit = [json.loads(row) for row in publisher.audit_path.read_text().splitlines()]
+    assert [row["outcome"] for row in audit] == ["requested", "rolled_back"]
+    assert publisher._pending_audit() == {}
+    assert audit_fsyncs == 4  # requested, failed applied + truncate, rolled_back
+
+
+@pytest.mark.asyncio
 async def test_bad_runtime_readback_restores_exact_original_and_audits(operator):
     publisher, runtime, request, _ = operator
     original = runtime.path.read_bytes()

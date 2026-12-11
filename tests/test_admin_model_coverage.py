@@ -117,6 +117,46 @@ async def test_price_save_rechecks_admin_before_state_or_write():
     message.answer.assert_awaited_once_with("⛔ Нет доступа")
 
 
+@pytest.mark.asyncio
+async def test_nano3_emergency_control_can_only_disable_and_never_enable():
+    from copy import deepcopy
+
+    writes = []
+    current = {"nano_banana_3": {"enabled": True}, "unrelated": {"keep": 7}}
+    async def run(authorized=True):
+        ns = functions(ROOT / "bot/handlers/admin.py", {"admin_nb3_toggle"}, {
+            "is_admin": lambda uid: authorized and uid == 123,
+            "_read_price_config": lambda: deepcopy(current),
+            "preset_manager": SimpleNamespace(
+                update_price_config=lambda value: writes.append(deepcopy(value)) or True
+            ),
+            "logger": SimpleNamespace(warning=lambda *args: None),
+            "admin_prices_images": AsyncMock(),
+        })
+        callback = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            answer=AsyncMock(),
+        )
+        await ns["admin_nb3_toggle"](callback)
+        return callback
+
+    callback = await run()
+    assert writes == [{"nano_banana_3": {"enabled": False}, "unrelated": {"keep": 7}}]
+    assert callback.answer.await_args.args[0] == "Nano Banana 3 выключена для пользователей."
+
+    current["nano_banana_3"]["enabled"] = False
+    writes.clear()
+    callback = await run()
+    assert writes == []
+    assert "уже выключена" in callback.answer.await_args.args[0]
+
+    current["nano_banana_3"]["enabled"] = True
+    writes.clear()
+    callback = await run(authorized=False)
+    assert writes == []
+    assert callback.answer.await_args.args[0] == "⛔ Нет доступа"
+
+
 def test_higgs_prices_menu_opens_existing_authenticated_management():
     ns = functions(ROOT / "bot/handlers/admin.py", {"_admin_price_menu_keyboard"}, {
         "config": SimpleNamespace(mini_app_url="https://example.test"),

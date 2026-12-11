@@ -131,19 +131,49 @@ def _plan(raw: dict, standard: dict, creator: dict, validator: Callable[[dict], 
 
 
 def _append_audit(path: Path, record: dict) -> None:
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "ab") as file:
-        meta = os.fstat(file.fileno())
+    flags = os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW
+    created = False
+    try:
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        fd = os.open(path, flags)
+
+    try:
+        meta = os.fstat(fd)
         if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o077:
             raise PublishRejected("unsafe_audit_file")
-        file.write(_json_bytes(record) + b"\n")
-        file.flush()
-        os.fsync(file.fileno())
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
+        start = os.lseek(fd, 0, os.SEEK_END)
+        payload = _json_bytes(record) + b"\n"
+        try:
+            offset = 0
+            while offset < len(payload):
+                offset += os.write(fd, payload[offset:])
+            os.fsync(fd)
+        except OSError:
+            # A failed fsync can happen after the full line reached the page
+            # cache. Remove that possibly-visible terminal event before the
+            # caller rolls back the price file and records the final outcome.
+            try:
+                os.ftruncate(fd, start)
+                os.fsync(fd)
+            except OSError as recovery_error:
+                raise PublishRejected(
+                    "audit_append_uncertain_requires_manual_review"
+                ) from recovery_error
+            raise
     finally:
-        os.close(directory)
+        os.close(fd)
+
+    # The directory entry is new only for the first `requested` record. Later
+    # terminal appends need only file fsync; a directory fsync failure after an
+    # `applied` record must never manufacture a second terminal transition.
+    if created:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 def _replace_if_current(path: Path, before: bytes, next_bytes: bytes) -> None:

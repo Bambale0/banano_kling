@@ -49,11 +49,17 @@ and serializes through the internal tariff publisher's existing asyncio lock.
    a terminal event where exact persisted fingerprint and effective runtime match
    the recorded before or after state. It never writes prices. A third writer,
    incomplete audit or mismatched runtime blocks reconciliation/publish and must
-   be escalated; never restore a whole-file snapshot.
+   be escalated; never restore a whole-file snapshot. Audit appends fsync the file;
+   only creation of the audit file fsyncs its parent directory. If a record fsync
+   fails, the writer truncates back to the prior offset and fsyncs that recovery
+   before the price rollback can record its terminal outcome.
 5. A Git rollback does **not** disable a persisted enabled flag. To stop
-   exposure, an authorized Telegram admin can selectively switch off this model
-   through the existing Nano Banana 3 availability control, not alter prices
-   for other models, and re-check public availability. Normal code rollback is
-   separate and must preserve stored data. Audit recovery is not a reversal.
+   exposure, an authorized Telegram admin opens **Цены → Цены на фото** and uses
+   the dedicated **⛔ Выключить Nano Banana 3** control. This emergency control is
+   visible while the persisted gate is enabled even when Nano3 is hidden from the
+   user/admin model picker. It is disable-only: it cannot enable the model or alter
+   prices for any other model. Re-check public availability after switching it off.
+   Re-enabling requires a separately reviewed release/approval path. Normal code
+   rollback is separate and must preserve stored data. Audit recovery is not a reversal.
 
 Repository default branch is main, not tanyapi. GitHub manual dispatch additionally requires an inert same-name workflow registration on main through its own protected PR, with no production behavior when run there. This is a separate provisioning gate and is not included in this PR.
