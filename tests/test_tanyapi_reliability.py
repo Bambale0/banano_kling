@@ -40,7 +40,7 @@ async def test_freekassa_matches_bound_provider_attempt(monkeypatch, bound, stat
     ]
     async def api_post(endpoint, payload):
         assert endpoint == "orders"
-        if bound.isascii() and bound.isdigit() and int(bound) > 0:
+        if payload.get("orderId") is not None:
             assert payload == {"orderId": int(bound)}
             return {"orders": [
                 order for order in orders if order["fk_order_id"] == bound

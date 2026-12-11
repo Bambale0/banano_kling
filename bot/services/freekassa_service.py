@@ -353,6 +353,49 @@ class FreeKassaService:
                 logger.warning("FreeKassa API request error: endpoint=%s", endpoint)
                 return None
 
+    async def _other_attempts_open(
+        self, merchant_order_id: str, selected_provider_id: str
+    ) -> bool | None:
+        """Return whether another payable attempt exists; None means unverified.
+
+        The local transaction row stores only the most recently created FK ID.
+        A failed latest attempt must not close the merchant order while an older
+        checkout can still settle through its signed webhook.
+        """
+        response = await self._api_post(
+            "orders", {"paymentId": merchant_order_id}
+        )
+        if not isinstance(response, dict) or response.get("type") == "error":
+            _lookup_reason.set("sibling_attempts_unverified")
+            return None
+        orders = response.get("orders")
+        if not isinstance(orders, list) or not orders:
+            _lookup_reason.set("sibling_attempts_unverified")
+            return None
+
+        matches = [
+            item for item in orders
+            if isinstance(item, dict)
+            and str(item.get("merchant_order_id") or "") == merchant_order_id
+        ]
+        provider_ids = [str(item.get("fk_order_id") or "").strip() for item in matches]
+        if (
+            not matches
+            or any(not value for value in provider_ids)
+            or len(provider_ids) != len(set(provider_ids))
+            or selected_provider_id not in provider_ids
+        ):
+            _lookup_reason.set("sibling_attempts_unverified")
+            return None
+
+        open_siblings = any(
+            provider_id != selected_provider_id
+            and not normalize_order_status(item.get("status"))["failed"]
+            for item, provider_id in zip(matches, provider_ids)
+        )
+        _lookup_reason.set("other_attempts_open" if open_siblings else "attempts_terminal")
+        return open_siblings
+
     async def get_payment(
         self,
         payment_id: str | None = None,
@@ -432,14 +475,22 @@ class FreeKassaService:
         selected = matches[0]
 
         status = normalize_order_status(selected.get("status"))
-        return {
+        selected_provider_id = str(selected.get("fk_order_id") or "")
+        result = {
             **status,
-            "id": str(selected.get("fk_order_id") or ""),
+            "id": selected_provider_id,
             "merchant_order_id": lookup_id,
             "amount": selected.get("amount"),
             "currency": selected.get("currency"),
             "raw": selected,
         }
+        if status["failed"]:
+            result["other_attempts_open"] = (
+                await self._other_attempts_open(lookup_id, selected_provider_id)
+                if exact_provider_lookup
+                else False
+            )
+        return result
 
     async def _select_rotating_pending(self, provider_names, limit):
         """Keep a fresh lane and a durable keyset sweep over the remaining backlog."""
@@ -591,10 +642,30 @@ class FreeKassaService:
                 )
                 item["completion"] = completion
             elif payment.get("failed"):
-                from bot.database import mark_freekassa_failed_if_pending
+                if payment.get("other_attempts_open") is not False:
+                    async with db_backend.connect() as connection:
+                        connection.row_factory = db_backend.Row
+                        current = await (await connection.execute(
+                            "SELECT status, payment_id FROM transactions WHERE order_id = ?",
+                            (order_id,),
+                        )).fetchone()
+                    if current and current["status"] == "completed":
+                        item["action"] = "already_completed"
+                    elif current and (
+                        current["status"] != "pending"
+                        or current["payment_id"] != row["payment_id"]
+                    ):
+                        item["action"] = "already_updated"
+                    else:
+                        item["action"] = "still_pending"
+                        item["lookup_reason"] = reason
+                else:
+                    from bot.database import mark_freekassa_failed_if_pending
 
-                changed = await mark_freekassa_failed_if_pending(order_id, expected_payment_id=row["payment_id"])
-                item["action"] = "failed" if changed else "already_updated"
+                    changed = await mark_freekassa_failed_if_pending(
+                        order_id, expected_payment_id=row["payment_id"]
+                    )
+                    item["action"] = "failed" if changed else "already_updated"
             else:
                 item["action"] = "still_pending"
             results.append(item)

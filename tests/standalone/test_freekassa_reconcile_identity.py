@@ -65,6 +65,77 @@ def test_lookup_prefers_exact_provider_order_id_and_verifies_merchant_owner(monk
     assert result["merchant_order_id"] == "wanted"
 
 
+def test_failed_exact_attempt_keeps_order_open_for_payable_sibling(monkeypatch):
+    service = configured_service(monkeypatch)
+    calls = []
+
+    async def post(endpoint, payload):
+        calls.append(payload)
+        if payload == {"orderId": 7654321}:
+            return {"orders": [{
+                "merchant_order_id": "wanted", "fk_order_id": 7654321,
+                "status": 9, "amount": "100.00", "currency": "RUB",
+            }]}
+        assert payload == {"paymentId": "wanted"}
+        return {"orders": [
+            {"merchant_order_id": "wanted", "fk_order_id": 7654320, "status": 0},
+            {"merchant_order_id": "wanted", "fk_order_id": 7654321, "status": 9},
+        ]}
+
+    monkeypatch.setattr(service, "_api_post", post)
+    result = asyncio.run(service.get_payment(
+        merchant_order_id="wanted", provider_order_id="7654321",
+    ))
+    assert result["failed"] is True
+    assert result["other_attempts_open"] is True
+    assert calls == [{"orderId": 7654321}, {"paymentId": "wanted"}]
+
+
+def test_failed_exact_attempt_stays_unresolved_if_sibling_lookup_fails(monkeypatch):
+    service = configured_service(monkeypatch)
+
+    async def post(endpoint, payload):
+        if payload == {"orderId": 7654321}:
+            return {"orders": [{
+                "merchant_order_id": "wanted", "fk_order_id": 7654321,
+                "status": 9, "amount": "100.00", "currency": "RUB",
+            }]}
+        return None
+
+    monkeypatch.setattr(service, "_api_post", post)
+    async def check():
+        result = await service.get_payment(
+            merchant_order_id="wanted", provider_order_id="7654321",
+        )
+        assert result["failed"] is True
+        assert result["other_attempts_open"] is None
+        assert module._lookup_reason.get() == "sibling_attempts_unverified"
+
+    asyncio.run(check())
+
+
+def test_failed_exact_attempt_can_close_only_when_all_siblings_are_terminal(monkeypatch):
+    service = configured_service(monkeypatch)
+
+    async def post(endpoint, payload):
+        if payload == {"orderId": 7654321}:
+            return {"orders": [{
+                "merchant_order_id": "wanted", "fk_order_id": 7654321,
+                "status": 9, "amount": "100.00", "currency": "RUB",
+            }]}
+        return {"orders": [
+            {"merchant_order_id": "wanted", "fk_order_id": 7654320, "status": 8},
+            {"merchant_order_id": "wanted", "fk_order_id": 7654321, "status": 9},
+        ]}
+
+    monkeypatch.setattr(service, "_api_post", post)
+    result = asyncio.run(service.get_payment(
+        merchant_order_id="wanted", provider_order_id="7654321",
+    ))
+    assert result["failed"] is True
+    assert result["other_attempts_open"] is False
+
+
 def test_exact_provider_lookup_rejects_wrong_merchant_order(monkeypatch):
     service = configured_service(monkeypatch)
 
