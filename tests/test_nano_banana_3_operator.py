@@ -10,6 +10,7 @@ import bot.services.nano_banana_3_operator as operator_module
 from bot.services.nano_banana_3_operator import (
     Nano3OperatorPublisher,
     PublishRejected,
+    _prepare_socket_directory,
     _serve,
 )
 
@@ -142,13 +143,35 @@ async def test_rejects_mismatched_existing_rates_and_scope(operator):
     assert not publisher.audit_path.exists()
 
 
+def test_socket_directory_is_traversable_but_not_writable_by_operator(tmp_path):
+    socket_dir = tmp_path / "operator-socket"
+    socket_dir.mkdir(mode=0o700)
+    _prepare_socket_directory(socket_dir)
+    assert (socket_dir.stat().st_mode & 0o777) == 0o701
+
+    unsafe = tmp_path / "unsafe-socket"
+    unsafe.mkdir(mode=0o700)
+    unsafe.chmod(0o722)
+    with pytest.raises(PublishRejected, match="unsafe_socket_directory"):
+        _prepare_socket_directory(unsafe)
+    assert (unsafe.stat().st_mode & 0o777) == 0o722
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "operator-link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(PublishRejected, match="unsafe_socket_directory"):
+        _prepare_socket_directory(link)
+
+
 @pytest.mark.asyncio
 async def test_container_protocol_validates_real_kernel_peer_and_keeps_preview_read_only(operator, tmp_path):
     publisher, runtime, request, _ = operator
     sock = tmp_path / "sock"
     before = runtime.path.read_bytes()
     server = await asyncio.start_unix_server(lambda r, w: _serve(publisher, r, w), path=sock)
-    sock.chmod(0o600)
+    sock.chmod(0o606)
+    assert (sock.stat().st_mode & 0o777) == 0o606
     try:
         reader, writer = await asyncio.open_unix_connection(sock)
         try:

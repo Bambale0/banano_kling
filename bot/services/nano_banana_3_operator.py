@@ -50,6 +50,32 @@ def _json_bytes(value: dict) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def _prepare_socket_directory(path: Path) -> None:
+    """Allow the root operator to traverse, but not list or modify, this directory.
+
+    The operator socket itself grants connect permission separately; SO_PEERCRED
+    remains the authorization boundary. No group/world write permission is ever
+    accepted on this directory.
+    """
+    path.mkdir(mode=0o701, exist_ok=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise PublishRejected("unsafe_socket_directory") from exc
+    try:
+        meta = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(meta.st_mode)
+            or meta.st_uid != os.geteuid()
+            or meta.st_mode & 0o022
+        ):
+            raise PublishRejected("unsafe_socket_directory")
+        os.fchmod(fd, 0o701)
+    finally:
+        os.close(fd)
+
+
 def _release_admitted(path: Path, release: str) -> bool:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -398,10 +424,7 @@ async def start_nano3_operator_publisher() -> OperatorListener | None:
     from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
     from bot.services.preset_manager import preset_manager
 
-    SOCKET_DIR.mkdir(mode=0o700, exist_ok=True)
-    directory = SOCKET_DIR.lstat()
-    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid() or directory.st_mode & 0o077:
-        raise PublishRejected("unsafe_socket_directory")
+    _prepare_socket_directory(SOCKET_DIR)
     if SOCKET_PATH.exists() or SOCKET_PATH.is_symlink():
         current = SOCKET_PATH.lstat()
         if not stat.S_ISSOCK(current.st_mode) or current.st_uid != os.geteuid():
@@ -438,7 +461,7 @@ async def start_nano3_operator_publisher() -> OperatorListener | None:
     listener = OperatorListener(publisher)
     listener.server = await asyncio.start_unix_server(listener.accepted, path=SOCKET_PATH, limit=MAX_MESSAGE_BYTES)
     try:
-        SOCKET_PATH.chmod(0o600)
+        SOCKET_PATH.chmod(0o606)
     except OSError:
         await listener.close()
         raise
