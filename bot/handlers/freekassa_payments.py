@@ -516,6 +516,18 @@ async def check_freekassa_payment(callback: types.CallbackQuery):
         )
         return
     if payment.get("failed"):
+        if payment.get("other_attempts_open") is not False:
+            current = await get_transaction_by_order(order_id)
+            if current and current.status == "completed":
+                await _render_completed_payment(
+                    callback.message, current, _transaction_promo_text(current)
+                )
+                await callback.answer()
+            elif current and current.status == "failed":
+                await callback.answer("Платёж отменён или не прошёл", show_alert=True)
+            else:
+                await callback.answer("Платёж ещё в обработке", show_alert=True)
+            return
         if await mark_freekassa_failed_if_pending(order_id, expected_payment_id=transaction.payment_id):
             await callback.answer("Платёж отменён или не прошёл", show_alert=True)
             return
