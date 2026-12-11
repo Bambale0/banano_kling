@@ -152,7 +152,9 @@ async def _exercise_publication(monkeypatch):
     )
     assert (await choices.published_path(*identity)).is_file()
     assert await personalization.get_repeat_fields(source_id) == fields
-    from bot.services import media_input_utils, wan3_prime_repeat as repeat, wan3_prime_trends as trends
+    from bot.services import media_input_utils
+    from bot.services import wan3_prime_repeat as repeat
+    from bot.services import wan3_prime_trends as trends
     from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 
     monkeypatch.setattr(trends, "_prepare_published_media", AsyncMock())
