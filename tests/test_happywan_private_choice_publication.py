@@ -51,6 +51,11 @@ async def test_choice_draft_owner_publish_and_revoke_postgres(monkeypatch, tmp_p
             await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS author_id BIGINT")
             await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS tags TEXT")
             await connection.execute("ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT FALSE")
+            for column, definition in (
+                ("title", "TEXT"), ("description", "TEXT"), ("category", "TEXT"),
+                ("model", "TEXT"), ("generation_settings", "TEXT"), ("source_generation_id", "BIGINT"),
+            ):
+                await connection.execute(f"ALTER TABLE user_prompts ADD COLUMN IF NOT EXISTS {column} {definition}")
             await connection.commit()
         await _exercise_publication(monkeypatch)
 
