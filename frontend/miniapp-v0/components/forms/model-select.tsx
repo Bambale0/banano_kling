@@ -20,6 +20,7 @@ interface ModelSelectProps {
 
 const HAPPYWAN_MODEL_IDS = new Set(['happywan', 'happywan_prime'])
 const NEW_MODEL_IDS = new Set(['wan_3_prime', 'seedance_2_5', ...HAPPYWAN_MODEL_IDS])
+const HOT_MODEL_IDS = new Set(['banana_3'])
 const WAN_MODEL_IDS = new Set(['wan_3', 'wan_3_prime'])
 const PAGE_SIZE = 8
 
@@ -48,6 +49,21 @@ function modelGroup(model: Model): ModelGroup {
   return 'other'
 }
 
+function modelBadge(id: string) {
+  if (HOT_MODEL_IDS.has(id)) return 'HOT'
+  if (HAPPYWAN_MODEL_IDS.has(id)) return '🔥 NEW'
+  return NEW_MODEL_IDS.has(id) ? 'NEW' : undefined
+}
+
+function ModelBadge({ label }: { label?: string }) {
+  if (!label) return null
+  return (
+    <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
+      {label}
+    </span>
+  )
+}
+
 function orderedGroupIds(models: Model[]) {
   const present = new Set(models.map(modelGroup))
   const order: Array<ModelGroup | 'all'> = ['all', 'wan', 'seedance', 'kling', 'grok', 'happywan', 'gemini', 'other']
@@ -60,7 +76,6 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const selected = models.find(m => m.id === value)
-  const selectedIsNew = selected ? NEW_MODEL_IDS.has(selected.id) : false
   const groups = useMemo(() => orderedGroupIds(models), [models])
   const orderedModels = useMemo(() => [...models].sort((left, right) => {
     // Launch promotion: both HappyWan models lead the first page, without removing any model.
@@ -111,11 +126,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
         <div className="min-w-0 flex-1 text-left">
           <div className="flex items-center gap-2">
             <p className="truncate text-sm font-medium text-foreground">{selected?.label}</p>
-            {selectedIsNew && (
-              <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                {selected && HAPPYWAN_MODEL_IDS.has(selected.id) ? '🔥 NEW' : 'NEW'}
-              </span>
-            )}
+            <ModelBadge label={selected ? modelBadge(selected.id) : undefined} />
           </div>
           <p className="text-xs text-muted-foreground line-clamp-1">{selected?.description}</p>
         </div>
@@ -186,7 +197,7 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
               </div>
               <div className="max-h-[44vh] overflow-y-auto py-1">
                 {pageModels.length ? pageModels.map((model) => {
-                  const isNew = NEW_MODEL_IDS.has(model.id)
+                  const badge = modelBadge(model.id)
                   return (
                     <button
                       type="button"
@@ -200,17 +211,13 @@ export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
                         "transition-colors",
                         "hover:bg-secondary/50",
                         model.id === value && "bg-gold/10",
-                        isNew && "border-y border-gold/20 bg-gold/5"
+                        badge && "border-y border-gold/20 bg-gold/5"
                       )}
                     >
                       <div className="min-w-0 flex-1 text-left">
                         <div className="flex items-center gap-2">
                           <p className="truncate text-sm font-medium text-foreground">{model.label}</p>
-                          {isNew && (
-                            <span className="shrink-0 rounded-full border border-gold/60 bg-gold/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-gold shadow-[0_0_14px_rgba(251,191,36,0.2)]">
-                              {HAPPYWAN_MODEL_IDS.has(model.id) ? '🔥 NEW' : 'NEW'}
-                            </span>
-                          )}
+                          <ModelBadge label={badge} />
                         </div>
                         <p className="text-xs text-muted-foreground line-clamp-1">{model.description}</p>
                       </div>
