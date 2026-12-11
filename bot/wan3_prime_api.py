@@ -599,6 +599,10 @@ def _http_boundary(handler):
 
 
 def setup_wan3_prime_routes(app: web.Application, miniapp_root: str = "/mini-app") -> None:
+    from bot.services.happywan_repeat_choices import published_trend_choice_media
+
+    app.router.add_get(miniapp_root + "/api/happywan/trend-repeat-choice/{trend_id}/{asset_id}.jpg",
+                       published_trend_choice_media)
     wan3_prime_lifecycle.miniapp_root = miniapp_root
     app["wan3_prime_lifecycle"] = app.get("wan3_prime_lifecycle", wan3_prime_lifecycle)
 

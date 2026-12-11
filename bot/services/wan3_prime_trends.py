@@ -49,6 +49,10 @@ async def init_trend_schema() -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
+        await execute_wan_ddl(db, """CREATE TABLE IF NOT EXISTS happywan_trend_choice_uploads (
+            asset_path TEXT PRIMARY KEY, trend_id BIGINT NOT NULL
+                REFERENCES wan3_prime_trend_recipes(trend_id) ON DELETE CASCADE
+        )""")
         # Existing success-counter contract joins this durable relation to the
         # final generation state, rather than counting callbacks or attempts.
         await execute_wan_ddl(db, '''CREATE TABLE IF NOT EXISTS trend_generation_runs (
@@ -95,9 +99,6 @@ async def publish_trend(actor, *, task_id: str, title: str, description: str, re
     async with db_backend.connect(database.DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
         await lock_storage(db)
-        existing = await (await db.execute('SELECT trend_id FROM wan3_prime_trend_recipes WHERE publication_key = ?', (publication_key,))).fetchone()
-        if existing:
-            return {'ok': True, 'trend_id': int(existing['trend_id']), 'replayed': True}
         # The immutable generation recipe and its ownership must still agree
         # when publishing. No user-provided prompt/media enters the private row.
         current = await (await db.execute('SELECT * FROM generation_tasks WHERE task_id = ? AND user_id = ?' +
@@ -105,6 +106,17 @@ async def publish_trend(actor, *, task_id: str, title: str, description: str, re
         from bot.services.wan3_prime_repeat import source_recipe
         if not current or current['status'] != 'completed' or source_recipe(dict(current)) != recipe:
             raise Wan3PrimeValidationError('Source generation changed; open it again', status=409)
+        candidate = {'recipe': recipe, 'slots': slots, 'owner_id': actor.user_id, 'hash': publication_key,
+                     'published_photo_options': True}
+        fields = await _trend_photo_options(db, {'source_task_id': task_id}, candidate, lock=True)
+        _apply_trend_photo_options(candidate, fields)
+        stored_recipe = recipe
+        if fields:
+            stored_recipe = {**recipe, '_published_photo_options': True}
+            publication_key = hashlib.sha256(_json({**revision, 'photo_options': True}).encode()).hexdigest()
+        existing = await (await db.execute('SELECT trend_id FROM wan3_prime_trend_recipes WHERE publication_key = ?', (publication_key,))).fetchone()
+        if existing:
+            return {'ok': True, 'trend_id': int(existing['trend_id']), 'replayed': True}
         settings = {
             'kind': 'video', 'model': recipe['model'], 'scenario': recipe['scenario'],
             'ratio': recipe.get('aspect_ratio', 'adaptive'), 'duration': recipe.get('duration', 5),
@@ -125,7 +137,7 @@ async def publish_trend(actor, *, task_id: str, title: str, description: str, re
         await db.execute('''INSERT INTO wan3_prime_trend_recipes
             (trend_id, source_task_id, owner_id, owner_telegram_id, recipe_json, slots_json, publication_key)
             VALUES (?, ?, ?, ?, ?, ?, ?)''',
-            (trend_id, task_id, actor.user_id, actor.telegram_id, _json(recipe), _json(slots), publication_key))
+            (trend_id, task_id, actor.user_id, actor.telegram_id, _json(stored_recipe), _json(slots), publication_key))
         await db.commit()
     await _prepare_published_media(trend_id, original['source']['result_url'])
     return {'ok': True, 'trend_id': trend_id, 'replayed': False}
@@ -134,11 +146,70 @@ async def publish_trend(actor, *, task_id: str, title: str, description: str, re
 def _plan(row) -> dict[str, Any]:
     recipe = json.loads(row['recipe_json'])
     slots = json.loads(row['slots_json'])
+    photo_options = recipe.pop('_published_photo_options', False) is True
+    manual_photo_options = recipe.pop('_manual_photo_options', [])
     revision = {'id': row['trend_id'], 'owner': row['owner_id'], 'recipe': recipe, 'slots': slots,
                 'status': row['status'], 'is_public': bool(row['is_public'])}
-    return {'source_id': 0, 'trend_id': int(row['trend_id']), 'owner_id': int(row['owner_id']),
+    if photo_options:
+        revision['photo_options'] = True
+    return {'source_id': 0, 'published_photo_options': photo_options, 'trend_id': int(row['trend_id']), 'owner_id': int(row['owner_id']),
             'owner_telegram_id': int(row['owner_telegram_id']), 'recipe': deepcopy(recipe), 'slots': slots,
+            'manual_photo_options': manual_photo_options,
             'hash': hashlib.sha256(_json(revision).encode()).hexdigest()}
+
+
+async def _trend_photo_options(db, row, plan, *, lock: bool = False):
+    """Use only alternatives explicitly published on the same owned result."""
+    if plan.get('manual_photo_options'):
+        return plan['manual_photo_options']
+    if (not plan.get('published_photo_options') or not row['source_task_id']
+            or plan['recipe']['model'] not in {'happywan', 'happywan_prime'}):
+        return []
+    from bot.repeat_personalization import _decode_fields
+
+    source = await (await db.execute(
+        'SELECT id, is_public_feed, is_profile_visible FROM generation_tasks '
+        "WHERE task_id = ? AND user_id = ? AND status = 'completed'"
+        + (' FOR SHARE' if lock and db_backend.is_postgres() else ''),
+        (row['source_task_id'], plan['owner_id']),
+    )).fetchone()
+    if not source or not (source['is_public_feed'] or source['is_profile_visible']):
+        return []
+    saved = await (await db.execute(
+        'SELECT fields_json FROM generation_repeat_personalization WHERE generation_id = ?'
+        + (' FOR SHARE' if lock and db_backend.is_postgres() else ''),
+        (source['id'],),
+    )).fetchone()
+    if not saved:
+        return []
+    from bot.services.happywan_repeat_choices import choice_identity
+
+    fields = [field for field in _decode_fields(saved['fields_json']) if field.get('image_choices')]
+    for field in fields:
+        for option in field['image_choices']:
+            identity = choice_identity(option['image_url'])
+            if not identity or identity[0] != source['id']:
+                raise Wan3PrimeValidationError('Варианты публикации изменились. Откройте её заново', status=409)
+    return fields
+
+
+def _apply_trend_photo_options(plan, fields):
+    if not fields:
+        return plan
+    from bot.repeat_personalization import assign_catalog_image_slots
+
+    # Catalogued photos must take the same replaceable slots, never an author's
+    # fixed input and never a new, appended provider image.
+    try:
+        slots = assign_catalog_image_slots(plan['slots'], fields)
+    except ValueError as exc:
+        raise Wan3PrimeValidationError(str(exc), status=409) from exc
+    if sum(slot['binding'] == 'choice' for slot in slots) != len(fields):
+        raise Wan3PrimeValidationError('Отметьте фото с вариантами как заменяемые в тренде', status=409)
+    digest = hashlib.sha256(_json(fields).encode()).hexdigest()
+    return {**plan, 'slots': slots, 'source_hash': plan['hash'], 'personalization_hash': digest,
+            'hash': hashlib.sha256(f"{plan['hash']}:{digest}".encode()).hexdigest(),
+            'personalization_fields': [{**field, 'allow_custom_image': True} for field in fields]}
 
 
 async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
@@ -150,13 +221,23 @@ async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
             FROM wan3_prime_trend_recipes recipe JOIN user_prompts prompt ON prompt.id = recipe.trend_id
             WHERE recipe.trend_id = ? AND prompt.status = 'approved' AND prompt.is_public = 1
               AND prompt.model IN ('wan_3_prime', 'wan_3', 'happywan', 'happywan_prime')''', (trend_id,))).fetchone()
-    if not row:
-        raise Wan3PrimeValidationError('Тренд недоступен для повтора. Попросите автора опубликовать его заново.', status=404)
-    from bot.services.wan3_prime_repeat import ensure_repeat_model_available
+        if not row:
+            raise Wan3PrimeValidationError('Тренд недоступен для повтора. Попросите автора опубликовать его заново.', status=404)
+        plan = _plan(row)
+        from bot.services.wan3_prime_repeat import ensure_repeat_model_available
 
-    plan = _plan(row)
-    ensure_repeat_model_available(actor, plan['recipe']['model'])
-    return plan
+        ensure_repeat_model_available(actor, plan['recipe']['model'])
+        fields = await _trend_photo_options(db, row, plan)
+    if fields:
+        from bot.services.happywan_repeat_choices import (
+            all_choices_still_published,
+            choice_identity,
+        )
+
+        identities = {choice_identity(option['image_url']) for field in fields for option in field['image_choices']}
+        if not await all_choices_still_published(identities):
+            raise Wan3PrimeValidationError('Варианты публикации изменились. Откройте её заново', status=409)
+    return _apply_trend_photo_options(plan, fields)
 
 
 async def verify_trend_in_transaction(db, context: dict[str, Any]) -> None:
@@ -164,8 +245,15 @@ async def verify_trend_in_transaction(db, context: dict[str, Any]) -> None:
         FROM wan3_prime_trend_recipes recipe JOIN user_prompts prompt ON prompt.id = recipe.trend_id
         WHERE recipe.trend_id = ? AND prompt.status = 'approved' AND prompt.is_public = 1
         ''' + (' FOR SHARE OF recipe, prompt' if db_backend.is_postgres() else ''), (context['trend_id'],))).fetchone()
-    if not row or _plan(row)['hash'] != context['source_hash']:
+    if not row:
         raise Wan3PrimeValidationError('Trend permission changed; open it again', status=409)
+    plan = _plan(row)
+    fields = await _trend_photo_options(db, row, plan, lock=True)
+    updated = _apply_trend_photo_options(plan, fields)
+    if (plan['hash'] != context['source_hash']
+            or updated.get('personalization_hash') != context.get('personalization_hash')):
+        raise Wan3PrimeValidationError('Параметры тренда изменились. Откройте повтор заново',
+                                       status=409, code='repeat_plan_changed')
 
 
 async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict,
@@ -230,11 +318,22 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
             validated = await validate_wan3_recipe(raw, OwnedPublicationProbe())
             await wan3_service_for_model(model).prepare_request(**validated.raw_provider_args())
         recipe = {'model': model, **validated.raw_provider_args()}
+        raw_photo_options = settings.get('happywan_repeat_fields')
+        if raw_photo_options is not None and (model not in {'happywan', 'happywan_prime'}
+                or recipe['scenario'] not in {'reference', 'edit'}):
+            raise Wan3PrimeValidationError('Варианты фото доступны для HappyWan в режиме референсов или редактирования.')
         keys = set(replacement_keys)
         slots = [{**slot, 'binding': 'upload' if slot['key'] in keys else 'fixed'} for slot in source_slots(recipe)]
         revision = {'manual_version': 1, 'owner': actor.user_id, 'recipe': recipe, 'slots': slots,
                     'title': title.strip(), 'description': description.strip(), 'preview_url': preview_url,
                     'preview_type': preview_type}
+        if raw_photo_options is not None:
+            from bot.services.happywan_repeat_choices import manual_trend_fields
+
+            fields = manual_trend_fields(raw_photo_options, prompt=prompt, trend_id=1)
+            _apply_trend_photo_options({'slots': slots, 'hash': 'draft'}, fields)
+            # Use canonical validated fields so a replay keeps the same key.
+            revision['photo_options'] = fields
         publication_key = hashlib.sha256(_json(revision).encode()).hexdigest()
         existing = await (await db.execute('SELECT trend_id FROM wan3_prime_trend_recipes WHERE publication_key = ?',
                                            (publication_key,))).fetchone()
@@ -260,6 +359,13 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
             (trend_id, source_task_id, owner_id, owner_telegram_id, recipe_json, slots_json, publication_key)
             VALUES (?, '', ?, ?, ?, ?, ?)''',
             (trend_id, actor.user_id, actor.telegram_id, _json(recipe), _json(slots), publication_key))
+        if raw_photo_options is not None:
+            from bot.services.happywan_repeat_choices import attach_trend_choices
+
+            fields = manual_trend_fields(raw_photo_options, prompt=prompt, trend_id=trend_id)
+            await attach_trend_choices(db, trend_id=trend_id, owner_telegram_id=actor.telegram_id, fields=fields)
+            await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json = ? WHERE trend_id = ?",
+                             (_json({**recipe, '_manual_photo_options': fields}), trend_id))
         await db.commit()
     await _prepare_published_media(trend_id, preview_url)
     return {'ok': True, 'trend_id': trend_id, 'replayed': False}

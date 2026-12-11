@@ -27,6 +27,7 @@ import { trendCardDescription } from '@/lib/trend-card-description'
 import { TrendContentEditor } from '@/components/trend-content-editor'
 import { TrendShowcase } from '@/components/trend-showcase'
 import { DeferredVideoPreview } from '@/components/deferred-video-preview'
+import { RepeatImageOptionsEditor } from '@/components/repeat-image-options-editor'
 import { TrendCategoryManager } from '@/components/trend-category-manager'
 import { adminShowcaseAction, fetchTrendCatalog, resolveGenjutsuCatalogPrices, ShowcaseApiError, type ShowcaseCategory } from '@/lib/trend-catalog-api'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -193,6 +194,9 @@ export function TrendsTab() {
   const [videoPreviewReady, setVideoPreviewReady] = useState<Record<number, boolean>>({})
   const [videoPreviewFailed, setVideoPreviewFailed] = useState<Record<number, boolean>>({})
 
+  const [happyWanFields, setHappyWanFields] = useState<TrendUserField[]>([])
+  const [busyHappyWanFields, setBusyHappyWanFields] = useState<Set<string>>(new Set())
+  const nextHappyWanField = useRef(0)
   const [wanDraft, setWanDraft] = useState<Wan3TrendDraft | null>(null)
   const curatedVideoModel = model === 'wan_3' || model === 'wan_3_prime' || isHappyWanModel(model) ? model : null
   const isWanUpload = trendKind === 'video' && curatedVideoModel !== null
@@ -202,11 +206,25 @@ export function TrendsTab() {
     : null
   const captureWanDraft = useCallback((draft: Wan3TrendDraft) => setWanDraft(draft), [])
   const validWanDraft = isWanUpload && wanDraft?.recipe.model === model ? wanDraft : null
+  const happyWanOptionsAvailable = isWanUpload && isHappyWanModel(model)
+    && (validWanDraft?.recipe.scenario === 'reference' || validWanDraft?.recipe.scenario === 'edit')
+  useEffect(() => {
+    if (!happyWanOptionsAvailable) setBusyHappyWanFields(old => old.size ? new Set() : old)
+  }, [happyWanOptionsAvailable])
+  const happyWanPhotoSlots = happyWanOptionsAvailable
+    ? (validWanDraft?.recipe.reference_image_urls || []).flatMap((_, index) =>
+      validWanDraft?.replacementKeys.includes(`image:${index}`) ? [index] : [])
+    : []
+  const happyWanFieldsInvalid = happyWanOptionsAvailable && happyWanFields.some(field =>
+    !field.label.trim() || !field.image_choices?.length || field.image_slot_index === undefined
+    || !happyWanPhotoSlots.includes(field.image_slot_index)
+    || happyWanFields.filter(other => other.image_slot_index === field.image_slot_index).length > 1)
   const wanGenerationSettings = useMemo<TrendGenerationSettings | null>(() => validWanDraft ? {
     kind: 'video', model, preview_type: previewKind,
     wan3_recipe: { ...validWanDraft.recipe, prompt: validWanDraft.recipe.prompt.trim() },
     wan3_replacement_keys: validWanDraft.replacementKeys,
-  } : null, [validWanDraft, model, previewKind])
+    ...(happyWanOptionsAvailable && happyWanFields.length ? { happywan_repeat_fields: happyWanFields } : {}),
+  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields])
   const wanSettingsIssue = useMemo(() => wanGenerationSettings && new Blob([JSON.stringify(wanGenerationSettings)]).size > 64_000
     ? 'Рецепт Wan превышает 64 000 байт. Сократите инструкцию или число материалов; текст не обрезается.' : null, [wanGenerationSettings])
   const wanPublicationIssue = wanMetadataIssue || wanSettingsIssue
@@ -378,6 +396,8 @@ export function TrendsTab() {
     setOwnReferences(emptySeedanceUploadReferences())
     setUploadingOwnReferences(false)
     setWanDraft(null)
+    setHappyWanFields([])
+    setBusyHappyWanFields(new Set())
   }, [model, trendKind])
 
   const clearPreview = () => {
@@ -578,10 +598,14 @@ export function TrendsTab() {
   }
 
   const handleCreate = async () => {
-    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy) return
+    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyHappyWanFields.size > 0) return
     const isGenjutsu = trendKind === 'video' && model === 'genjutsu'
     if (isWanUpload && (wanPublicationIssue || !validWanDraft || validWanDraft.issue)) {
       setError(wanPublicationIssue || validWanDraft?.issue || 'Заполните рецепт Wan перед публикацией')
+      return
+    }
+    if (happyWanFieldsInvalid) {
+      setError('Укажите название, выберите разное заменяемое фото для каждой группы и добавьте варианты.')
       return
     }
     const hiddenPrompt = isWanUpload ? validWanDraft!.recipe.prompt.trim() : promptText.trim()
@@ -1128,7 +1152,46 @@ export function TrendsTab() {
               {selectedGenjutsuRecipe ? <p className="text-xs text-muted-foreground">Шагов: {selectedGenjutsuRecipe.steps.length}. Поля и роли берутся из рецепта автоматически; скрытый prompt в карточку тренда не попадает.</p> : <p className="text-xs text-muted-foreground">Создайте рецепт в Higgsfield Genjutsu, затем выберите его здесь.</p>}
             </div>
           ) : isWanUpload ? (
-            <Wan3TrendDraftEditor key={model} model={curatedVideoModel!} disabled={submitting} onChange={captureWanDraft} />
+            <>
+              <Wan3TrendDraftEditor key={model} model={curatedVideoModel!} disabled={submitting} onChange={captureWanDraft} />
+              {happyWanOptionsAvailable ? <section aria-label="Варианты фото HappyWan" className="space-y-3 rounded-xl border border-border p-3">
+                <h3 className="text-sm font-medium">Варианты фото при повторе</h3>
+                <p className="text-xs text-muted-foreground">Отметьте фото как заменяемое выше. Для него можно добавить, например, варианты одежды. Пользователь сможет выбрать вариант или загрузить своё фото.</p>
+                {happyWanFields.map(field => <div key={field.key} className="space-y-2 rounded-lg border border-border p-2">
+                  <label className="block text-xs">Название параметра
+                    <input className="mt-1 w-full rounded border border-border bg-background px-2 py-1" maxLength={48}
+                      value={field.label} placeholder="Одежда"
+                      onChange={event => {
+                        const label = event.target.value
+                        setHappyWanFields(old => old.map(item => item.key === field.key ? { ...item, label } : item))
+                      }} />
+                  </label>
+                  <label className="block text-xs">Какое фото заменить?
+                    <select className="mt-1 w-full rounded border border-border bg-background px-2 py-1"
+                      value={field.image_slot_index ?? ''} onChange={event => {
+                        const index = event.target.value === '' ? undefined : Number(event.target.value)
+                        setHappyWanFields(old => old.map(item => item.key === field.key ? { ...item, image_slot_index: index } : item))
+                      }}>
+                      <option value="">Выберите фото</option>
+                      {happyWanPhotoSlots.map(index => <option key={index} value={index}>Фото {index + 1}</option>)}
+                    </select>
+                  </label>
+                  <RepeatImageOptionsEditor field={field} privatePreview onBusyChange={busy => setBusyHappyWanFields(old => {
+                    const next = new Set(old)
+                    if (busy) next.add(field.key); else next.delete(field.key)
+                    return next
+                  })} onChange={patch => setHappyWanFields(old => old.map(item => item.key === field.key ? { ...item, ...patch } : item))} />
+                  <button type="button" className="text-xs text-destructive" onClick={() => {
+                    setHappyWanFields(old => old.filter(item => item.key !== field.key))
+                    setBusyHappyWanFields(old => { const next = new Set(old); next.delete(field.key); return next })
+                  }}>Удалить параметр</button>
+                </div>)}
+                <button type="button" className="rounded border border-border px-3 py-2 text-xs"
+                  disabled={happyWanFields.length >= 6 || !happyWanPhotoSlots.length}
+                  onClick={() => setHappyWanFields(old => [...old, { key: `photo_option_${++nextHappyWanField.current}`,
+                    label: '', type: 'text', required: true, max_length: 80 }])}>Добавить параметр</button>
+              </section> : null}
+            </>
           ) : trendKind === 'video' ? (
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-2">
@@ -1385,7 +1448,7 @@ export function TrendsTab() {
           <Button
             type="button"
             className="w-full bg-gold text-primary-foreground hover:bg-gold/90"
-            disabled={submitting || uploadingPreview || uploadingOwnReferences || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
+            disabled={submitting || uploadingPreview || uploadingOwnReferences || busyHappyWanFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
             onClick={() => void handleCreate()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}

@@ -881,7 +881,7 @@ export async function fetchWan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3Pr
 export async function fetchWan3PrimeTrendPlan<T extends WanTrendRecipe = Wan3PrimeRecipe>(trendId: number, signal?: AbortSignal): Promise<Wan3PrimeRepeatPlan<T>> {
   return wan3PostJson('repeat-plan', { trend_id: trendId }, signal)
 }
-export async function fetchWan3PrimeTrendRecipe(taskId: string): Promise<{ ok: true; recipe: Wan3PrimeRecipe; slots: Array<Wan3PrimeRepeatSlot & { url: string }> }> {
+export async function fetchWan3PrimeTrendRecipe(taskId: string): Promise<{ ok: true; recipe: Wan3PrimeRecipe | HappyWanRecipe; slots: Array<Wan3PrimeRepeatSlot & { url: string }> }> {
   return wan3PostJson('trends/recipe', { task_id: taskId })
 }
 export async function publishWan3PrimeTrend(payload: { task_id: string; title: string; description: string; replacement_keys: string[] }): Promise<{ ok: true; trend_id: number; replayed: boolean }> {

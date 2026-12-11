@@ -353,3 +353,32 @@ test.each(['happywan', 'happywan_prime'] as const)('manual %s trend saves both r
   expect(wanMock.quoteHappyWan).not.toHaveBeenCalled()
   expect(wanMock.generateHappyWan).not.toHaveBeenCalled()
 })
+
+test('manual HappyWan keeps an uploaded clothing option attached to Photo 2', async () => {
+  render(<TrendsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Видео-тренд' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Видео-нейросеть' }), { target: { value: 'happywan' } })
+  fireEvent.change(await screen.findByLabelText('Что должно происходить?'), { target: { value: 'Сохрани Image1 и меняй Image2' } })
+  fireEvent.change(screen.getByPlaceholderText('Название тренда'), { target: { value: 'Одежда' } })
+  fireEvent.change(screen.getByLabelText('Preview тренда'), { target: { files: [file('preview.jpg')] } })
+  await waitFor(() => expect(screen.getByAltText('Preview тренда')).toHaveAttribute('src', 'https://owned/preview.jpg'))
+  await upload('Добавить фото', 'actor.png')
+  await upload('Добавить фото', 'clothes.png')
+  expect(await screen.findByLabelText('При повторе: Image2')).toHaveValue('replaceable')
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить параметр' }))
+  fireEvent.change(screen.getByLabelText('Название параметра'), { target: { value: 'Одежда' } })
+  fireEvent.change(screen.getByLabelText('Какое фото заменить?'), { target: { value: '1' } })
+  const draft = 'happywan-choice-draft:11111111111111111111111111111111'
+  apiMock.uploadFile.mockResolvedValueOnce({ url: draft } as any)
+  fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [file('coat.png')] } })
+  await screen.findByAltText('coat')
+  expect(apiMock.uploadFile).toHaveBeenLastCalledWith('happywan_repeat_choice_image', expect.any(File))
+  expect(screen.queryByText('Разрешить загрузить свой вариант')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Опубликовать тренд' }))
+  expect(apiMock.submitPrompt.mock.calls[0][0].generationSettings).toMatchObject({
+    wan3_replacement_keys: ['image:0', 'image:1'],
+    happywan_repeat_fields: [{ label: 'Одежда', image_slot_index: 1, image_choices: [{ image_url: draft }] }],
+  })
+  expect(wanMock.generateHappyWan).not.toHaveBeenCalled()
+})
