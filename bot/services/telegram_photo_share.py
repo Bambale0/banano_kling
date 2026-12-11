@@ -1,12 +1,9 @@
-"""Forwardable Telegram photo captions and repeat confirmation helpers."""
-
-from html import escape
+"""Telegram photo sharing and repeat confirmation helpers."""
 
 from redis.exceptions import RedisError
 
-from bot.miniapp_links import bot_start_link
 from bot.services.redis_service import redis_service
-from bot.services.telegram_photo_repeat_links import START_PREFIX, TOKEN_RE
+from bot.services.telegram_photo_repeat_links import TOKEN_RE
 
 # Only public handlers with a clean image creation screen. Never re-enable a hidden model.
 _REPEAT_MODELS = frozenset({"nanobanana", "banana_pro", "banana_2", "banana_2_classic", "nano-banana-2-lite"})
@@ -21,15 +18,8 @@ def photo_inline_webhook_updates(current, wanted: list[str]) -> list[str]:
 
 
 def photo_share_available(bot) -> bool:
-    # Caption forwarding requires an ordinary bot photo, not inline mode.
+    # Publishing a native photo post does not require inline mode.
     return isinstance(getattr(bot, "id", None), int)
-
-
-def shared_photo_caption(bot_username: str, repeat_token: str) -> str:
-    if not TOKEN_RE.fullmatch(repeat_token):
-        raise ValueError("Invalid shared photo token")
-    url = escape(bot_start_link(bot_username, START_PREFIX + repeat_token), quote=True)
-    return f'Создано в NEUROMIX\n\n<a href="{url}">Повторить</a>'
 
 
 def repeat_model(value: str | None) -> str:
@@ -51,6 +41,10 @@ def retain_photo_model(message, model: str | None) -> str:
 
 async def claim_photo_repeat_launch(session_id: str) -> bool:
     """One explicit chargeable launch per screen, even for concurrent callbacks."""
+    return await claim_photo_share_action("repeat-launch", session_id)
+
+
+async def claim_photo_share_action(action: str, session_id: str) -> bool:
     if not TOKEN_RE.fullmatch(session_id):
         return False
     client = await redis_service.get_client()
@@ -58,7 +52,7 @@ async def claim_photo_repeat_launch(session_id: str) -> bool:
         return False
     try:
         return bool(await client.set(
-            redis_service.build_key(f"telegram-photo-repeat-launch:{session_id}"),
+            redis_service.build_key(f"telegram-photo-share-action:{action}:{session_id}"),
             "claimed", nx=True, ex=3600,
         ))
     except (OSError, TimeoutError, RedisError):

@@ -47,6 +47,10 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
+from bot.handlers.telegram_photo_channel_share import offer_channel_picker
+from bot.handlers.telegram_photo_channel_share import (
+    router as photo_channel_share_router,
+)
 from bot.keyboards import (
     get_back_keyboard,
     get_create_image_keyboard,
@@ -116,6 +120,7 @@ from bot.video_reference_policy import (
 
 logger = logging.getLogger(__name__)
 router = Router()
+router.include_router(photo_channel_share_router)
 _reference_upload_locks: dict[int, asyncio.Lock] = {}
 IMAGE_REFERENCE_DOCUMENT_MIME_TYPES = ("image/jpeg", "image/png", "image/webp")
 IMAGE_REFERENCE_MIN_SIDE_PX = 300
@@ -2502,9 +2507,6 @@ async def _shared_photo_for_session(data: dict, task_id: str):
 
 @router.callback_query(F.data.startswith("tps_"))
 async def offer_native_photo_share(callback: types.CallbackQuery):
-    from bot.services.telegram_photo_repeat_links import issue_photo_repeat_link, revoke_photo_repeat_link
-    from bot.services.telegram_photo_share import shared_photo_caption
-
     message = callback.message
     if (
         not isinstance(message, types.Message) or message.chat.type != "private"
@@ -2521,33 +2523,9 @@ async def offer_native_photo_share(callback: types.CallbackQuery):
     if _shareable_photo_recipe(task) is None:
         await callback.answer("Для этой работы нельзя открыть повтор по ссылке.", show_alert=True)
         return
-    me = await callback.bot.get_me()
-    if not me.username:
+    if not await offer_channel_picker(message, callback.from_user.id, task.id, message.photo[-1].file_id):
         await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
         return
-    repeat_token = await issue_photo_repeat_link(task.id, task.user_id)
-    if not repeat_token:
-        await callback.answer("Не удалось подготовить повтор этой работы.", show_alert=True)
-        return
-    try:
-        # A normal Telegram photo message: its clickable caption is forwarded with it.
-        await message.answer_photo(
-            photo=message.photo[-1].file_id,
-            caption=shared_photo_caption(me.username, repeat_token),
-            parse_mode="HTML",
-            protect_content=False,
-        )
-    except TelegramBadRequest:
-        await revoke_photo_repeat_link(repeat_token, callback.from_user.id)
-        await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
-        return
-    await message.answer(
-        "Перешлите фото выше обычной стрелкой Telegram. Ссылка «Повторить» уже в подписи. "
-        "Промпт и исходные файлы не отправляются, фото не добавляется в общую ленту.",
-        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Отключить ссылку", callback_data=f"tpsrevoke_{repeat_token}"),
-        ]]),
-    )
     await callback.answer()
 
 
@@ -3289,10 +3267,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         if not await claim_photo_repeat_launch(str(data.get("photo_repeat_session") or "")):
             await callback.answer("Не удалось запустить повтор. Если он не начался, откройте ссылку заново.", show_alert=True)
             return
-    if unit_cost > 0 and not is_admin:
-        if not await deduct_credits(callback.from_user.id, unit_cost):
-            await callback.answer("Не удалось списать бананы.", show_alert=True)
-            return
+    if unit_cost > 0 and not is_admin and not await deduct_credits(callback.from_user.id, unit_cost):
+        await callback.answer("Не удалось списать бананы.", show_alert=True)
+        return
 
     callback_url = config.kie_notification_url if config.WEBHOOK_HOST else None
     model_label = get_image_model_label(img_service)

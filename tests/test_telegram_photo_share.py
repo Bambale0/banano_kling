@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from bot.services import telegram_photo_repeat_links as links
 from bot.services import telegram_photo_share as sharing
 from bot.services.referral_service import referral_code_from_start_param
-from bot.services import telegram_photo_repeat_links as links
 
 REPEAT_TOKEN = "4123" * 8
 
@@ -18,27 +18,48 @@ def test_no_hidden_model_or_unmatched_attribution():
 
 
 @pytest.mark.asyncio
-async def test_bot_sends_a_forwardable_photo_with_the_repeat_link_in_its_caption(monkeypatch):
+async def test_photo_is_published_to_chosen_channel_with_pink_button_only_after_confirmation(monkeypatch):
     from aiogram import types
 
     from bot.handlers import generation
+    from bot.handlers import telegram_photo_channel_share as channel_share
 
     task = SimpleNamespace(
         id=456, user_id=12, type="image", status="completed", model="banana_2", preset_id="",
         result_url="https://example.test/output.jpg", request_data='{"prompt":"hidden"}', aspect_ratio="9:16",
     )
     issue = AsyncMock(return_value=REPEAT_TOKEN)
-    monkeypatch.setattr(links, "issue_photo_repeat_link", issue)
+    monkeypatch.setattr(channel_share, "issue_photo_repeat_link", issue)
     owned = AsyncMock(return_value=(task, None))
     monkeypatch.setattr(generation, "_owned_completed_feed_task", owned)
-    monkeypatch.setattr(generation, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="CODE")))
+
+    entries = {}
+    async def put(key, value, ttl_seconds):
+        assert ttl_seconds == 600
+        entries[key] = value
+        return True
+
+    async def get(key):
+        return entries.get(key)
+
+    async def drop(key):
+        return entries.pop(key, None) is not None
+
+    monkeypatch.setattr(sharing.redis_service, "set", put)
+    monkeypatch.setattr(sharing.redis_service, "get", get)
+    monkeypatch.setattr(sharing.redis_service, "delete", drop)
+    claim = AsyncMock(return_value=True)
+    monkeypatch.setattr(sharing, "claim_photo_share_action", claim)
+
     answer = AsyncMock()
-    send_photo = AsyncMock()
-    monkeypatch.setattr(types.Message, "answer_photo", send_photo)
     monkeypatch.setattr(types.Message, "answer", answer)
+    private_chat = types.Chat(id=123, type="private")
+    bot_user = types.User(id=9, is_bot=True, first_name="Fixture")
+    owner = types.User(id=123, is_bot=False, first_name="Author")
+    channel_id = -1001234567890
     message = types.Message(
-        message_id=1, date=int(time.time()), chat=types.Chat(id=123, type="private"),
-        from_user=types.User(id=9, is_bot=True, first_name="Fixture"),
+        message_id=1, date=int(time.time()), chat=private_chat,
+        from_user=bot_user,
         photo=[types.PhotoSize(file_id="small", file_unique_id="s", width=128, height=128),
                types.PhotoSize(file_id="original-post-image", file_unique_id="p", width=768, height=768)],
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
@@ -47,30 +68,59 @@ async def test_bot_sends_a_forwardable_photo_with_the_repeat_link_in_its_caption
     )
     bot = SimpleNamespace(
         id=9, get_me=AsyncMock(return_value=SimpleNamespace(username="FixtureBot", supports_inline_queries=False)),
-        get_webhook_info=AsyncMock(return_value=SimpleNamespace(url="https://example.test/tg", allowed_updates=["message"])),
+        get_chat_member=AsyncMock(return_value=SimpleNamespace(status="administrator", can_post_messages=True)),
+        get_chat=AsyncMock(return_value=SimpleNamespace(id=channel_id, title="Test channel", type="channel")),
+        send_photo=AsyncMock(),
     )
-    callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=123), bot=bot, data="tps_456", answer=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data="tps_456", answer=AsyncMock())
     await generation.offer_native_photo_share(callback)
-    send_photo.assert_awaited_once()
-    params = send_photo.await_args.kwargs
-    assert params["photo"] == "original-post-image"
-    assert params["caption"] == (
-        'Создано в NEUROMIX\n\n<a href="https://t.me/FixtureBot?start=sharedphoto_'
-        + REPEAT_TOKEN + '">Повторить</a>'
-    )
-    assert params["parse_mode"] == "HTML" and params["protect_content"] is False
-    assert "reply_markup" not in params
-    assert "стрелкой Telegram" in answer.await_args.args[0]
-    bot.get_webhook_info.assert_not_called()
-    issue.assert_awaited_once_with(456, 12)
+    request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
+    assert request.chat_is_channel and request.bot_is_member
     owned.assert_awaited_once_with(callback, "456")
+    issue.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+
+    other = types.User(id=321, is_bot=False, first_name="Other")
     answer.reset_mock()
-    send_photo.reset_mock()
     await generation.offer_native_photo_share(SimpleNamespace(
-        message=message, from_user=SimpleNamespace(id=321), bot=bot, data="tps_456", answer=AsyncMock(),
+        message=message, from_user=other, bot=bot, data="tps_456", answer=AsyncMock(),
     ))
     answer.assert_not_awaited()
-    send_photo.assert_not_awaited()
+
+    selection = SimpleNamespace(
+        chat=private_chat, from_user=owner, bot=bot,
+        chat_shared=types.ChatShared(request_id=request.request_id, chat_id=channel_id),
+        answer=AsyncMock(), answer_photo=AsyncMock(),
+    )
+    await channel_share.channel_selected(selection)
+    selection.answer_photo.assert_awaited_once()
+    preview_markup = selection.answer_photo.await_args.kwargs["reply_markup"]
+    button = preview_markup.inline_keyboard[0][0]
+    assert button.text == "Опубликовать" and button.url is None
+    bot.send_photo.assert_not_awaited()
+
+    preview = message.model_copy(update={"reply_markup": preview_markup})
+    confirm = SimpleNamespace(message=preview, from_user=owner, bot=bot, data=button.callback_data, answer=AsyncMock())
+
+    # If publishing rights disappear between preview and confirm, no post is sent.
+    bot.get_chat_member.return_value = SimpleNamespace(status="administrator", can_post_messages=False)
+    await channel_share.publish_photo_channel_post(confirm)
+    bot.send_photo.assert_not_awaited()
+    issue.assert_not_awaited()
+
+    bot.get_chat_member.return_value.can_post_messages = True
+    await channel_share.publish_photo_channel_post(confirm)
+    await channel_share.publish_photo_channel_post(confirm)
+    bot.send_photo.assert_awaited_once()
+    issue.assert_awaited_once_with(456, 12)
+    params = bot.send_photo.await_args.kwargs
+    assert params["photo"] == "original-post-image" and params["chat_id"] == channel_id
+    assert params["caption"] == channel_share.CAPTION and "1. Нажми «Повторить»" in params["caption"]
+    post_button = params["reply_markup"].inline_keyboard[0][0]
+    assert post_button.style == "danger" and "Повторить" in post_button.text
+    assert post_button.url == "https://t.me/FixtureBot?start=sharedphoto_" + REPEAT_TOKEN
+    assert not post_button.callback_data and not post_button.switch_inline_query
+    assert "inline_query" not in generation.router.resolve_used_update_types()
 
 
 def test_result_keyboard_only_offers_share_to_explicit_supported_photo_delivery():
@@ -117,7 +167,7 @@ def test_webhook_subscription_preserves_explicit_and_default_events():
     assert sharing.photo_inline_webhook_updates(current, wanted) == sorted(wanted)
 
 
-def test_caption_sharing_does_not_depend_on_botfather_inline_setting():
+def test_channel_sharing_does_not_depend_on_botfather_inline_setting():
     assert sharing.photo_share_available(SimpleNamespace(id=9))
     assert not sharing.photo_share_available(SimpleNamespace())
 
@@ -125,9 +175,11 @@ def test_caption_sharing_does_not_depend_on_botfather_inline_setting():
 @pytest.mark.asyncio
 async def test_exact_photo_link_and_referral_survive_redis_expiry_and_revoke(monkeypatch, tmp_path, caplog):
     import json
+
     from aiogram.fsm.context import FSMContext
     from aiogram.fsm.storage.base import StorageKey
     from aiogram.fsm.storage.memory import MemoryStorage
+
     from bot import database
     from bot.handlers import common, generation
     from bot.services import referral_service
