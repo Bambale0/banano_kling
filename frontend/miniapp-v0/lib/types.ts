@@ -267,6 +267,7 @@ export interface TrendUserField {
 }
 
 export interface TrendGenerationSettings {
+  happywan_repeat_fields?: TrendUserField[]
   kind: 'image' | 'video'
   // Manual WAN recipes supply their own input roles and aspect ratio.
   user_input?: 'photo'
