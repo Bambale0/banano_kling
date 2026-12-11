@@ -24,15 +24,17 @@ _MAX_BYTES = 20 * 1024**2
 
 
 def choice_url(source_id: int, asset_id: str) -> str:
-    return f"{config.mini_app_url.rstrip('/')}/api/happywan/repeat-choice/{source_id}/{asset_id}.jpg"
+    scope = "repeat-choice" if source_id > 0 else "trend-repeat-choice"
+    return f"{config.mini_app_url.rstrip('/')}/api/happywan/{scope}/{abs(source_id)}/{asset_id}.jpg"
 
 
 def choice_identity(url: str) -> tuple[int, str] | None:
-    match = re.search(r"/api/happywan/repeat-choice/([1-9][0-9]{0,18})/([a-f0-9]{32})\.jpg$", urlsplit(url).path)
+    match = re.search(r"/api/happywan/(repeat-choice|trend-repeat-choice)/([1-9][0-9]{0,18})/([a-f0-9]{32})\.jpg$",
+                      urlsplit(url).path)
     if not match:
         return None
-    source_id, asset = int(match[1]), match[2]
-    return (source_id, asset) if choice_url(source_id, asset) == url else None
+    source_id = int(match[2]) if match[1] == "repeat-choice" else -int(match[2])
+    return (source_id, match[3]) if choice_url(source_id, match[3]) == url else None
 
 
 def private_choice_path(url: str) -> Path | None:
@@ -142,6 +144,9 @@ async def stage_choice(raw: bytes, *, actor_telegram_id: int) -> str:
 async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_id: int):
     if not isinstance(raw_fields, list):
         return raw_fields
+    from bot.services.wan3_prime_trends import init_trend_schema
+
+    await init_trend_schema()
     result = []
     async with db_backend.connect() as db:
         await _lock_actor(db, actor_telegram_id)
@@ -169,7 +174,7 @@ async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_i
                     "SET created_at = CASE WHEN published_once = 0 THEN CURRENT_TIMESTAMP ELSE created_at END "
                     "WHERE asset_path = ? AND owner_telegram_id = ? "
                     "AND (published_once = 1 OR created_at >= ?) "
-                    "AND (published_generation_id IS NULL OR published_generation_id = ?)",
+                    "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
                     (asset, actor_telegram_id, _draft_cutoff(), source_id),
                 )
                 if cursor.rowcount != 1 or not (_ROOT / f"{asset}.jpg").is_file():
@@ -209,7 +214,7 @@ async def write_choices_in_publication(db, source, grant, *, actor_telegram_id: 
         cursor = await db.execute(
             "UPDATE generation_repeat_choice_uploads SET published_generation_id = ?, published_once = 1 "
             "WHERE asset_path = ? AND owner_telegram_id = ? AND (published_once = 1 OR created_at >= ?) "
-            "AND (published_generation_id IS NULL OR published_generation_id = ?)",
+            "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
             (source_id, asset, actor_telegram_id, _draft_cutoff(), source_id),
         )
         if cursor.rowcount != 1:
@@ -224,10 +229,82 @@ async def write_choices_in_publication(db, source, grant, *, actor_telegram_id: 
     )
 
 
+def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
+    from bot.repeat_personalization import normalize_repeat_fields
+
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise ValueError("Добавьте группы вариантов фото")
+    pending = []
+    for field in raw_fields:
+        if (not isinstance(field, dict) or type(field.get("image_slot_index")) is not int
+                or not isinstance(field.get("image_choices"), list) or not field["image_choices"]):
+            raise ValueError("Выберите заменяемое фото и добавьте варианты")
+        options = []
+        for option in field["image_choices"]:
+            token = option.get("image_url") if isinstance(option, dict) else None
+            if not isinstance(token, str) or not token.startswith(_DRAFT) or not _ID.fullmatch(token[len(_DRAFT):]):
+                raise ValueError("Загрузите варианты фото в редакторе тренда")
+            options.append({**option, "image_url": choice_url(-trend_id, token[len(_DRAFT):])})
+        pending.append({**field, "image_choices": options, "allow_custom_image": True})
+    return normalize_repeat_fields(pending, prompt=prompt, allow_happywan_choices=True)
+
+
+async def attach_trend_choices(db, *, trend_id: int, owner_telegram_id: int, fields):
+    assets = {choice_identity(option["image_url"]) for field in fields for option in field["image_choices"]}
+    if any(not item or item[0] != -trend_id for item in assets):
+        raise ValueError("Фотография варианта недоступна")
+    for asset in sorted(item[1] for item in assets if item):
+        if not (_ROOT / f"{asset}.jpg").is_file():
+            raise ValueError("Фотография варианта недоступна")
+        updated = await db.execute(
+            "UPDATE generation_repeat_choice_uploads SET published_once = 1 "
+            "WHERE asset_path = ? AND owner_telegram_id = ? AND published_once = 0 "
+            "AND published_generation_id IS NULL AND created_at >= ?",
+            (asset, owner_telegram_id, _draft_cutoff()),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("Загрузите свежие фотографии вариантов из своего аккаунта")
+        await db.execute(
+            "INSERT INTO happywan_trend_choice_uploads (asset_path, trend_id) VALUES (?, ?)",
+            (asset, trend_id),
+        )
+
+
+async def _published_trend_paths(identities: set[tuple[int, str]]) -> dict[tuple[int, str], Path]:
+    if not identities:
+        return {}
+    pairs = sorted(identities)
+    predicate = " OR ".join("(t.trend_id = ? AND a.asset_path = ?)" for _ in pairs)
+    parameters = tuple(part for trend_id, asset in pairs for part in (-trend_id, asset))
+    async with db_backend.connect() as db:
+        rows = await (await db.execute(
+            "SELECT t.trend_id, a.asset_path, t.recipe_json FROM happywan_trend_choice_uploads a "
+            "JOIN wan3_prime_trend_recipes t ON t.trend_id = a.trend_id "
+            "JOIN user_prompts p ON p.id = t.trend_id "
+            "WHERE p.status = 'approved' AND p.is_public "
+            "AND p.model IN ('happywan', 'happywan_prime') AND (" + predicate + ")",
+            parameters,
+        )).fetchall()
+    result = {}
+    for row in rows:
+        identity = (-int(row[0]), str(row[1]))
+        fields = json.loads(row[2]).get("_manual_photo_options") or []
+        expected = choice_url(*identity)
+        path = _ROOT / f"{identity[1]}.jpg"
+        if path.is_file() and any(
+            item.get("image_url") == expected for field in fields for item in field.get("image_choices") or ()
+        ):
+            result[identity] = path
+    return result
+
+
 async def _published_paths(identities: set[tuple[int, str]]) -> dict[tuple[int, str], Path]:
     if not identities or any(not _ID.fullmatch(asset_id) for _, asset_id in identities):
         return {}
-    pairs = sorted(identities)
+    trend_results = await _published_trend_paths({pair for pair in identities if pair[0] < 0})
+    pairs = sorted(pair for pair in identities if pair[0] > 0)
+    if not pairs:
+        return trend_results
     predicate = " OR ".join("(g.id = ? AND a.asset_path = ?)" for _ in pairs)
     parameters = tuple(part for pair in pairs for part in pair)
     async with db_backend.connect() as db:
@@ -239,7 +316,7 @@ async def _published_paths(identities: set[tuple[int, str]]) -> dict[tuple[int, 
             "AND COALESCE(g.result_url, '') <> '' AND (" + predicate + ")",
             parameters,
         )).fetchall()
-    result = {}
+    result = trend_results
     from bot.repeat_personalization import _decode_fields
 
     for row in rows:
@@ -267,6 +344,17 @@ async def published_choice_media(request: web.Request) -> web.FileResponse:
 
     path = await published_path(int(request.match_info["source_id"]), request.match_info["asset_id"]) if (
         public_enabled() and re.fullmatch(r"[1-9][0-9]{0,18}", request.match_info["source_id"])
+    ) else None
+    if not path:
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+async def published_trend_choice_media(request: web.Request) -> web.FileResponse:
+    from bot.repeat_personalization import public_enabled
+
+    raw_id = request.match_info["trend_id"]
+    path = await published_path(-int(raw_id), request.match_info["asset_id"]) if (
+        public_enabled() and re.fullmatch(r"[1-9][0-9]{0,18}", raw_id)
     ) else None
     if not path:
         raise web.HTTPNotFound()
