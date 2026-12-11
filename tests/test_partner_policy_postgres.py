@@ -295,3 +295,46 @@ async def test_freekassa_verified_attempt_wins_wallet_and_blocks_late_checkout_w
     row = await database.get_transaction_by_order(order_id)
     assert row.status == "completed" and row.payment_id == winner
     assert float((await database.get_or_create_user(buyer.telegram_id)).credits) == before + 37
+
+@pytest.mark.asyncio
+async def test_photo_repeat_links_upgrade_existing_postgres_schema():
+    from psycopg import sql
+
+    from bot.postgres_aiosqlite import PostgresConnection
+    from bot.services.telegram_photo_repeat_links import init_photo_repeat_links
+
+    dsn = os.environ["DATABASE_URL"]
+    params = conninfo_to_dict(dsn)
+    assert params.get("dbname") == "banano_partner_test"
+    assert params.get("host") in {"localhost", "127.0.0.1"}
+    schema = sql.Identifier(f"photo_repeat_upgrade_{uuid4().hex}")
+    async with await psycopg.AsyncConnection.connect(dsn) as conn:
+        try:
+            await conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+            await conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(schema))
+            await conn.execute("CREATE TABLE users (id BIGINT PRIMARY KEY)")
+            await conn.execute("CREATE TABLE generation_tasks (id BIGINT PRIMARY KEY)")
+            before = await conn.execute("SELECT to_regclass('telegram_photo_repeat_links')")
+            assert await before.fetchone() == (None,)
+
+            adapter = PostgresConnection(conn)
+            await init_photo_repeat_links(adapter)
+            await init_photo_repeat_links(adapter)
+
+            indexes = await conn.execute(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND tablename = 'telegram_photo_repeat_links'"
+            )
+            assert {row[0] for row in await indexes.fetchall()} == {
+                "telegram_photo_repeat_links_pkey",
+                "idx_photo_repeat_generation",
+                "idx_photo_repeat_owner",
+            }
+            await conn.execute("INSERT INTO users VALUES (1)")
+            await conn.execute("INSERT INTO generation_tasks VALUES (2)")
+            await adapter.execute("INSERT INTO telegram_photo_repeat_links VALUES (?, ?, ?)", ("test", 2, 1))
+            await conn.execute("DELETE FROM generation_tasks WHERE id = 2")
+            cursor = await adapter.execute("SELECT count(*) FROM telegram_photo_repeat_links")
+            assert (await cursor.fetchone())[0] == 0
+        finally:
+            await conn.rollback()
