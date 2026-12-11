@@ -21,9 +21,11 @@ CREATE TABLE IF NOT EXISTS telegram_photo_repeat_links (
 
 
 async def init_photo_repeat_links(conn) -> None:
-    await conn.execute(_LINK_TABLE)
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_photo_repeat_generation ON telegram_photo_repeat_links(generation_id)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_photo_repeat_owner ON telegram_photo_repeat_links(owner_id)")
+    # PostgreSQL's SQLite compatibility adapter skips DDL submitted via execute().
+    ddl = conn.execute_native_ddl if db.is_postgres() else conn.execute
+    await ddl(_LINK_TABLE)
+    await ddl("CREATE INDEX IF NOT EXISTS idx_photo_repeat_generation ON telegram_photo_repeat_links(generation_id)")
+    await ddl("CREATE INDEX IF NOT EXISTS idx_photo_repeat_owner ON telegram_photo_repeat_links(owner_id)")
 
 
 def _token_digest(token: str) -> str:
