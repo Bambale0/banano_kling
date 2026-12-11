@@ -229,7 +229,10 @@ async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
         ensure_repeat_model_available(actor, plan['recipe']['model'])
         fields = await _trend_photo_options(db, row, plan)
     if fields:
-        from bot.services.happywan_repeat_choices import all_choices_still_published, choice_identity
+        from bot.services.happywan_repeat_choices import (
+            all_choices_still_published,
+            choice_identity,
+        )
 
         identities = {choice_identity(option['image_url']) for field in fields for option in field['image_choices']}
         if not await all_choices_still_published(identities):
