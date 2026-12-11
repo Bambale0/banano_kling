@@ -1,0 +1,30 @@
+name: Operate Nano Banana 3 production rates
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+        description: Exact SHA from verified production deploy
+      operation:
+        required: true
+        type: choice
+        options: [preview, publish, reconcile]
+        description: Registration-only workflow on main; production operator runs from tanyapi
+
+permissions:
+  contents: read
+
+jobs:
+  registration_only:
+    name: Default-branch workflow registration (no production access)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Explain safe dispatch boundary
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "This default-branch registration is intentionally inert."
+          echo "It has no secrets, SSH access, deployment permissions, or production actions."
+          echo "Use the separately reviewed tanyapi workflow only after its protected environment is provisioned."
