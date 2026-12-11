@@ -61,7 +61,7 @@ async def wan_postgres_schema(tmp_path, monkeypatch):
         await lifecycle.init_schema()
         async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as conn:
             await conn.execute("TRUNCATE wan3_prime_intents, wan3_prime_media, wan3_prime_upload_sessions, "
-                               "wan3_prime_cleanup_cursor, wan3_prime_trend_recipes, trend_generation_runs, "
+                               "wan3_prime_cleanup_cursor, wan3_prime_trend_recipes, happywan_trend_choice_uploads, trend_generation_runs, "
                                "wan3_prime_result_retries, wan3_prime_recovery_candidates, wan3_prime_operator_audit, prompt_repeat_events")
             await conn.commit()
         yield
