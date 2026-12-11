@@ -1879,11 +1879,14 @@ async def _start_image_generation_task(
             make_user_friendly_generation_error(error_message),
         )
     await complete_video_task(local_task_id, None)
-    return {
+    failure = {
         "status": "failed",
         "task_id": local_task_id,
         "runtime_img_service": runtime_img_service,
     }
+    if isinstance(result, dict) and result.get("error_code") == "reference_too_large":
+        failure["error_code"] = "reference_too_large"
+    return failure
 
 
 # =============================================================================

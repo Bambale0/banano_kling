@@ -398,6 +398,16 @@ class RenderGridNanoBananaProvider:
                     "retryable": False,
                 }
 
+            if status in {400, 413, 422} and "file exceeds the maximum allowed size" in str(exc).casefold():
+                return {
+                    "error": "File exceeds the maximum allowed size",
+                    "error_code": "reference_too_large",
+                    "provider": "rendergrid",
+                    "provider_model": self.model_name,
+                    "http_status": status,
+                    "retryable": False,
+                }
+
             if not self._is_technical_fallback_error(exc):
                 logger.warning(
                     "Nano Banana RenderGrid request rejected without provider switch: "

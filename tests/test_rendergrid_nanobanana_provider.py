@@ -320,3 +320,20 @@ def test_rendergrid_status_poll_respects_provider_minimum_interval():
     assert second["status"] == "pending"
     assert second["poll_throttled"] is True
     provider.client.get_creation.assert_awaited_once_with("creation-throttled")
+
+
+def test_rendergrid_oversized_reference_is_a_terminal_input_error():
+    provider = _provider("nano-banana-pro")
+    provider.client.generate_image = AsyncMock(
+        side_effect=RenderGridProviderError(
+            "File exceeds the maximum allowed size", status=400, code="ERR_INVALID_REQUEST"
+        )
+    )
+
+    result = asyncio.run(
+        provider.generate_image("Portrait", "1:1", "2K", ["https://cdn.example/ref.jpg"], "png")
+    )
+
+    assert result["error_code"] == "reference_too_large"
+    assert result["retryable"] is False
+    provider.client.generate_image.assert_awaited_once()

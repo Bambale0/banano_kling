@@ -1245,3 +1245,35 @@ async def test_pre_dispatch_exception_finishes_claim_without_provider_call(monke
     assert complete.await_args.kwargs["status"] == "failed"
     assert complete.await_args.kwargs["http_status"] == 503
 
+
+
+@pytest.mark.asyncio
+async def test_image_trend_oversized_reference_refunds_once(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot import miniapp, trend_api
+
+    trend = trusted_trend_run(_trend(), ["https://example.test/large.jpg"])
+    monkeypatch.setattr(miniapp, "available_image_models", lambda **_: [
+        {"id": trend.model, "ratios": [trend.ratio], "max_references": 8},
+    ])
+    monkeypatch.setattr(trend_api, "_validate_uploaded_references", lambda *_: None)
+    monkeypatch.setattr(trend_api, "touch_saved_references", AsyncMock())
+    monkeypatch.setattr(trend_api, "get_actor_tariff", AsyncMock())
+    monkeypatch.setattr(trend_api, "estimate_trend_repeat_cost", lambda *_, **__: 5)
+    monkeypatch.setattr(trend_api, "_debit_for_generation", AsyncMock(return_value=(True, None)))
+    launch = AsyncMock(return_value={"status": "failed", "error_code": "reference_too_large"})
+    monkeypatch.setattr(miniapp, "_start_image_generation_task_lazy", launch)
+    refund = AsyncMock()
+    monkeypatch.setattr(trend_api, "add_credits", refund)
+
+    response = await trend_api._run_image_trend(
+        SimpleNamespace(app={}), telegram_id=123, user=object(), trend=trend,
+    )
+
+    assert response.status == 422
+    assert json.loads(response.text)["code"] == "reference_too_large"
+    launch.assert_awaited_once()
+    refund.assert_awaited_once_with(123, 5)
