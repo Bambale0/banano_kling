@@ -241,7 +241,9 @@ async def test_happywan_trend_persists_owned_media_and_public_repeat_load_is_rea
 async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path):
     import io
 
-    from bot.services import happywan_repeat_choices as choices, media_input_utils, wan3_prime_repeat as repeat
+    from bot.services import happywan_repeat_choices as choices
+    from bot.services import media_input_utils
+    from bot.services import wan3_prime_repeat as repeat
 
     admin, kwargs = await setup_publication(monkeypatch, tmp_path, 'happywan')
     monkeypatch.setattr(choices, '_ROOT', tmp_path / 'private-options')
