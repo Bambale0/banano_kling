@@ -1,0 +1,58 @@
+# UGC-01 execution ledger — source inventory (partial)
+
+Baseline: `8db30a2f4376643c4160af88d4c8564fd36c4a19` on `tanyapi`. Parent architectural proposal: #840 (draft). No changes to runtime, DB, billing, CI, feature flags or production.
+
+## Evidence and risk
+- Existing model authority: `bot/model_capabilities.py`, `bot/model_catalog_service.py`, native static lists in `bot/miniapp.py`, HappyWan configuration in `bot/services/happywan_settings.py`. Do not add a competing runtime registry. JSON snapshot is audit evidence only.
+- Static inventory extracted from pinned source: 23 video capability keys, 26 video aliases, 11 image catalogue IDs, 14 video catalogue IDs, 2 HappyWan identities. Counts overlap; not a count of public or operational models. Dynamic extensions and runtime settings still need explicit inspection.
+- Browser catalogue is read-only and its availability metadata is not wallet authorization. Keep Web/VK actor boundaries.
+- #837 and #838 merged; #839 remains open. Push CI and production reliable deployment for baseline were in progress when inspected. SentinelX docker ps failed with snap home configuration error; no running SHA or production smoke verified.
+- Candidate test paths and names in the JSON were checked against pinned source; no tests executed. All pilot rows remain UNKNOWN, with expected support from the architecture/product requirements, not inferred capability flags. No unsupported classification used to hide a gap.
+
+## Next slices
+1. Finish model/scenario/surface/role inventory and trace all journeys, including legacy recipes, exact quote/submit and delivery/ACL. Reconcile #839 and dynamic availability.
+2. Execute characterized public-seam tests in isolated fixtures; collect precise node IDs/results and browser artifacts, separate production observation from CI. Missing or skipped required tests remain blocking.
+3. UGC-02: implement independent base/head expectation validation and fail-closed executed-result verification; negative fixtures for removed HappyWan launch and Seedance clothing choice. Integrate with existing protected regression context only after complete baseline and review; no weakening of existing gates.
+4. No schema/API/UI/FSM, provider/payment, rollout or config changes in this slice. Rollback: discard this unmerged documentation branch. Production deploy is not requested by this slice.
+
+## Skills and verification
+Read global .agents AGENTS.md/router, test-driven-development and verification-before-completion; project AGENTS.md/README; Bambale0/skills tdd; inspected claw release-hardening and anthropics webapp-testing for later execution. Public seams already specified by UGC backlog. Static checks: extract literal IDs and aliases, ensure alias targets exist, verify candidate test names in pinned files. Full CI, browser, runtime and financial tests not run for this documentation slice. Do not mark UGC-01 or UGC-02 complete.
+
+## UGC-02 — validation foundation (not enabled)
+
+- Resolved #839 merge conflict with #838 in commit 861b0d972a7b0be900964baeb69241241a5b9c30; both changes and ledger entries preserved. New CI pending.
+- Added pure validation of complete supported-expectation manifests, no deletion/reclassification/test removal, strict execution SHA, no missing/duplicate/non-passing required results. It cannot certify coverage completeness or authenticity by itself; trusted base, collection of actual runner artifacts and protected integration remain mandatory. No live CI configuration changed.
+- Isolated pytest: 17 passed. Initial test-first run failed at import (module absent), not a behavioral red run. Fixtures are synthetic, not evidence that production HappyWan/Seedance journeys passed. Full regression and production smoke not executed for this slice.
+
+## UGC-02 — pytest execution evidence adapter
+
+- Synced UGC branch with tanyapi 3098672a; original inventory remains explicitly pinned to its earlier source revision until refreshed. Seedance #839 synced separately at 214508867f5ab6dbc69aefb2fadd7679f6a3c537; fresh CI required.
+- Added opt-in pytest plugin to collect exact node IDs, all three phases, xfail markers and actual checkout SHA. Failed sessions cannot supply passing evidence. No changes to protected workflow or production behavior. The collector alone is not a trusted attestation; base-owned orchestration, browser evidence and review remain necessary.
+- Local isolated integration tests on Python 3.13/pytest 9.0.2: 6 passed in 6.72s; compileall passed. Initial red run: 6 failures because plugin absent, not a behavioral red run. Full project tests still require GitHub CI.
+
+- Reviewed exact fixtures for #838/#839 and recorded five additional candidate checks with source SHAs and limitations. HappyWan saved-prompt test opens only happywan; Seedance provider-order test is seedance_2, not 2.5. Component tests are not full browser journeys. All follow-up evidence remains UNKNOWN until execution on reviewed baseline.
+
+## UGC-02 — CI lint correction and variant coverage
+
+- CI run 48992418366 failed Ruff PLW1510 on subprocess.run; added explicit check=False because the integration test asserts the expected return code (including failure cases). No lint suppression. Previous dependent regression/E2E/Docker jobs skipped, not passed.
+- Parametrized the existing HappyWan saved-caption FSM regression for HappyWan and HappyWan Prime; assert quote and launch retain exact model identity. Added validator rejection for nonzero/missing/noninteger session exit code. This closes a validation gap, not proof of actual model execution. Fresh CI required; no production changes.
+
+- Instrumented the existing safe regression job on the draft UGC branch to export actual pytest phase outcomes as a GitHub Actions artifact, including failed sessions. Existing test selection, pipefail, PostgreSQL step and required status aggregation preserved. Artifact is observational until independent trusted validation is installed; no claim of mandatory parity enforcement. Candidate exact HappyWan/Prime IDs recorded as UNKNOWN.
+
+## UGC-02 — browser evidence and verified checkpoint
+
+- #839 merged at 26e658dc; all four required PR gates green. Production deploy was in progress at checkpoint. #846 opened from released code for exact model-specific Seedance 2.0/2.5 tests, test-only diff.
+- Recorded actual historical CI job logs (6696/6672 passed, 317 skipped each) and three successful Seedance 2.5 viewport runs at exact checkout SHAs. Artifact metadata verified, not bytes. No skipped tests promoted to verified.
+- Browser CI wrapper preserves all 18 original commands, order, native flag and nonzero exit; adds command-level JSONL artifact with actual git SHA. Local bash syntax and two synthetic process tests passed (all commands succeed / failure stops subsequent commands). Browser script-level evidence cannot certify each scenario or protect against tampered PR code. Mandatory parity gate stays disabled until complete reviewed manifest and trusted execution exist.
+
+## UGC-02 — negative expectations
+
+- Extend pure validator to preserve both supported and unsupported expectation polarity. Require the exact denial tests to execute and pass; unknown is not a valid expectation in a complete manifest. No automatic authorization for capability expansion; future explicit changes require independently reviewed policy evolution.
+- Local behavioral RED: 3 failed, 6 passed on new tests against prior validator. GREEN: 31 passed (22 existing + 9 new). Synthetic validator tests only, not a real Web/ACL runtime proof. Code/test blob hashes verified against locally tested bytes. Keep follow-up isolated from running #842 CI; no runtime or protected gate activation.
+
+## UGC-02 — fix container checkout ownership
+
+- CI 48995322055 / job 150701407028 failed before any browser command: Git rejected checkout ownership inside Playwright (exit 128). Python and safe regression passed; Docker skipped. No browser evidence for that SHA.
+- Reproduced actual ownership error with root-owned temporary Git checkout and unprivileged nobody user (RED exit 128). Scoped per-command safe.directory to CI workspace; compare actual HEAD with mandatory GITHUB_SHA. No global trust change.
+- GREEN local checks: bash syntax, all 18 mocked commands recorded at exact SHA, mismatched SHA rejected before command execution, first failing process propagated exit 7 and halted subsequent commands, ordinary Git invocation still rejects foreign ownership. Actual browser execution remains pending CI.
+- Integrated previously isolated cross-surface evidence (26 rows / 22 historical nodes) and negative expectation validator (31 local tests previously passed). No production gate bypass or runtime change.

@@ -49,9 +49,9 @@ def message(text, number, *, chat_id=101, thread=None, photo=None, caption=None)
     return item
 
 
-async def open_draft():
+async def open_draft(model="happywan"):
     state = FakeState()
-    await wan.open_happywan_preview(FakeCallback("happywan_open:happywan"), state)
+    await wan.open_happywan_preview(FakeCallback(f"happywan_open:{model}"), state)
     return state
 
 
@@ -254,8 +254,9 @@ async def test_displayed_cost_uses_existing_creator_policy_and_video_bound(monke
 
 
 @pytest.mark.asyncio
-async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtime):
-    state = await open_draft()
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtime, model):
+    state = await open_draft(model)
     await dispatch(state, message(None, 110, photo=[FakeFile("image-one")], caption="Оживи фото"))
     draft = await snapshot(state)
     assert draft["recipe"]["prompt"] == "Оживи фото"
@@ -269,6 +270,8 @@ async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtim
                          wan.happywan_preview_action(second, state))
     assert len(runtime.quotes) == len(runtime.launches) == 1
     assert runtime.launches[0]["recipe"]["prompt"] == "Оживи фото"
+    assert runtime.quotes[0]["recipe"]["model"] == model
+    assert runtime.launches[0]["recipe"]["model"] == model
 
 
 @pytest.mark.asyncio
