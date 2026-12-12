@@ -2,18 +2,18 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
 from aiohttp import web
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from bot.config import config
-from bot.services.trend_preview_service import (
-    ensure_lightweight_trend_preview_url,
-    ensure_trend_preview_assets,
-)
+from bot.services.trend_preview_service import ensure_trend_preview_assets
 from bot.shared_accounts.api import setup_shared_account_routes
 from bot.telegram_oidc import fetch_telegram_jwks, verify_telegram_id_token
 from bot.trend_api import setup_trend_routes
@@ -238,6 +238,18 @@ async def _with_compatible_trend_previews(payload: Any) -> Any:
         return payload
 
     semaphore = asyncio.Semaphore(2)
+    previews: dict[str, asyncio.Task[dict[str, str | None]]] = {}
+
+    async def load_assets(url: str) -> dict[str, str | None]:
+        async with semaphore:
+            try:
+                return await ensure_trend_preview_assets(url)
+            except (OSError, BotoCoreError, ClientError, S3UploadFailedError) as exc:
+                # Keep the original card for the privacy filter below.
+                logging.getLogger(__name__).warning(
+                    "Trend preview unavailable, keeping original: %s", type(exc).__name__
+                )
+                return {}
 
     async def optimize(item: Any) -> Any:
         if not isinstance(item, dict) or not is_trend_prompt(item):
@@ -245,14 +257,10 @@ async def _with_compatible_trend_previews(payload: Any) -> Any:
         preview_url = str(item.get("preview_url") or "").strip()
         if not preview_url:
             return item
-        async with semaphore:
-            # Keep the legacy single-URL seam monkeypatchable while also
-            # producing a poster for modern Mini App cards. The second call is
-            # cheap after the first one because generated assets are cached.
-            optimized_url = str(
-                await ensure_lightweight_trend_preview_url(preview_url) or ""
-            ).strip()
-            assets = await ensure_trend_preview_assets(preview_url)
+        if preview_url not in previews:
+            previews[preview_url] = asyncio.create_task(load_assets(preview_url))
+        assets = await previews[preview_url]
+        optimized_url = str(assets.get("preview_url") or "").strip()
         poster_url = str(assets.get("preview_poster_url") or "").strip()
         if not optimized_url and not poster_url:
             return item
