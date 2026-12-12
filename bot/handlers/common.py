@@ -3024,7 +3024,10 @@ async def _open_shared_profile_photo_repeat(message, state, user, gen_id: str) -
             or not (task.is_public_feed or task.is_profile_visible) or getattr(task, "feed_blurred", False)):
         await message.answer(unavailable)
         return
-    from bot.handlers.generation import _restore_image_task_to_state, _show_repeat_image_screen
+    from bot.handlers.generation import (
+        _restore_image_task_to_state,
+        _show_repeat_image_screen,
+    )
 
     restored, _ = await _restore_image_task_to_state(
         task, state, include_references=False, repeat_source_task_id=gen_id, hide_prompt=True,
