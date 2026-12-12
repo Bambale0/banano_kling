@@ -47,7 +47,6 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
-from bot.handlers.telegram_photo_channel_share import offer_channel_picker
 from bot.handlers.telegram_photo_channel_share import (
     router as photo_channel_share_router,
 )
@@ -2509,26 +2508,7 @@ async def _shared_photo_for_session(data: dict, task_id: str):
 
 @router.callback_query(F.data.startswith("tps_"))
 async def offer_native_photo_share(callback: types.CallbackQuery):
-    message = callback.message
-    if (
-        not isinstance(message, types.Message) or message.chat.type != "private"
-        or message.chat.id != callback.from_user.id or not message.from_user
-        or message.from_user.id != callback.bot.id or not message.photo or message.media_group_id
-        or not any(button.callback_data == callback.data
-                   for row in (message.reply_markup.inline_keyboard if message.reply_markup else [])
-                   for button in row)
-    ):
-        await callback.answer("Нужно готовое фото из личного чата с ботом. Документ можно переслать вручную.", show_alert=True)
-        return
-    task, _ = await _owned_completed_feed_task(callback, str(callback.data)[4:])
-    task = await _classify_repeat_image_task(task)
-    if _shareable_photo_recipe(task) is None:
-        await callback.answer("Для этой работы нельзя открыть повтор по ссылке.", show_alert=True)
-        return
-    if not await offer_channel_picker(message, callback.from_user.id, task.id, message.photo[-1].file_id):
-        await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
-        return
-    await callback.answer()
+    await callback.answer("Поделиться можно только опубликованной работой из ленты.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("tpsrevoke_"))

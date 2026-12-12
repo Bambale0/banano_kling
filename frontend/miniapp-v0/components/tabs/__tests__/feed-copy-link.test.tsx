@@ -203,3 +203,17 @@ it('provides an honest native copy/share option after WebView denies both clipbo
  expect(shareFeedItem).toHaveBeenCalledTimes(1)
  expect(screen.getByRole('textbox', { name: 'Ссылка на публикацию' })).toHaveValue(link)
 })
+
+it('edits the caption without changing the exact referral link', async () => {
+  ;(shareFeedItem as jest.Mock).mockResolvedValueOnce({ item, link, shareCaption: 'Стандартный текст' })
+  await share()
+  const caption = screen.getByRole('textbox', { name: 'Текст публикации' })
+  expect(caption).toHaveValue('Стандартный текст')
+  fireEvent.change(caption, { target: { value: 'Мой текст & <3' } })
+  const forward = screen.getByRole('link', { name: 'Поделиться в Telegram' })
+  const url = new URL(forward.getAttribute('href')!)
+  expect(url.searchParams.get('url')).toBe(link)
+  expect(url.searchParams.get('text')).toBe('Мой текст & <3')
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуть стандартный текст' }))
+  expect(caption).toHaveValue('Стандартный текст')
+})

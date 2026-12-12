@@ -1304,7 +1304,7 @@ export async function likeFeedItem(
 export async function shareFeedItem(
   genId: number,
   surface: FeedInteractionSurface = 'feed'
-): Promise<{ item: FeedItem; link: string; postLink: string; remixLink: string }> {
+): Promise<{ item: FeedItem; link: string; postLink: string; remixLink: string; shareCaption?: string }> {
   const initData = getInitData()
   if (!initData) {
     throw new Error('Откройте mini app из Telegram и попробуйте снова.')
@@ -1318,6 +1318,7 @@ export async function shareFeedItem(
     miniapp_link?: string
     miniapp_post_link?: string
     miniapp_repeat_link?: string
+    share_caption?: string
   }>('feed/share', {
     init_data: initData,
     gen_id: genId,
@@ -1333,7 +1334,7 @@ export async function shareFeedItem(
       ? response.miniapp_repeat_link || response.repeat_link || postLink
       : response.repeat_link || response.miniapp_repeat_link || postLink
   const preferredLink = isImage ? remixLink : postLink
-  return { item: response.feed_item, link: preferredLink, postLink, remixLink }
+  return { item: response.feed_item, link: preferredLink, postLink, remixLink, shareCaption: response.share_caption }
 }
 
 export async function fetchFeedComments(

@@ -2700,6 +2700,38 @@ def _build_admin_partner_xls(report: dict) -> tuple[bytes, str]:
     return "".join(parts).encode("utf-8"), filename
 
 
+@router.callback_query(F.data == "admin_share_caption")
+async def admin_share_caption(callback: types.CallbackQuery):
+    from bot.services.feed_share_caption import get_share_caption
+    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await callback.message.answer(
+        "Текущий текст публикаций:\n\n" + await get_share_caption()
+        + "\n\nДля изменения: /share_caption set ваш текст\nДля сброса: /share_caption reset",
+        parse_mode=None,
+    )
+    await callback.answer()
+
+
+@router.message(Command("share_caption"))
+async def cmd_share_caption(message: types.Message):
+    from bot.services.feed_share_caption import DEFAULT_CAPTION, get_share_caption, save_share_caption
+    if not message.from_user or not is_admin(message.from_user.id) or message.chat.type != "private":
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    try:
+        if len(parts) == 2 and parts[1] == "reset":
+            await save_share_caption(DEFAULT_CAPTION, message.from_user.id)
+        elif len(parts) == 3 and parts[1] == "set":
+            await save_share_caption(parts[2], message.from_user.id)
+        else:
+            await message.answer("Используйте /share_caption set ваш текст или /share_caption reset", parse_mode=None)
+        await message.answer("Текущий текст:\n\n" + await get_share_caption(), parse_mode=None)
+    except ValueError as exc:
+        await message.answer(str(exc), parse_mode=None)
+
+
 @router.message(Command("referral_notifications_config"))
 async def cmd_referral_notifications_config(message: types.Message) -> None:
     """Manage validated referral notification settings through the admin router."""
