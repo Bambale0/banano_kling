@@ -348,4 +348,36 @@ describe('TrendRunnerDialog user fields', () => {
       'verified-video-trend',
     ))
   })
+
+  it('chooses a published outfit and sends it in the exact reference slot without uploading it', async () => {
+    const outfit = 'https://example.test/dress.jpg'
+    const typedTrend: PromptItem = {
+      ...trend,
+      generation_settings: {
+        ...trend.generation_settings!, reference_count: 2, user_fields: [],
+        reference_slots: [
+          { media_type: 'image', position: 1, label: 'ВАШЕ ЛИЦО' },
+          { media_type: 'image', position: 2, label: 'Одежда', allow_custom_image: false,
+            image_choices: [{ id: 'dress', label: 'Платье', image_url: outfit }] },
+        ],
+      },
+    }
+    const { container } = render(<TrendRunnerDialog trend={typedTrend} open onOpenChange={jest.fn()} />)
+    const inputs = container.querySelectorAll('input[type="file"]')
+    expect(inputs).toHaveLength(1)
+    fireEvent.change(inputs[0], { target: { files: [new File(['image'], 'portrait.jpg', { type: 'image/jpeg' })] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Платье' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Платье' }))
+    const generate = screen.getByRole('button', { name: 'Рассчитать точную стоимость' })
+    await waitFor(() => expect(generate).toBeEnabled())
+    fireEvent.click(generate)
+    const confirm = await screen.findByRole('button', { name: /Подтвердить 20🍌 и запустить/ })
+    fireEvent.click(confirm)
+    const urls = ['https://example.test/portrait.jpg', outfit]
+    const typed = [{ media_type: 'image', position: 1, url: urls[0] }, { media_type: 'image', position: 2, url: outfit }]
+    expect(mockedQuoteTrendVideo).toHaveBeenCalledWith(42, urls, {}, typed)
+    await waitFor(() => expect(mockedRunTrend).toHaveBeenCalledWith(42, urls, {}, expect.any(String), typed, 'verified-video-trend'))
+    expect(mockedUploadFile).toHaveBeenCalledTimes(1)
+  })
+
 })

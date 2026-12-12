@@ -852,3 +852,42 @@ async def test_single_identity_sqlite_publication_and_repeat(
     assert run.provider_video_urls == run.provider_audio_urls == ()
     assert "Возраст: 31" in run.prompt
     assert "face.png" not in run.prompt
+
+
+@pytest.mark.asyncio
+async def test_upload_preserves_curated_clothes_at_replaceable_slot(uploaded_trend):
+    from bot.trend_visibility import public_trend_settings, sanitize_prompt_for_public
+
+    body, request, create = uploaded_trend
+    choice = {"id": "dress", "label": "Платье",
+              "image_url": "https://neuromixbot.com/uploads/repeat-choices/" + "a" * 32 + ".jpg"}
+    choice_path = Path("static/uploads/repeat-choices/" + "a" * 32 + ".jpg")
+    choice_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (640, 640), "blue").save(choice_path)
+    body.update(fixed_image_indices=[], replaceable_image_indices=[2],
+                image_choice_fields=[{"key": "outfit", "label": "Одежда",
+                                      "image_slot_index": 2, "image_choices": [choice],
+                                      "allow_custom_image": True}])
+    response = await api.miniapp_admin_publish_seedance_upload_trend(request(body))
+    assert response.status == 200, response.text
+    settings = create.await_args.kwargs["generation_settings"]
+    assert settings["reference_slots"][1] == {
+        "media_type": "image", "position": 2, "label": "Одежда",
+        "image_choices": [choice], "allow_custom_image": True,
+    }
+    assert public_trend_settings({"model": "seedance_2", "generation_settings": settings})["reference_slots"][1] == settings["reference_slots"][1]
+    card = {"model": "seedance_2", "generation_settings": settings, "tags": ["trend"]}
+    first = sanitize_prompt_for_public(card)
+    assert sanitize_prompt_for_public(first)["generation_settings"]["reference_slots"] == first["generation_settings"]["reference_slots"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [1, 2, 99])
+async def test_upload_rejects_catalog_for_identity_fixed_or_missing_slot(uploaded_trend, index):
+    body, request, create = uploaded_trend
+    body["image_choice_fields"] = [{"key": "outfit", "label": "Одежда", "image_slot_index": index,
+                                    "image_choices": [{"id": "dress", "label": "Платье",
+                                                       "image_url": "https://neuromixbot.com/uploads/repeat-choices/" + "a" * 32 + ".jpg"}]}]
+    response = await api.miniapp_admin_publish_seedance_upload_trend(request(body))
+    assert response.status == 400
+    create.assert_not_awaited()
