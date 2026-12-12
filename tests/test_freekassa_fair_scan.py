@@ -180,3 +180,41 @@ async def test_multiple_provider_attempts_keep_order_pending(monkeypatch, status
     rows = await current.poll_pending_transactions(rotate_history=False, complete_order=complete)
     assert rows[0]["action"] == expected
     complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_lookups_separate_merchant_and_provider_ids(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    user = await database.get_or_create_user(12345)
+    await insert_orders(user.id, 0, 2)
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE transactions SET payment_id = order_id")
+        await db.execute("UPDATE transactions SET payment_id = '992' WHERE order_id = 'freekassa-1'")
+        await db.commit()
+    monkeypatch.setenv("FREEKASSA_MERCHANT_ID", "7012")
+    monkeypatch.setenv("FREEKASSA_API_KEY", "fixture")
+    monkeypatch.setenv("FREEKASSA_SECRET_WORD", "fixture")
+    monkeypatch.setenv("FREEKASSA_SECRET_WORD_2", "fixture")
+    client = FreeKassaService()
+    monkeypatch.setattr(client, "_api_post", AsyncMock(return_value={"orders": []}))
+    complete = AsyncMock()
+    rows = await client.poll_pending_transactions(limit=2, complete_verified_order=complete)
+    assert {(row["lookup_key"], row["lookup_reason"]) for row in rows} == {
+        ("orderId", "empty_orders"), ("paymentId", "empty_orders"),
+    }
+    complete.assert_not_awaited()
+
+
+def test_manual_review_reports_only_opaque_order_references():
+    from bot.handlers.freekassa_payments import _manual_review_refs
+
+    rows = [
+        {"order_id": "private-order", "lookup_reason": "ambiguous_identity"},
+        {"order_id": "other-order", "lookup_reason": "empty_orders"},
+        {"order_id": "paid-order", "action": "verification_failed"},
+    ]
+    refs = _manual_review_refs(rows)
+    assert len(refs) == 2
+    assert all(len(ref) == 12 and "order" not in ref for ref in refs)
+    assert refs == _manual_review_refs(rows)

@@ -8,6 +8,7 @@ import html
 import logging
 import re
 import time
+from collections import Counter
 from decimal import Decimal
 from typing import Any
 
@@ -686,6 +687,17 @@ async def handle_freekassa_webhook(request: web.Request) -> web.Response:
     return web.Response(text="YES")
 
 
+def _manual_review_refs(results: list[dict[str, Any]]) -> list[str]:
+    """Use the same truncated order hash as checkout diagnostics."""
+    uncertain = {"ambiguous_identity", "identity_mismatch", "provider_identity_mismatch"}
+    return [
+        hashlib.sha256(item["order_id"].encode("utf-8")).hexdigest()[:12]
+        for item in results
+        if item.get("lookup_reason") in uncertain
+        or item.get("action") in {"verification_failed", "paid_unhandled"}
+    ]
+
+
 async def _reconcile_loop(app: web.Application) -> None:
     await asyncio.sleep(FREEKASSA_RECONCILE_INTERVAL_SECONDS)
     while True:
@@ -701,7 +713,8 @@ async def _reconcile_loop(app: web.Application) -> None:
                 logger.info(
                     "FreeKassa reconcile: checked=%s completed=%s failed=%s pending=%s "
                     "unverified_lookup=%s verification_failed=%s paid_unhandled=%s "
-                    "fresh_checked=%s history_checked=%s lookup_reasons=%s",
+                    "fresh_checked=%s history_checked=%s lookup_reasons=%s "
+                    "empty_orders_by_key=%s manual_review_refs=%s",
                     len(results),
                     sum(
                         item.get("action") in {"completed", "already_completed"}
@@ -714,8 +727,12 @@ async def _reconcile_loop(app: web.Application) -> None:
                     sum(item.get("action") == "paid_unhandled" for item in results),
                     sum(item.get("scan_lane") == "fresh" for item in results),
                     sum(item.get("scan_lane") == "history" for item in results),
-                    {reason: sum(item.get("lookup_reason") == reason for item in results)
-                     for reason in sorted({item["lookup_reason"] for item in results if "lookup_reason" in item})},
+                    dict(Counter(item["lookup_reason"] for item in results if "lookup_reason" in item)),
+                    dict(Counter(
+                        (item["scan_lane"], item["lookup_key"]) for item in results
+                        if item.get("lookup_reason") == "empty_orders"
+                    )),
+                    _manual_review_refs(results),
                 )
         except asyncio.CancelledError:
             raise

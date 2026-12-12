@@ -29,6 +29,8 @@ type Model = {
   layers_max_images?: { min: number; max: number; default: number }
   layers_formats?: string[]
   supported_modes?: string[]
+  max_prompt_length?: number
+  happywan_defaults?: { aspect_ratio: string; duration: number; resolution: string; audio: boolean }
 }
 type OmniAsset = {
   asset_id: string
@@ -49,6 +51,23 @@ type Task = {
   result_seconds?: string | null
 }
 
+const HAPPYWAN_PENDING_KEY = 'neuromix:web-happywan:submit'
+
+async function rememberWebHappyWanSubmission(payloadKey: string, generatedKey: string): Promise<string> {
+  try {
+    // Store only a recipe fingerprint, never the description or references.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payloadKey))
+    const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    const saved = JSON.parse(sessionStorage.getItem(HAPPYWAN_PENDING_KEY) || 'null')
+    if (saved?.fingerprint === fingerprint && /^[a-f0-9]{32}$/.test(saved.key)) return saved.key
+    sessionStorage.setItem(HAPPYWAN_PENDING_KEY, JSON.stringify({ fingerprint, key: generatedKey }))
+  } catch {
+    // Some browser privacy modes forbid storage. Server still deduplicates
+    // using the in-memory key while this page remains open.
+  }
+  return generatedKey
+}
+
 export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
   onBalanceChanged: () => void
   onTaskChanged: () => void
@@ -65,6 +84,8 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
   const [background, setBackground] = useState('auto')
   const [nsfwChecker, setNsfwChecker] = useState(false)
   const [wanScenario, setWanScenario] = useState('text')
+  const [happywanAudio, setHappywanAudio] = useState(true)
+  const [quoteRetry, setQuoteRetry] = useState(0)
   const [omniAssets, setOmniAssets] = useState<OmniAsset[]>([])
   const [omniAudioAsset, setOmniAudioAsset] = useState('')
   const [omniCharacterAssets, setOmniCharacterAssets] = useState<string[]>([])
@@ -82,6 +103,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
   const idempotencyKey = useRef('')
+  const submitting = useRef(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -99,9 +121,13 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           return
         }
         setModelId(first.id)
-        setRatio(first.ratios.includes('1:1') ? '1:1' : first.ratios[0])
-        setDuration(first.durations?.includes(5) ? 5 : first.durations?.[0] || 5)
-        setQuality(first.qualities?.includes('2K') ? '2K' : first.qualities?.[0] || '')
+        setRatio(first.happywan_defaults?.aspect_ratio ?? (first.ratios.includes('1:1') ? '1:1' : first.ratios[0]))
+        setDuration(first.happywan_defaults?.duration ?? (first.durations?.includes(5) ? 5 : first.durations?.[0] || 5))
+        setQuality(first.happywan_defaults?.resolution ?? (first.qualities?.includes('2K') ? '2K' : first.qualities?.[0] || ''))
+        if (first.id === 'happywan') {
+          setWanScenario('reference')
+          setHappywanAudio(first.happywan_defaults?.audio ?? true)
+        }
       }
     }).catch(() => {
       if (!controller.signal.aborted) setError('Не удалось загрузить модели и их актуальные цены.')
@@ -154,7 +180,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
         throw new Error(data.error || 'Не удалось загрузить референс.')
       }
       const append = (previous: { id: string; name: string }[]) =>
-        previous.some(item => item.id === data.reference_id)
+        !isHappyWan && previous.some(item => item.id === data.reference_id)
           ? previous : [...previous, { id: data.reference_id!, name: file.name }]
       if (kind === 'video') setVideoReferences(append)
       else if (kind === 'audio') setAudioReferences(append)
@@ -195,7 +221,15 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
 
   const model = models.find(item => item.id === modelId)
   const isWan3 = modelId === 'wan_3' || modelId === 'wan_3_prime'
+  const isHappyWan = modelId === 'happywan'
   const isOmni = modelId === 'gemini_omni'
+  const textRequired = !isHappyWan || ['text', 'edit', 'extend'].includes(wanScenario)
+  const promptReady = !textRequired || (isHappyWan ? !!prompt.trim() : prompt.trim().length >= 2)
+  const happywanImageCap = wanScenario === 'first_frame' ? 1 :
+    wanScenario === 'first_last' ? 2 : model?.max_references || 0
+  const happywanHasVideoControls = ['reference', 'edit', 'extend'].includes(wanScenario)
+  const happywanVideoCap = ['edit', 'extend'].includes(wanScenario) ? 1 : model?.max_video_references || 0
+  const happywanBusy = isHappyWan && activeTask?.status === 'pending'
   const referencesIds = references.map(item => item.id)
   const videoIds = videoReferences.map(item => item.id)
   const audioIds = audioReferences.map(item => item.id)
@@ -205,6 +239,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
     model: modelId, prompt: prompt.trim(), aspect_ratio: ratio,
     duration, quality, reference_ids: referencesIds,
     video_reference_ids: videoIds, audio_reference_ids: audioIds,
+    ...(isHappyWan ? { wan_scenario: wanScenario, happywan_audio: happywanAudio } : {}),
     ...(isWan3 ? {
       wan_scenario: wanScenario,
       file_reference_ids: documentIds, link_reference_ids: linkIds,
@@ -227,21 +262,21 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
   })
   const quoteReady = Boolean(quote && quote.key === quoteKey)
   const price = quoteReady
-    ? quote!.price
+    ? (isHappyWan ? quote!.price.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') : quote!.price)
     : model?.quality_costs?.[quality]
       || model?.prices_by_duration?.[String(duration)]
       || model?.price || ''
 
   useEffect(() => {
-    if (!model || model.enabled === false || prompt.trim().length < 2
+    if (!model || model.enabled === false || !promptReady
       || (model.requires_reference && !references.length)
       || (model.requires_image && !references.length)
       || (model.requires_audio && !audioReferences.length)
       || (model.id.startsWith('motion_control_') && (!references.length || !videoReferences.length))
-      || (isWan3 && (
+      || ((isWan3 || isHappyWan) && (
         (wanScenario === 'file' && !documentIds.length)
         || (wanScenario === 'link' && !linkIds.length)
-        || (wanScenario === 'edit' && !videoIds.length)
+        || (['edit', 'extend'].includes(wanScenario) && !videoIds.length)
         || (wanScenario === 'first_frame' && referencesIds.length !== 1)
         || (wanScenario === 'first_last' && referencesIds.length !== 2)
         || (wanScenario === 'reference' && !(referencesIds.length || videoIds.length || audioIds.length))
@@ -259,6 +294,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           duration, quality: quality || undefined, reference_ids: referencesIds,
           ...(videoIds.length ? { video_reference_ids: videoIds } : {}),
           ...(audioIds.length ? { audio_reference_ids: audioIds } : {}),
+          ...(isHappyWan ? { wan_scenario: wanScenario, happywan_audio: happywanAudio } : {}),
           ...(isWan3 ? {
             wan_scenario: wanScenario,
             ...(documentIds.length ? { file_reference_ids: documentIds } : {}),
@@ -297,7 +333,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
     }
     // Exact serialized input key contains all required quote dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quoteKey, model?.enabled, model?.requires_reference])
+  }, [quoteKey, quoteRetry, model?.enabled, model?.requires_reference])
 
   const checkTask = async (taskId: string) => {
     try {
@@ -326,11 +362,13 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
 
   const createTask = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (busy || !model || !quoteReady || prompt.trim().length < 2) return
+    if (busy || submitting.current || happywanBusy || !model || !quoteReady || !promptReady) return
+    submitting.current = true
     setBusy(true)
     setError('')
-    if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID().replace(/-/g, '')
     try {
+      if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID().replace(/-/g, '')
+      if (isHappyWan) idempotencyKey.current = await rememberWebHappyWanSubmission(quoteKey, idempotencyKey.current)
       const response = await fetch('/mini-app/api/web-auth/web-generation/create', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -340,6 +378,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           reference_ids: referencesIds, quality: quality || undefined,
           ...(videoIds.length ? { video_reference_ids: videoIds } : {}),
           ...(audioIds.length ? { audio_reference_ids: audioIds } : {}),
+          ...(isHappyWan ? { wan_scenario: wanScenario, happywan_audio: happywanAudio } : {}),
           ...(isWan3 ? {
             wan_scenario: wanScenario,
             ...(documentIds.length ? { file_reference_ids: documentIds } : {}),
@@ -364,9 +403,13 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
         }),
       })
       const data = await response.json() as {
-        ok?: boolean; task_id?: string; status?: 'pending'; error?: string
+        ok?: boolean; task_id?: string; status?: 'pending'; error?: string; code?: string
       }
       if (!response.ok || !data.ok || !data.task_id) {
+        if (isHappyWan && data.code === 'price_changed') {
+          setQuote(null)
+          setQuoteRetry(previous => previous + 1)
+        }
         throw new Error(data.error || 'Не удалось создать задачу.')
       }
       setActiveTask({
@@ -374,11 +417,15 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
         status: 'pending', result_url: null, created_at_epoch: Math.floor(Date.now() / 1000),
       })
       idempotencyKey.current = ''
+      if (isHappyWan) {
+        try { sessionStorage.removeItem(HAPPYWAN_PENDING_KEY) } catch { /* Privacy mode. */ }
+      }
       onBalanceChanged()
       onTaskChanged()
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Не удалось создать задачу.')
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
@@ -389,25 +436,26 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
       Средства резервируются на время выполнения, при ошибке возвращаются.</p>
     <form className="space-y-3" onSubmit={event => void createTask(event)}>
       <label className="block text-sm text-[#d7c0a2]" htmlFor="web-model">Модель</label>
-      <select id="web-model" value={modelId} disabled={busy || !models.length}
+      <select id="web-model" value={modelId} disabled={busy || uploading || !models.length}
         onChange={event => {
           const next = models.find(item => item.id === event.target.value)
           setModelId(event.target.value)
-          setRatio(next?.ratios.includes('1:1') ? '1:1' : next?.ratios[0] || '16:9')
-          setDuration(next?.durations?.includes(5) ? 5 : next?.durations?.[0] || 5)
-          setQuality(next?.qualities?.includes('2K') ? '2K' : next?.qualities?.[0] || '')
+          setRatio(next?.happywan_defaults?.aspect_ratio ?? (next?.ratios.includes('1:1') ? '1:1' : next?.ratios[0] || '16:9'))
+          setDuration(next?.happywan_defaults?.duration ?? (next?.durations?.includes(5) ? 5 : next?.durations?.[0] || 5))
+          setQuality(next?.happywan_defaults?.resolution ?? (next?.qualities?.includes('2K') ? '2K' : next?.qualities?.[0] || ''))
           setMaxImages(next?.layers_max_images?.default || 30)
           setTextRecognition(false)
           setOutputFormat(next?.layers_formats?.[0] || 'png')
           setBackground('auto')
           setNsfwChecker(false)
-          setWanScenario('text')
+          setWanScenario(next?.id === 'happywan' ? 'reference' : 'text')
+          setHappywanAudio(next?.happywan_defaults?.audio ?? true)
           setOmniAudioAsset('')
           setOmniCharacterAssets([])
           setOmniSeed('')
-          setReferences(previous => previous.slice(0, next?.max_references || 0))
-          setVideoReferences(previous => previous.slice(0, next?.max_video_references || 0))
-          setAudioReferences(previous => previous.slice(0, next?.max_audio_references || 0))
+          setReferences(previous => previous.slice(0, next?.id === 'happywan' ? 0 : next?.max_references || 0))
+          setVideoReferences(previous => previous.slice(0, next?.id === 'happywan' ? 0 : next?.max_video_references || 0))
+          setAudioReferences(previous => previous.slice(0, next?.id === 'happywan' ? 0 : next?.max_audio_references || 0))
           setDocumentReferences([])
           setWebpageReference(null)
           setWebpageUrl('')
@@ -512,13 +560,18 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           ID в разделе выше. Для Gemini Omni доступен один входной видеореференс.
         </p>
       </fieldset> : null}
-      {isWan3 && model?.supported_modes ? <div className="space-y-2">
+      {(isWan3 || isHappyWan) && model?.supported_modes ? <div className="space-y-2">
         <label className="block text-sm text-[#d7c0a2]" htmlFor="web-wan-scenario">
-          Сценарий Wan 3.0
+          {isHappyWan ? 'Режим HappyWan' : 'Сценарий Wan 3.0'}
         </label>
-        <select id="web-wan-scenario" value={wanScenario} disabled={busy}
+        <select id="web-wan-scenario" value={wanScenario} disabled={busy || uploading}
           onChange={event => {
-            setWanScenario(event.target.value)
+            const nextMode = event.target.value
+            setWanScenario(nextMode)
+            if (isHappyWan) {
+              setDuration(nextMode === 'edit' ? -1 : model.happywan_defaults?.duration ?? 5)
+              setRatio(['edit', 'extend'].includes(nextMode) ? 'adaptive' : model.happywan_defaults?.aspect_ratio ?? 'adaptive')
+            }
             setReferences([])
             setVideoReferences([])
             setAudioReferences([])
@@ -532,17 +585,26 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
               : item === 'first_frame' ? 'Первый кадр → видео (1 фото)'
                 : item === 'first_last' ? 'Первый и последний кадр (2 фото)'
                   : item === 'edit' ? 'Редактирование исходного видео'
+                    : item === 'extend' ? 'Продлить исходное видео'
                     : item === 'file' ? 'Документ → видео'
                       : item === 'link' ? 'Веб-страница → видео'
                         : 'Фото, видео и аудио → видео'
           }</option>)}
         </select>
-        <p className="text-xs text-[#adaba4]">
+        {isHappyWan ? <p className="text-xs text-[#adaba4]">
+          При видеореференсе считаются секунды входного и готового роликов.
+          Фото и аудио не добавляют оплачиваемых секунд.
+        </p> : <p className="text-xs text-[#adaba4]">
           Длительность входного видео измеряется на сервере. При выборе
           «Авто» резервируются средства за максимум 30 секунд, после
           обработки остаток возвращается по фактической длительности.
           Файлы и публичные страницы проверяются на сервере до списания.
-        </p>
+        </p>}
+        {isHappyWan ? <label className="flex min-h-11 items-center gap-3 text-sm text-[#d7c0a2]">
+          <input type="checkbox" checked={happywanAudio} disabled={busy}
+            onChange={event => { setHappywanAudio(event.target.checked); idempotencyKey.current = '' }} />
+          Озвучка видео
+        </label> : null}
       </div> : null}
       {isWan3 && wanScenario === 'file' ? <div className="space-y-2">
         <label htmlFor="web-wan-document" className="block text-sm text-[#d7c0a2]">
@@ -622,17 +684,19 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
             : mode === 'video_images' ? 'Фото → видео' : mode).join(', ')
         }. Остальные режимы пока не включены.</p> : null}
       <label className="block text-sm text-[#d7c0a2]" htmlFor="web-prompt">Описание</label>
-      <textarea id="web-prompt" value={prompt} maxLength={model?.supports_layers ? 2000 : 2500} rows={4}
+      <textarea id="web-prompt" value={prompt} maxLength={model?.max_prompt_length ?? (model?.supports_layers ? 2000 : 2500)} rows={4}
         onChange={event => { setPrompt(event.target.value); idempotencyKey.current = '' }}
-        disabled={busy} required className="w-full border border-[#a48350] bg-[#151b1b] p-3 text-white"
+        disabled={busy} required={textRequired} className="w-full border border-[#a48350] bg-[#151b1b] p-3 text-white"
         placeholder="Опишите изображение или видео…" />
-      <div className="space-y-2">
+      {!isHappyWan || wanScenario !== 'text' ? <div className="space-y-2">
         <label htmlFor="web-generation-reference" className="block text-sm text-[#d7c0a2]">
-          Референсы (до {model?.max_references || 0} изображений)
+          {isHappyWan && wanScenario === 'first_frame' ? 'Первый кадр'
+            : isHappyWan && wanScenario === 'first_last' ? 'Первый и последний кадр (по порядку)'
+              : 'Референсы (до ' + (model?.max_references || 0) + ' изображений)'}
         </label>
         <input id="web-generation-reference" type="file"
           accept="image/png,image/jpeg,image/webp"
-          disabled={busy || uploading || references.length >= (model?.max_references || 0)}
+          disabled={busy || uploading || references.length >= (isHappyWan ? happywanImageCap : model?.max_references || 0)}
           onChange={event => {
             const file = event.target.files?.[0]
             if (file) void uploadReference(file, 'image')
@@ -640,54 +704,54 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
         {uploading ? <p role="status" className="text-sm text-[#d9c7ae]">Сохраняем референс в S3…</p> : null}
         {references.length > 0 ? <ul className="space-y-1">
-          {references.map(item => <li key={item.id}
+          {references.map((item, index) => <li key={item.id + ':' + index}
             className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#d9c7ae]">
             <span className="min-w-0 truncate">{item.name}</span>
             <button type="button" disabled={busy || uploading}
               className="min-h-9 border border-[#a48350]/60 px-2 text-[#f1c77a]"
               onClick={() => {
-                setReferences(previous => previous.filter(ref => ref.id !== item.id))
+                setReferences(previous => previous.filter((ref, position) => isHappyWan ? position !== index : ref.id !== item.id))
                 idempotencyKey.current = ''
               }}>Убрать</button>
           </li>)}
         </ul> : null}
-      </div>
-      {model?.max_video_references ? <div className="space-y-2">
+      </div> : null}
+      {model?.max_video_references && (!isHappyWan || happywanHasVideoControls) ? <div className="space-y-2">
         <label htmlFor="web-generation-video-ref" className="block text-sm text-[#d7c0a2]">
-          Видео-референс (до {model.max_video_references})
+          {isHappyWan && happywanVideoCap === 1 ? 'Исходное видео' : 'Видео-референс (до ' + (isHappyWan ? happywanVideoCap : model.max_video_references) + ')'}
         </label>
         <input id="web-generation-video-ref" type="file"
-          accept="video/mp4,video/webm" disabled={
-            busy || uploading || videoReferences.length >= model.max_video_references
+          accept={isHappyWan ? "video/mp4,video/quicktime,.mov" : "video/mp4,video/webm"} disabled={
+            busy || uploading || videoReferences.length >= (isHappyWan ? happywanVideoCap : model.max_video_references)
           } onChange={event => {
             const file = event.target.files?.[0]
             if (file) void uploadReference(file, 'video')
             event.target.value = ''
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
-        {videoReferences.map(item => <div key={item.id} className="flex items-center gap-2 text-sm">
+        {videoReferences.map((item, index) => <div key={item.id + ':' + index} className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1 truncate">{item.name}</span>
           <button type="button" className="text-[#f1c77a] underline"
-            onClick={() => { setVideoReferences(previous => previous.filter(x => x.id !== item.id)); idempotencyKey.current = '' }}>
+            onClick={() => { setVideoReferences(previous => previous.filter((x, position) => isHappyWan ? position !== index : x.id !== item.id)); idempotencyKey.current = '' }}>
             Убрать
           </button>
         </div>)}
       </div> : null}
-      {model?.max_audio_references ? <div className="space-y-2">
+      {model?.max_audio_references && (!isHappyWan || happywanHasVideoControls) ? <div className="space-y-2">
         <label htmlFor="web-generation-audio-ref" className="block text-sm text-[#d7c0a2]">
           Аудио-референс (до {model.max_audio_references})
         </label>
         <input id="web-generation-audio-ref" type="file"
-          accept="audio/mpeg,audio/wav,audio/ogg" disabled={
+          accept={isHappyWan ? "audio/mpeg,audio/wav,.mp3,.wav" : "audio/mpeg,audio/wav,audio/ogg"} disabled={
             busy || uploading || audioReferences.length >= model.max_audio_references
           } onChange={event => {
             const file = event.target.files?.[0]
             if (file) void uploadReference(file, 'audio')
             event.target.value = ''
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
-        {audioReferences.map(item => <div key={item.id} className="flex items-center gap-2 text-sm">
+        {audioReferences.map((item, index) => <div key={item.id + ':' + index} className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1 truncate">{item.name}</span>
           <button type="button" className="text-[#f1c77a] underline"
-            onClick={() => { setAudioReferences(previous => previous.filter(x => x.id !== item.id)); idempotencyKey.current = '' }}>
+            onClick={() => { setAudioReferences(previous => previous.filter((x, position) => isHappyWan ? position !== index : x.id !== item.id)); idempotencyKey.current = '' }}>
             Убрать
           </button>
         </div>)}
@@ -695,7 +759,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
       <div className="flex flex-wrap gap-3">
         <label className="flex-1 space-y-2 text-sm text-[#d7c0a2]">
           Формат
-          <select value={ratio} disabled={busy}
+          <select value={ratio} disabled={busy || (isHappyWan && ['edit', 'extend'].includes(wanScenario))}
             onChange={event => { setRatio(event.target.value); idempotencyKey.current = '' }}
             className="mt-2 min-h-11 w-full border border-[#a48350] bg-[#151b1b] p-2 text-white">
             {(model?.ratios || []).map(item => <option key={item} value={item}>{item}</option>)}
@@ -703,22 +767,30 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
         </label>
         {model?.type === 'video' ? <label className="flex-1 space-y-2 text-sm text-[#d7c0a2]">
           Длительность
-          <select value={duration} disabled={busy}
+          <select value={duration} disabled={busy || (isHappyWan && wanScenario === 'edit')}
             onChange={event => { setDuration(Number(event.target.value)); idempotencyKey.current = '' }}
             className="mt-2 min-h-11 w-full border border-[#a48350] bg-[#151b1b] p-2 text-white">
             {(model.durations || [5]).map(item => <option key={item} value={item}>{
-              item === -1 ? 'Авто (макс. резерв 30 сек.)' : item + ' сек.'
+              item === -1 ? 'Авто (макс. ' + (isHappyWan ? Math.max(...(model.durations || [5])) : 30) + ' сек. результата)' : item + ' сек.'
             }</option>)}
           </select>
         </label> : null}
       </div>
       {quoteError ? <p role="alert" className="text-sm text-red-300">{quoteError}</p> : null}
       <button type="submit" disabled={
-        busy || uploading || !model || !quoteReady || prompt.trim().length < 2
+        busy || happywanBusy || uploading || !model || !quoteReady || !promptReady
       } className="min-h-11 w-full border border-[#b89454] bg-[#d5ab63] p-2 font-bold text-[#17120d] disabled:opacity-50">
         {busy ? 'Создаём задачу…'
+          : happywanBusy ? 'Видео генерируется…'
           : quoteReady ? 'Создать за ' + price + ' кредитов'
-            : 'Ожидаем расчёта цены'}
+            : isHappyWan && !promptReady ? 'Опишите задачу'
+              : isHappyWan && (
+                (wanScenario === 'reference' && !(referencesIds.length || videoIds.length || audioIds.length))
+                || (wanScenario === 'first_frame' && referencesIds.length !== 1)
+                || (wanScenario === 'first_last' && referencesIds.length !== 2)
+                || (['edit', 'extend'].includes(wanScenario) && !videoIds.length)
+              ) ? 'Добавьте материалы'
+                : 'Ожидаем расчёта цены'}
       </button>
     </form>
     {error ? <p role="alert" className="text-sm text-red-300">{error}</p> : null}
@@ -741,6 +813,14 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
       {activeTask.bundle_url ? <a href={activeTask.bundle_url}
         target="_blank" rel="noopener noreferrer"
         className="ml-2 text-sm text-[#f3cf92] underline">Скачать все слои ZIP</a> : null}
+      {activeTask.model === 'happywan' && activeTask.status !== 'pending' ? <button type="button"
+        onClick={() => {
+          setQuote(null)
+          setQuoteRetry(previous => previous + 1)
+          idempotencyKey.current = ''
+          document.getElementById('web-prompt')?.focus()
+        }}
+        className="min-h-11 border border-[#8c7658] px-4 text-sm text-white">Повторить или изменить параметры</button> : null}
       <button type="button" onClick={() => void checkTask(activeTask.task_id)}
         className="ml-2 min-h-11 border border-[#8c7658] px-4 text-sm text-white">
         Проверить статус

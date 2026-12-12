@@ -1,3 +1,8 @@
+## 2026-12-12 — HappyWAN reference upload (#798)
+
+- Preserve the single chunk retry until the WebView comes online. Abort and timeout remove listeners. No additional reservation or generation.
+- Verified offline recovery and cancellation, 80 Jest tests and TypeScript passed.
+
 ## 2026-12-09 — Full partner purchase history (PR #807)
 
 - Baseline PR head `3cba22c7`, target `tanyapi` at `9ed46fea`. Browser job `148397824847` failed on the old «Сегодня» expectation. The cabinet defaults to «Всё время». Assert historical purchases, both referral lines, recorded income, period filters and stable available balance in Chromium and WebKit.
@@ -10,6 +15,11 @@
 - Validate actual route on shared apply_order path before exposing any checkout URL or settling. Card requires positive card detail proof for payable URL or succeeded status; explicit mismatched details are rejected for either method. Clear previous stored URL on mismatch, retain invoice binding and pending state for review/reconciliation; checkout/manual status return HTTP 409 with ITEROPAY_ROUTE_MISMATCH. Do not automatically refund/rewrite historical sandbox ledger entries.
 - Ruff clean; 73 focused regressions passed on 6d20bc78, including mismatched initial response, mismatched settlement, missing card proof and stale URL removal. Existing valid SBP and simulated card settlement remain functional.
 - The supplied payins docs list optional stream and direct card PAN/browser/return_url fields, but do not establish an enabled hosted card route for this merchant. No PAN/CVV collection or guessed stream; provider must supply correct card requisites/route. Actual provider correction and production deploy remain unverified.
+
+## 2026-12-12 — Oversized trend reference (#767)
+
+- Return the one-based reference position for a known upload failure. Keep the generic message for ambiguous positions. Skip the 4K spelling retry on a size rejection.
+- 167 tests passed across RenderGrid, trend API, Pinterest, image failures and repeat integrity. No live generation.
 
 ## 2026-12-08 — IteroPay hosted card checkout (TEST)
 
@@ -3839,6 +3849,10 @@ private references and browser-provided actor information fail closed.
 - RED actual bootstrap response succeeded but catalogue timing absent; GREEN 30 targeted tests passed (bootstrap query budget, creator tariff, task history), three pre-existing datetime.utcnow deprecation warnings. Test synthetic private URL and initData absent from timing logs. No real provider calls, payment or storage data changes. Full CI and production SHA/health/log verification required.
 - Skills refreshed: diagnosing-bugs, tdd, code-review; claw release guidance and anthropic skills current. No excluded project changes.
 
+## 2026-12-12 — FreeKassa #796
+
+On 2578842, both numeric attempts in the fresh four-order sample matched merchant, provider id, amount and currency, while two hosted checkouts had no matching provider rows. Keep the existing settlement conditions. Split empty responses by scan lane and actual lookup key, and include stable truncated order references for identity and verification exceptions requiring manual review. No raw order identifiers or provider responses are added to logs. Two cases failed before implementation. All 39 targeted tests passed. Verify counters after the protected release.
+
 ## 2026-12-02 — Start and Mini App critical-path latency (#534)
 
 - User reports slow `/start` and Mini App. Production #741 confirmed exact checkout and OCI SHA `53122da08710291abcd5d77a126834c6218292b1`, CI and deploy successful, healthy, 0 restarts, /health 200 in 114ms. Since 15:23:50 UTC: 121 slow bootstrap samples (median 4162.5ms, max 24505.1ms); 110 slow history samples (median total 2964.6ms, media 2400.6ms, DB 7.3ms); 386 all-update timing samples median 301.5ms/p95 18864ms, NOT specific to /start. Stage telemetry shows synchronous reference payloads max 3276ms and history dominant in 81 slow bootstrap samples. No proof all delay comes from these causes.
@@ -3851,3 +3865,15 @@ private references and browser-provided actor information fail closed.
 - Fresh production-image synthetic benchmark: nine normal URL rows, 100 iterations, pure resolver median 0.100ms / max 0.279ms. Previous slow history media stage median 2400.6ms includes scheduling and event-loop delay; actual queue wait was not independently measured, so don't claim all time is executor starvation.
 - Since skip_remote_upload_probe=True already makes the resolver local-only, use inline for pages of at most nine rows and result_url/result_urls each None or str <=4096 characters; preserve exact resolver, TTL, filtering, row ordering and authorization. Large/atypical legacy records still dispatch to a worker; no new I/O or concurrency. Existing off-loop test now explicitly covers oversized fallback.
 - RED 2 failed as expected (normal page still dispatches to worker). GREEN 80 targeted tests including start, bootstrap, tariff, history, HEAD and timing; 3 existing deprecation warnings. Diff check clean. Actual production latency must be remeasured after release.
+
+## 2026-12-11 — #767 Telegram reference validation
+
+Based on tanyapi 1ed8097. The deployed Telegram import failure logged its stage and exception class but could not distinguish a duration violation from decoder or container failure. Log the validation status and a controlled reason for media checks while preserving existing API error codes, billing and accepted limits. Boundary fixtures cover video durations below, at and above the allowed range. Media, upload and Telegram FSM suites passed (25 tests). Rollout requires protected CI and confirmation of the deployed revision. Historical failures cannot be classified retrospectively.
+
+## 2026-12-11 — Qwen photo prompt retry
+
+Production revision 085eb053 logged two terminal missing Russian prompt failures in the Telegram photo handler after retry. Include the local parser's validation error in the existing second request and retain the original photo and instruction. Exercise text and photo paths with a synthetic provider, then verify protected CI, deployment revision and subsequent production outcomes. No schema or tariff changes.
+
+## 2026-12-12 — #817, #798 and #795 acceptance
+
+Rebased onto 2578842. All 83 multipart parser failures in the 12-hour sample recovered via JSON under the original upload ID. Two red regression cases reproduced unnecessary repeated multipart attempts. Prefer JSON for subsequent eligible uploads of the same kind in that browser session only after confirmed parser rejection and successful fallback. Log bounded validation reasons on Wan completion and cover expired Telegram launch recovery. Local TypeScript, 64 Jest tests, API redaction fixtures and Qwen retry tests passed. Verify production SHA and upload outcomes after deployment.
