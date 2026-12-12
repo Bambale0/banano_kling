@@ -1,4 +1,4 @@
-"""Share published feed photos only, with an editable private draft."""
+"""Share published photos and videos from the feed only, with an editable private draft."""
 
 import json
 import logging
@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 )
 
 from bot.database import get_feed_generation_card, get_or_create_user
-from bot.miniapp_links import remix_bot_link
+from bot.miniapp_links import remix_link
 from bot.services.feed_share_caption import (
     DEFAULT_CAPTION,
     get_share_caption,
@@ -33,11 +33,14 @@ EXPIRED = "Черновик истёк. Откройте публикацию в
 NEED_RIGHTS = "Вы и бот должны иметь право публиковать в этом канале. Добавьте бота администратором с правом «Публикация сообщений» и выберите канал заново."
 
 
-def _rich_photo_post(file_id: str, repeat_url: str, caption: str = CAPTION) -> types.InputRichMessage:
+def _rich_photo_post(
+    file_id: str, repeat_url: str, caption: str = CAPTION, *, media_kind: str = "photo",
+) -> types.InputRichMessage:
     headline, *paragraphs = validate_share_caption(caption).split("\n\n")
     return types.InputRichMessage(
         blocks=[
-            types.InputRichBlockPhoto(photo=types.InputMediaPhoto(media=file_id)),
+            types.InputRichBlockVideo(video=types.InputMediaVideo(media=file_id, supports_streaming=True))
+            if media_kind == "video" else types.InputRichBlockPhoto(photo=types.InputMediaPhoto(media=file_id)),
             types.InputRichBlockParagraph(text=types.RichTextBold(text=headline)),
             *(types.InputRichBlockParagraph(text=paragraph) for paragraph in paragraphs if paragraph),
             types.InputRichBlockButtons(
@@ -89,11 +92,16 @@ async def _publishable_channel(bot, owner_id: int, channel_id: int):
         return None
 
 
-async def offer_channel_picker(message, owner_id: int, generation_id: int, file_id: str) -> bool:
+async def offer_channel_picker(
+    message, owner_id: int, generation_id: int, file_id: str, *, media_kind: str = "photo",
+) -> bool:
     request_id = 1 + secrets.randbelow(2**31 - 1)
     if not await redis_service.set(
         _key(owner_id, "pick", request_id),
-        json.dumps({"generation_id": generation_id, "file_id": file_id, "feed": True, "caption": await get_share_caption()}),
+        json.dumps({
+            "generation_id": generation_id, "file_id": file_id, "feed": True,
+            "caption": await get_share_caption(), "media_kind": media_kind,
+        }),
         ttl_seconds=TTL_SECONDS,
     ):
         return False
@@ -121,7 +129,7 @@ async def channel_selected(message: types.Message):
         return
     selected = message.chat_shared
     draft = await _load(owner_id, "pick", selected.request_id)
-    if not draft or not draft.get("feed") or not await _public_photo(draft["generation_id"]):
+    if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await message.answer(EXPIRED, reply_markup=types.ReplyKeyboardRemove())
         return
     channel = await _publishable_channel(message.bot, owner_id, selected.chat_id)
@@ -191,7 +199,7 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
     if not channel:
         await callback.answer(NEED_RIGHTS, show_alert=True)
         return
-    card = await _public_photo(draft["generation_id"])
+    card = await _live_draft_card(draft)
     if not card:
         await callback.answer("Работа больше не доступна в ленте.", show_alert=True)
         return
@@ -201,13 +209,21 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         await callback.answer("Этот черновик уже обработан или временно недоступен.", show_alert=True)
         return
     await redis_service.delete(_key(owner_id, "send", token))
-    repeat_url = remix_bot_link(me.username, card["id"], sharer.referral_code)
+    repeat_url = remix_link(me.username, card["id"], sharer.referral_code)
+    media_kind = draft.get("media_kind", "photo")
+    media_title = "Видео" if media_kind == "video" else "Фото"
     layout = draft.get("layout", "rich")
-    await callback.answer("Публикую фото")
+    await callback.answer("Публикую пост")
     try:
         if layout == "inline":
-            sent = await callback.bot.send_photo(
-                chat_id=channel.id, photo=draft["file_id"],
+            if media_kind == "video":
+                sender = callback.bot.send_video
+                media = {"video": draft["file_id"], "supports_streaming": True}
+            else:
+                sender = callback.bot.send_photo
+                media = {"photo": draft["file_id"]}
+            sent = await sender(
+                chat_id=channel.id, **media,
                 caption=draft["caption"], parse_mode=None,
                 allow_paid_broadcast=False,
                 reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
@@ -219,11 +235,11 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
                 chat_id=channel.id,
                 allow_paid_broadcast=False,
                 rich_message=_rich_photo_post(
-                    draft["file_id"], repeat_url, draft["caption"],
+                    draft["file_id"], repeat_url, draft["caption"], media_kind=media_kind,
                 ),
             )
     except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter) as exc:
-        logger.info("Photo publication rejected: layout=%s error=%s", layout, type(exc).__name__)
+        logger.info("Feed media publication rejected: layout=%s error=%s", layout, type(exc).__name__)
         if isinstance(exc, TelegramForbiddenError):
             status = NEED_RIGHTS
         elif isinstance(exc, TelegramRetryAfter):
@@ -234,22 +250,22 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         return
     except (TelegramAPIError, OSError, TimeoutError, ClientDecodeError) as exc:
         # A transport error may occur after Telegram accepted the post. Never retry.
-        logger.warning("Photo publication outcome unknown: layout=%s error=%s", layout, type(exc).__name__)
+        logger.warning("Feed media publication outcome unknown: layout=%s error=%s", layout, type(exc).__name__)
         status = "Telegram не подтвердил отправку. Сначала проверьте канал: пост мог появиться."
     else:
         if layout == "inline":
-            status = "Фото опубликовано. «Повторить» находится под постом."
+            status = f"{media_title} опубликовано. «Повторить» находится под постом."
         elif sent.rich_message is None:
-            logger.warning("Telegram returned a channel post without rich content")
+            logger.warning("Telegram returned a feed channel post without rich content")
             status = "Telegram принял пост, но не подтвердил формат кнопки. Проверьте канал."
         else:
-            status = "Фото опубликовано. «Повторить» находится внутри поста под подписью."
+            status = f"{media_title} опубликовано. «Повторить» находится внутри поста под подписью."
     await callback.message.answer(status)
 
 
-async def _public_photo(generation_id):
+async def _public_shareable_media(generation_id):
     card = await get_feed_generation_card(generation_id)
-    if (card and card.get("gen_type") == "image" and not card.get("feed_blurred")
+    if (card and card.get("gen_type") in {"image", "video"} and not card.get("feed_blurred")
             and card.get("publication_scope", "feed") == "feed"):
         from bot.services.nano_banana_3_settings import model_hidden_in_ui
         if not model_hidden_in_ui(card.get("model")):
@@ -257,10 +273,22 @@ async def _public_photo(generation_id):
     return None
 
 
+async def _live_draft_card(draft):
+    card = await _public_shareable_media(draft["generation_id"])
+    if not card:
+        return None
+    expected = "video" if draft.get("media_kind") == "video" else "image"
+    return card if card.get("gen_type") == expected else None
+
+
 async def _preview(message, draft, token):
     layout = draft.get("layout", "rich")
-    await message.answer_photo(
-        photo=draft["file_id"], caption=draft["caption"], parse_mode=None,
+    if draft.get("media_kind") == "video":
+        sender, media = message.answer_video, {"video": draft["file_id"], "supports_streaming": True}
+    else:
+        sender, media = message.answer_photo, {"photo": draft["file_id"]}
+    await sender(
+        **media, caption=draft["caption"], parse_mode=None,
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
             [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
             [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
@@ -290,7 +318,7 @@ async def select_photo_layout(callback: types.CallbackQuery):
         return
     owner = callback.from_user.id
     draft = await _load(owner, "send", token)
-    if not draft or not draft.get("feed") or not await _public_photo(draft["generation_id"]):
+    if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await callback.answer(EXPIRED, show_alert=True)
         return
     if draft.get("layout", "rich") == layout:
@@ -318,12 +346,19 @@ async def offer_feed_photo_share(callback: types.CallbackQuery):
         return
     message = callback.message
     generation_id = str(callback.data).removeprefix("tpf_").removeprefix("bfshare:")
-    card = await _public_photo(generation_id) if generation_id.isdecimal() else None
-    if not card or not message.photo or message.media_group_id:
-        await callback.answer("Откройте доступное фото в ленте.", show_alert=True)
+    card = await _public_shareable_media(generation_id) if generation_id.isdecimal() else None
+    if not card or message.media_group_id:
+        await callback.answer("Откройте доступное фото или видео в ленте.", show_alert=True)
         return
-    if not await offer_channel_picker(message, callback.from_user.id, card["id"], message.photo[-1].file_id):
-        await callback.answer("Не удалось подготовить фото.", show_alert=True)
+    media_kind = "video" if card["gen_type"] == "video" else "photo"
+    media = message.video if media_kind == "video" else (message.photo or [None])[-1]
+    if media is None:
+        await callback.answer("Откройте сам файл в ленте. Предпросмотр без видео нельзя опубликовать как видео.", show_alert=True)
+        return
+    if not await offer_channel_picker(
+        message, callback.from_user.id, card["id"], media.file_id, media_kind=media_kind,
+    ):
+        await callback.answer("Не удалось подготовить публикацию.", show_alert=True)
         return
     await callback.answer()
 
@@ -359,7 +394,7 @@ async def receive_photo_caption(message: types.Message):
     key = _key(owner, "edit", reply.message_id)
     token = await redis_service.get(key)
     draft = await _load(owner, "send", token) if token and TOKEN_RE.fullmatch(token) else None
-    if not draft or not draft.get("feed") or not await _public_photo(draft["generation_id"]):
+    if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await message.answer(EXPIRED)
         return
     try:
