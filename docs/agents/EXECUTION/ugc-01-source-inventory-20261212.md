@@ -56,3 +56,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - Reproduced actual ownership error with root-owned temporary Git checkout and unprivileged nobody user (RED exit 128). Scoped per-command safe.directory to CI workspace; compare actual HEAD with mandatory GITHUB_SHA. No global trust change.
 - GREEN local checks: bash syntax, all 18 mocked commands recorded at exact SHA, mismatched SHA rejected before command execution, first failing process propagated exit 7 and halted subsequent commands, ordinary Git invocation still rejects foreign ownership. Actual browser execution remains pending CI.
 - Integrated previously isolated cross-surface evidence (26 rows / 22 historical nodes) and negative expectation validator (31 local tests previously passed). No production gate bypass or runtime change.
+
+## UGC-02 — join evidence reports (isolated follow-up)
+
+- Pure structural combiner requires both sessions to match independently supplied SHA, nonzero exits rejected, exact ordered browser command list with final success record, distinct browser: namespace, nonempty backend results without duplicates or unsupported outcomes. Preserve not_passed for skipped/xfail cases. The trusted caller still needs to authenticate provenance and supply the independently reviewed command list; a whole browser command is not equivalent to an individual scenario. No gate activation.
+- Local isolated pytest: 17 passed in 0.04s. Initial test-first collection failed because module did not yet exist (not behavioral RED). Actual runner artifacts and full CI not verified for this follow-up. Keep in separate branch while #842 checks run.
