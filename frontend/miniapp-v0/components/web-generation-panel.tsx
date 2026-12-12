@@ -782,7 +782,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
       } className="min-h-11 w-full border border-[#b89454] bg-[#d5ab63] p-2 font-bold text-[#17120d] disabled:opacity-50">
         {busy ? 'Создаём задачу…'
           : happywanBusy ? 'Видео генерируется…'
-          : quoteReady ? 'Создать за ' + price + ' кредитов'
+          : quoteReady ? (isHappyWan ? 'Создать видео за ' : 'Создать за ') + price + ' кредитов'
             : isHappyWan && !promptReady ? 'Опишите задачу'
               : isHappyWan && (
                 (wanScenario === 'reference' && !(referencesIds.length || videoIds.length || audioIds.length))

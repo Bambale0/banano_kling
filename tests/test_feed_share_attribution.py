@@ -39,6 +39,7 @@ async def sharing_client(monkeypatch):
         send_message=AsyncMock(),
     )
     app.router.add_post("/mini-app/api/feed/share", miniapp.miniapp_feed_share)
+    app.router.add_post("/mini-app/api/feed/item", miniapp.miniapp_feed_item)
     app.router.add_get("/api/v1/feed/{gen_id}/link", miniapp.miniapp_feed_share)
     async with TestClient(TestServer(app)) as client:
         yield client
@@ -175,6 +176,8 @@ async def test_bot_share_callback_uses_clicking_user_not_author():
 
 @pytest.mark.asyncio
 async def test_bot_copy_button_uses_viewer_even_with_shared_card():
+    from urllib.parse import parse_qs, urlparse
+
     author, card = await published_card()
     bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="test_bot")))
     for telegram_id in (82002, 82003, author.telegram_id):
@@ -186,6 +189,15 @@ async def test_bot_copy_button_uses_viewer_even_with_shared_card():
         copied = [button.copy_text.text for row in markup.inline_keyboard for button in row if button.copy_text]
         assert copied == [f"https://t.me/test_bot?start=feed_{card['id']}_ref_{viewer.referral_code}"]
         assert card["author_referral_code"] == author.referral_code
+        share = next(b for row in markup.inline_keyboard for b in row if b.text == "Отправить ссылку (без кнопки)")
+        post = next(b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram")
+        assert post.callback_data == f"tpf_{card['id']}" and post.url is None
+        assert share.callback_data is None
+        parsed = urlparse(share.url)
+        assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "t.me", "/share/url")
+        params = parse_qs(parsed.query)
+        assert params["url"] == [f"https://t.me/test_bot?start=remix_{card['id']}_ref_{viewer.referral_code}"]
+        assert params["text"][0]
 
 
 @pytest.mark.asyncio
@@ -331,3 +343,47 @@ async def test_vk_feed_share_keeps_every_url_variant_inside_vk(
         "miniapp_post_link": post,
         "miniapp_repeat_link": repeat,
     }
+
+
+@pytest.mark.asyncio
+async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    from bot.services import feed_share_caption as captions
+
+    monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="test_bot"))
+    monkeypatch.setattr(common, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="VIEWER")))
+    monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Моя подпись & <3"))
+    card = {"id": 123, "gen_type": "video", "author_referral_code": "AUTHOR"}
+    kwargs = {"bot": SimpleNamespace(), "index": 0, "total": 1, "photo_index": 0, "photos_count": 1, "source_code": "r"}
+
+    async def direct_buttons(item, viewer):
+        markup = await common._build_feed_keyboard(card=item, viewer_telegram_id=viewer, **kwargs)
+        return [b for row in markup.inline_keyboard for b in row if b.text == "Отправить ссылку (без кнопки)"]
+
+    buttons = await direct_buttons({**card, "publication_scope": "feed"}, 82002)
+    assert len(buttons) == 1
+    assert parse_qs(urlparse(buttons[0].url).query) == {
+        "url": ["https://t.me/test_bot?start=feed_123_ref_VIEWER"],
+        "text": ["Моя подпись & <3"],
+    }
+    assert not await direct_buttons({**card, "publication_scope": "profile"}, 82002)
+    assert not await direct_buttons({**card, "publication_scope": "hidden"}, 82002)
+    assert not await direct_buttons({**card, "publication_scope": "feed"}, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_profile_repeat_without_media_keeps_hidden_recipe_private(sharing_client, kind):
+    from bot.handlers.publication_scope_compat import share_to_profile
+
+    author, card = await published_card(kind)
+    await share_to_profile("shared-feed-fixture", author.id, prompt_visible=False, references_visible=False)
+    payload = {"init_data": signed_init_data(82002), "gen_id": card["id"], "repeat_only": True}
+    response = await sharing_client.post("/mini-app/api/feed/item", json=payload)
+    assert response.status == 200
+    output = (await response.json())["feed_item"]
+    assert (output["id"], output["gen_type"], output["publication_scope"]) == (card["id"], kind, "profile")
+    assert output["result_url"] == "" and output["preview_url"] is None and output["result_urls"] == []
+    assert output["prompt"] == "" and output["prompt_hidden"] is True
+    assert "Private source recipe" not in json.dumps(output)

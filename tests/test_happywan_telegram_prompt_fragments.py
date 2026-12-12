@@ -30,6 +30,11 @@ def runtime(monkeypatch):
 
     monkeypatch.setattr(wan, "_runtime", get_runtime)
     monkeypatch.setattr(wan, "_happywan_available", lambda *_: True)
+
+    async def offer(*args, **kwargs):
+        return {"cap": 42, "label": "Стоимость: 42 🍌"}
+
+    monkeypatch.setattr(wan, "_happywan_price_offer", offer)
     monkeypatch.setattr(wan, "_HAPPY_PROMPT_FRAGMENTS",
                         TelegramDraftPromptFragments(limit=20_000, quiet=0.015, long_quiet=0.035))
     return fake
@@ -76,6 +81,7 @@ async def wait_for_prompt(state):
 @pytest.mark.asyncio
 async def test_three_out_of_order_fragments_deduplicate_and_quote_once(runtime):
     state = await open_draft()
+    await dispatch(state, message(None, 10, photo=[FakeFile("image-one")]))
     previous = await snapshot(state)
     previous["quote_hash"] = "old-quote"
     await state.update_data(happywan_preview=previous)
@@ -95,11 +101,10 @@ async def test_three_out_of_order_fragments_deduplicate_and_quote_once(runtime):
     await dispatch(state, message(parts[1], 12))
     assert (await snapshot(state))["recipe"]["prompt"] == full
 
-    await callback(state, "quote")
     assert [q["recipe"]["prompt"] for q in runtime.quotes] == [full]
-    assert not runtime.launches
-    await callback(state, "launch")
     assert [q["recipe"]["prompt"] for q in runtime.launches] == [full]
+    await callback(state, "launch")
+    assert len(runtime.launches) == 1
 
 
 @pytest.mark.asyncio
@@ -114,7 +119,7 @@ async def test_explicit_new_edit_never_merges_old_or_foreign_input(runtime):
     await dispatch(state, message("вторая часть", 25, thread=10))
     result = await wait_for_prompt(state)
     assert result["recipe"]["prompt"] == "новый " + "y" * 4000 + "\nвторая часть"
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == len(runtime.launches) == 1
 
 
 @pytest.mark.asyncio
@@ -146,6 +151,11 @@ async def test_caption_is_separate_and_cannot_overwrite_assembled_long_prompt(ru
     draft = await snapshot(state)
     draft["recipe"]["scenario"] = "reference"
     await state.update_data(happywan_preview=draft)
+
+    async def unavailable(*args, **kwargs):
+        raise ValueError("Synthetic missing reference")
+
+    runtime.quote_telegram_wan3_prime = unavailable
     await dispatch(state, message("x" * 4090, 40))
     first = message(None, 41, photo=[FakeFile("image-one")], caption="не часть промпта")
     await dispatch(state, first)
@@ -161,20 +171,112 @@ async def test_caption_is_separate_and_cannot_overwrite_assembled_long_prompt(ru
 
 
 @pytest.mark.asyncio
-async def test_late_text_after_short_prompt_requires_explicit_replace(runtime):
+async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(runtime):
     state = await open_draft()
     await dispatch(state, message("первая часть", 60))
     await wait_for_prompt(state)
+    assert len(runtime.quotes) == len(runtime.launches) == 1
     late = message("поздняя часть", 61)
     await dispatch(state, late)
-    assert "заменить" in late.answers[-1][0]
-    assert (await snapshot(state))["recipe"]["prompt"] == "первая часть"
+    assert "уже отправлено" in late.answers[-1][0]
+    await dispatch(state, message("старая доставка", 60))
+    await callback(state, "quote")
+    await callback(state, "launch")
+    assert len(runtime.quotes) == len(runtime.launches) == 1
 
+
+@pytest.mark.asyncio
+async def test_increased_price_requires_new_prompt_and_same_launch_is_recoverable(runtime):
+    state = await open_draft()
+    original_quote = runtime.quote_telegram_wan3_prime
+
+    async def expensive(**kwargs):
+        return {**await original_quote(**kwargs), "reserve_cost": 50}
+
+    runtime.quote_telegram_wan3_prime = expensive
+    await dispatch(state, message("на старой цене", 70))
+    await wait_for_prompt(state)
+    assert not runtime.launches
+    assert "Стоимость изменилась: 50" in (await snapshot(state))["launch_notice"]
+    runtime.quote_telegram_wan3_prime = original_quote
+    runtime.launch_status = "unknown"
     await callback(state, "prompt")
-    waiting = await callback(state, "quote")
-    assert "отправьте" in waiting.answers[-1][0]
-    await dispatch(state, message("новый промпт", 62))
-    await dispatch(state, message("старая доставка", 61))
-    result = await wait_for_prompt(state)
-    assert result["recipe"]["prompt"] == "новый промпт"
+    await dispatch(state, message("проверить на ясной цене", 71))
+    await wait_for_prompt(state)
+    assert len(runtime.launches) == 1
+    frozen = runtime.launches[0]
+    runtime.launch_status = "accepted"
+    await callback(state, "launch")
+    assert runtime.launches == [frozen, frozen]
+
+
+@pytest.mark.asyncio
+async def test_failed_balance_preserves_draft_without_a_second_automatic_attempt(runtime):
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
+
+    state = await open_draft()
+    attempts = []
+
+    async def insufficient(**kwargs):
+        attempts.append(kwargs)
+        raise Wan3PrimeLifecycleError("test insufficient funds", status=402, code="insufficient_credits")
+
+    runtime.launch_telegram_wan3_prime = insufficient
+    item = message("Промпт без баланса", 97)
+    await dispatch(state, item)
+    pending = await wait_for_prompt(state)
+    assert "Недостаточно бананов" in pending["launch_notice"] and not pending["attempted"]
+    assert pending["recipe"]["prompt"] == item.text
+    await dispatch(state, item)
+    assert len(attempts) == 1
+
+
+@pytest.mark.asyncio
+async def test_displayed_cost_uses_existing_creator_policy_and_video_bound(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from bot import creator_tariff
+    from bot.services.preset_manager import preset_manager
+
+    rates = {quality: {"output": rate} for quality, rate in [("480P", 2), ("720P", 5), ("1080P", 9)]}
+    config = {
+        "costs_reference": {"video_models": {"happywan": {"public_enabled": True, "billing_rates": rates}}},
+        "creator_tariff": {"enabled": True, "happywan_rates": {"happywan": {"720P": {"output": 2}}}},
+    }
+    monkeypatch.setattr(preset_manager, "get_price_config", lambda: config)
+    monkeypatch.setattr(creator_tariff, "get_actor_tariff", AsyncMock(return_value="creator"))
+    monkeypatch.setattr(wan, "_happywan_admin", lambda actor: False)
+    recipe = {"model": "happywan", "resolution": "720P", "duration": 5, "scenario": "reference"}
+    assert await wan._happywan_price_offer(recipe, 101) == {"cap": 10, "label": "Стоимость: 10 🍌"}
+    assert await wan._happywan_price_offer(recipe, 101, repeat_slots=[{"kind": "video"}]) == {
+        "cap": 100, "label": "До 100 🍌",
+    }
+
+
+@pytest.mark.asyncio
+async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 110, photo=[FakeFile("image-one")], caption="Оживи фото"))
+    draft = await snapshot(state)
+    assert draft["recipe"]["prompt"] == "Оживи фото"
+    assert not runtime.quotes and not runtime.launches
+    keyboard = wan._happywan_actions(draft)
+    start = next(button for row in keyboard.inline_keyboard for button in row
+                 if button.text == "▶️ Создать видео")
+    first = FakeCallback(start.callback_data)
+    second = FakeCallback(start.callback_data)
+    await asyncio.gather(wan.happywan_preview_action(first, state),
+                         wan.happywan_preview_action(second, state))
+    assert len(runtime.quotes) == len(runtime.launches) == 1
+    assert runtime.launches[0]["recipe"]["prompt"] == "Оживи фото"
+
+
+@pytest.mark.asyncio
+async def test_manual_start_not_available_while_new_prompt_is_pending(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 120, photo=[FakeFile("image-one")], caption="Старый текст"))
+    await callback(state, "prompt")
+    draft = await snapshot(state)
+    assert not any(b.callback_data.endswith(":submit") for row in wan._happywan_actions(draft).inline_keyboard for b in row)
+    await callback(state, "submit")
     assert not runtime.quotes and not runtime.launches

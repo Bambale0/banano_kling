@@ -112,7 +112,7 @@ try {
           }
           else { forbidden.push(body.action); response = { ok: false, error: 'Unexpected action' } }
         } else if (url.pathname.endsWith('/bootstrap')) response = bootstrap
-        else if (url.pathname.endsWith('/feed/share')) response = { ok: true, feed_item: card, link: 'https://t.me/test_bot?start=feed_777_ref_E2E%2BOWNER' }
+        else if (url.pathname.endsWith('/feed/share')) response = { ok: true, feed_item: card, link: 'https://t.me/test_bot?start=feed_777_ref_E2E%2BOWNER', share_caption: 'Стандартная подпись' }
         else if (url.pathname.endsWith('/feed/item')) response = { ok: true, feed_item: previewCard }
         else if (url.pathname.endsWith('/feed/profile')) response = { ok: true, feed: published ? [card] : [], profile: { name: 'E2E Owner', first_name: 'E2E', referral_code: 'E2EOWNER', posts_count: 1 } }
         else if (url.pathname.endsWith('/feed') || url.pathname.endsWith('/feed/my')) response = { ok: true, feed: published ? Array.from({ length: 12 }, (_, index) => ({ ...card, id: card.id + index })) : [], models: [{ id: 'genjutsu', label: 'Higgsfield Genjutsu' }] }
@@ -173,7 +173,7 @@ try {
         // No locator click/scroll on recovery: the application must reveal it.
         const recoveryBounds = await fallback.boundingBox()
         assert.ok(recoveryBounds && recoveryBounds.y >= 0 && recoveryBounds.y + recoveryBounds.height <= 820, 'Copy recovery visible without test auto-scroll')
-        const field = fallback.getByRole('textbox')
+        const field = fallback.getByRole('textbox', { name: 'Ссылка на публикацию' })
         assert.equal(await field.inputValue(), 'https://t.me/test_bot?start=feed_777_ref_E2E%2BOWNER')
         const bounds = await field.boundingBox()
         assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, 'Copy field fits phone width')
@@ -181,6 +181,14 @@ try {
         await fallback.getByRole('button', { name: 'Скопировать ссылку', exact: true }).click()
         await fallback.getByText('Ссылка скопирована', { exact: true }).waitFor()
         assert.equal(await page.evaluate(() => window.__copied), await field.inputValue())
+        const caption = fallback.getByRole('textbox', { name: 'Текст публикации' })
+        assert.equal(await caption.inputValue(), 'Стандартная подпись')
+        await caption.fill('Моя подпись & <3')
+        const share = new URL(await fallback.getByRole('link', { name: 'Поделиться в Telegram', exact: true }).getAttribute('href'))
+        assert.equal(share.searchParams.get('url'), await field.inputValue())
+        assert.equal(share.searchParams.get('text'), 'Моя подпись & <3')
+        await fallback.getByRole('button', { name: 'Вернуть стандартный текст', exact: true }).click()
+        assert.equal(await caption.inputValue(), 'Стандартная подпись')
         assert.equal(requests.filter(item => item.path.endsWith('/feed/share')).length, 1)
       }
       try {

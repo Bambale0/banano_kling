@@ -309,6 +309,12 @@ export function generateHappyWan(request: HappyWanGenerateRequest, signal?: Abor
   return wan3PostJson<Wan3PrimeGenerateResponse>('generate', request as unknown as Record<string, unknown>, signal)
 }
 
+export function fetchHappyWanStatus(taskId: string, signal?: AbortSignal) {
+  // Existing authenticated, owner-scoped status route. Unlike the generation
+  // route, checking a task cannot reserve a balance or submit to a provider.
+  return wan3PostJson<{ ok: true; internal_task_id: string; status: string }>('status', { task_id: taskId }, signal)
+}
+
 // POST /mini-app/api/wan3/import
 // Body: { init_data, start_param_fallback, kind, url }. Backend performs SSRF-safe,
 // bounded import and returns an owned URL for media/file, or validates public link.

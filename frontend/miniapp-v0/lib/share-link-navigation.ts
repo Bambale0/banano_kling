@@ -27,12 +27,12 @@ export function tryOpenTelegramShareLink(value: string): boolean {
 }
 
 /** Construct the current platform's share-sheet link without changing the deep link. */
-export function platformForwardLink(value: string, platform: 'telegram' | 'vk'): string | null {
+export function platformForwardLink(value: string, platform: 'telegram' | 'vk', text = ''): string | null {
   if (!isNavigableShareLink(value)) return null
   const encoded = encodeURIComponent(value)
   return platform === 'vk'
     ? `https://vk.com/share.php?url=${encoded}`
-    : `https://t.me/share/url?url=${encoded}`
+    : `https://t.me/share/url?url=${encoded}${text ? `&text=${encodeURIComponent(text)}` : ''}`
 }
 
 /** Backward-compatible Telegram helper for callers outside the shared Mini App UI. */

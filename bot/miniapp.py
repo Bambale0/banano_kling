@@ -4846,6 +4846,10 @@ async def miniapp_feed_item(request: web.Request) -> web.Response:
         if is_admin or is_mine:
             card["can_blur"] = True
         await _attach_repeat_personalization([card], telegram_id=telegram_id)
+        if body.get("repeat_only") is True:
+            # A remix link opens an editor, not the finished photo or video.
+            # Unpublished sources already fail the card authorization above.
+            card = {**card, "result_url": "", "preview_url": None, "result_urls": []}
         return await creator_tariff_display.priced_feed_response({"ok": True, "feed_item": card}, telegram_id)
     except Exception as e:
         return _miniapp_error_response(e, log_message="Mini App feed item failed")
@@ -5193,6 +5197,8 @@ async def miniapp_feed_share(request: web.Request) -> web.Response:
                 if me.username and is_image_feed_item
                 else post_link
             )
+        from bot.services.feed_share_caption import get_share_caption
+
         logger.info("Feed share link issued by %s for feed %s", telegram_id, card["id"])
         preferred_link = repeat_link if is_image_feed_item else post_link
         return await creator_tariff_display.priced_feed_response(
@@ -5200,6 +5206,7 @@ async def miniapp_feed_share(request: web.Request) -> web.Response:
                 "ok": True,
                 "feed_item": card,
                 "link": preferred_link,
+                "share_caption": await get_share_caption() if not allow_profile else "",
                 "bot_link": post_link,
                 "post_link": post_link,
                 "repeat_link": repeat_link,

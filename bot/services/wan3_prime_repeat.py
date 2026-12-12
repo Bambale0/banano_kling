@@ -134,7 +134,9 @@ def public_plan(plan: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **({"repeat_user_fields": public_repeat_fields(fields)} if fields else {}), **({"trend_id": plan["trend_id"]} if plan.get("trend_id") else {"source_feed_gen_id": plan["source_id"]}), "repeat_plan_hash": plan["hash"],
             "recipe": {"model": recipe["model"], "scenario": recipe["scenario"], "prompt": "",
                        **{key: recipe[key] for key in output_fields if key in recipe}},
-            "slots": [{key: slot[key] for key in ("key", "kind", "role", "index", "binding")} for slot in plan["slots"]]}
+            "slots": [{**{key: slot[key] for key in ("key", "kind", "role", "index", "binding")},
+                       **({"choice_key": slot["choice_key"]} if slot["binding"] == "choice" else {})}
+                      for slot in plan["slots"]]}
 
 
 def ensure_repeat_model_available(actor, model):

@@ -3882,3 +3882,23 @@ Production revision 085eb053 logged two terminal missing Russian prompt failures
 ## 2026-12-12 — #817, #798 and #795 acceptance
 
 Rebased onto 2578842. All 83 multipart parser failures in the 12-hour sample recovered via JSON under the original upload ID. Two red regression cases reproduced unnecessary repeated multipart attempts. Prefer JSON for subsequent eligible uploads of the same kind in that browser session only after confirmed parser rejection and successful fallback. Log bounded validation reasons on Wan completion and cover expired Telegram launch recovery. Local TypeScript, 64 Jest tests, API redaction fixtures and Qwen retry tests passed. Verify production SHA and upload outcomes after deployment.
+
+## 2026-12-12 — Public feed share captions
+
+Baseline 082251f0. Retire private result sharing and stale callbacks; use public feed access checks at draft creation, selection and send. Reuse public remix deep links and sharer attribution; no new private repeat tokens, no payment or schema changes. Runtime caption in bot_settings with admin audit; isolated per-user rich post drafts and Mini App text. TDD: four initial failures reproduced; protected CI and production SHA verification required.
+
+## 2026-12-12 — Channel repeat button layouts
+
+Add per-draft rich (inside post) or inline (full-width below post) layout to the public-feed sharing flow. Reuse identical repeat URL and caption; rotate confirmation token under the shared atomic claim when changing layouts. Telegram channel discussion configuration remains unchanged. Test both API methods, rights revocation, withdrawn publication and uncertain/rejected sends. No live client channel posts used.
+
+## 2026-12-12 — One-tap Telegram feed share
+
+Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct Telegram share URL using the current card, authenticated viewer attribution and standard caption. No additional bot message for newly rendered cards; existing callbacks retained for old keyboards. Native Telegram URL buttons do not emit bot callbacks, so the existing share-click counter cannot record this direct action; do not count card impressions as shares. Rename channel layout choices to «В посте» and «Кнопка под постом». Preserve all existing channel confirmation and permission checks. No schema, pricing or payment changes.
+
+## 2026-12-12 — Preserve repeat button on Telegram photo shares
+
+Base b53ff51f (#836). A t.me/share/url produces plain text only, not a media post with inline/rich button. Restore the channel publisher as the primary photo-feed share action, explicitly label separate URL sharing as without a button, and route existing bfshare callbacks for public images through the publisher. Keep publication access, permissions, caption, layout, referral attribution and confirmation checks. Already delivered native URL keyboards cannot be altered by this change; reopen the feed to receive new markup. No live client channel sends or payment changes.
+
+## 2026-12-12 — HappyWan explicit launch for saved prompt
+
+Base f7b8e840. Caption on photo and restored recipes intentionally save without auto-launch, leaving no launch action. Add explicit submit for valid saved prompt, reuse the existing actor lock, revision guard, quote and frozen idempotent submission. Keep separate-message automatic launch; never launch while an input or prompt fragment is pending. Regression reproduced before fix; 43 Telegram FSM/result/fragment tests pass. No paid smoke performed.

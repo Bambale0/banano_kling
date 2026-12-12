@@ -41,7 +41,7 @@ test('HappyWan web uses server quote, one owned input and explicit submit', asyn
     })
     await screen.findByText('source.mp4')
     fireEvent.click(screen.getByLabelText('Озвучка видео'))
-    const launch = await screen.findByRole('button', { name: 'Создать за 27.5 кредитов' })
+    const launch = await screen.findByRole('button', { name: 'Создать видео за 27.5 кредитов' })
     expect(uploads).toHaveLength(1)
     expect(quotes.at(-1)).toMatchObject({
       wan_scenario: 'reference', model: 'happywan', happywan_audio: false,

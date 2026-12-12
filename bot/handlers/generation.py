@@ -47,7 +47,6 @@ from bot.database import (
     share_to_feed,
     share_to_library,
 )
-from bot.handlers.telegram_photo_channel_share import offer_channel_picker
 from bot.handlers.telegram_photo_channel_share import (
     router as photo_channel_share_router,
 )
@@ -76,7 +75,7 @@ from bot.keyboards import (
     get_video_result_keyboard,
     get_video_type_label,
 )
-from bot.miniapp_links import feed_bot_link, feed_link
+from bot.miniapp_links import feed_bot_link, feed_link, telegram_repeat_share_url
 from bot.partner_policy import generation_partner_snapshot, mark_generation_accepted
 from bot.quality_pricing import QUALITY_COSTS, SEEDREAM_5_PRO_QUALITY_COSTS
 from bot.services.gemini_omni_service import gemini_omni_service
@@ -2245,6 +2244,7 @@ def _published_feed_bot_link(bot_username: str | None, card: dict) -> str:
 def _published_feed_link_keyboard(
     url: str,
     bot_url: str,
+    share_url: str | None = None,
 ) -> types.InlineKeyboardMarkup:
     return types.InlineKeyboardMarkup(
         inline_keyboard=[
@@ -2265,7 +2265,8 @@ def _published_feed_link_keyboard(
                     text="📱 Открыть работу в Mini App",
                     url=url,
                 )
-            ]
+            ],
+            *([[types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=share_url)]] if share_url else []),
         ]
     )
 
@@ -2509,26 +2510,7 @@ async def _shared_photo_for_session(data: dict, task_id: str):
 
 @router.callback_query(F.data.startswith("tps_"))
 async def offer_native_photo_share(callback: types.CallbackQuery):
-    message = callback.message
-    if (
-        not isinstance(message, types.Message) or message.chat.type != "private"
-        or message.chat.id != callback.from_user.id or not message.from_user
-        or message.from_user.id != callback.bot.id or not message.photo or message.media_group_id
-        or not any(button.callback_data == callback.data
-                   for row in (message.reply_markup.inline_keyboard if message.reply_markup else [])
-                   for button in row)
-    ):
-        await callback.answer("Нужно готовое фото из личного чата с ботом. Документ можно переслать вручную.", show_alert=True)
-        return
-    task, _ = await _owned_completed_feed_task(callback, str(callback.data)[4:])
-    task = await _classify_repeat_image_task(task)
-    if _shareable_photo_recipe(task) is None:
-        await callback.answer("Для этой работы нельзя открыть повтор по ссылке.", show_alert=True)
-        return
-    if not await offer_channel_picker(message, callback.from_user.id, task.id, message.photo[-1].file_id):
-        await callback.answer("Не удалось подготовить фото. Попробуйте позже.", show_alert=True)
-        return
-    await callback.answer()
+    await callback.answer("Поделиться можно только опубликованной работой из ленты.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("tpsrevoke_"))
@@ -2667,6 +2649,7 @@ async def confirm_publish_image_result_to_feed(
         reply_markup=_published_feed_link_keyboard(
             publication_url,
             publication_bot_url,
+            telegram_repeat_share_url(me.username, card["id"], card.get("author_referral_code")),
         ),
         disable_web_page_preview=True,
     )
