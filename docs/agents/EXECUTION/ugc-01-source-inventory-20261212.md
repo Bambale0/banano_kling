@@ -36,3 +36,5 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - CI run 48992418366 failed Ruff PLW1510 on subprocess.run; added explicit check=False because the integration test asserts the expected return code (including failure cases). No lint suppression. Previous dependent regression/E2E/Docker jobs skipped, not passed.
 - Parametrized the existing HappyWan saved-caption FSM regression for HappyWan and HappyWan Prime; assert quote and launch retain exact model identity. Added validator rejection for nonzero/missing/noninteger session exit code. This closes a validation gap, not proof of actual model execution. Fresh CI required; no production changes.
+
+- Instrumented the existing safe regression job on the draft UGC branch to export actual pytest phase outcomes as a GitHub Actions artifact, including failed sessions. Existing test selection, pipefail, PostgreSQL step and required status aggregation preserved. Artifact is observational until independent trusted validation is installed; no claim of mandatory parity enforcement. Candidate exact HappyWan/Prime IDs recorded as UNKNOWN.

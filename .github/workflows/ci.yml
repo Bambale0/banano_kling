@@ -175,7 +175,7 @@ jobs:
         id: full_suite
         run: |
           set -o pipefail
-          pytest tests/ \
+          python -m pytest -p scripts.ci.ugc_pytest_evidence --ugc-evidence ugc-pytest-evidence.json tests/ \
             --ignore=tests/live \
             -m "not live_smoke" \
             -v \
@@ -190,6 +190,14 @@ jobs:
           BANANO_DISABLE_FILE_LOGGING: '1'
           BOT_TOKEN: '123456:TEST_TOKEN_FOR_CI_ONLY'
         run: python scripts/astro_paid_postgres_smoke.py
+
+      - name: Upload UGC pytest execution evidence
+        if: always() && (steps.full_suite.outcome == 'success' || steps.full_suite.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ugc-pytest-evidence
+          path: ugc-pytest-evidence.json
+          if-no-files-found: warn
 
       - name: Upload full pytest diagnostics
         if: steps.full_suite.outcome == 'failure'
