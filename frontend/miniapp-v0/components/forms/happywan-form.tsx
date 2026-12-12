@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { MediaField } from './wan3-prime-form'
 import {
-  fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateHappyWan, quoteHappyWan, Wan3PrimeApiError, wan3SafeError,
+  fetchHappyWanStatus, fetchWan3PrimeRepeatPlan, fetchWan3PrimeTrendPlan, generateHappyWan, quoteHappyWan, Wan3PrimeApiError, wan3SafeError,
   type HappyWanDefaults, type HappyWanGenerateRequest, type HappyWanModel,
   type HappyWanRatio, type HappyWanRecipe, type HappyWanScenario,
   type Wan3PrimeGenerateResponse, type Wan3PrimeQuoteResponse, type Wan3PrimeResolution, type Wan3PrimeRepeatPlan,
@@ -70,6 +70,8 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   const [pending, setPending] = useState(0)
   const [uploadIssues, setUploadIssues] = useState<Record<string, boolean>>({})
   const [quoting, setQuoting] = useState(false)
+  const [quoteError, setQuoteError] = useState('')
+  const [quoteRefresh, setQuoteRefresh] = useState(0)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [approved, setApproved] = useState<{ snapshot: string; quote: Wan3PrimeQuoteResponse } | null>(null)
@@ -83,7 +85,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   currentSnapshot.current = snapshot
   const quote = approved?.snapshot === snapshot ? approved.quote : null
   const unknown = attempted && (!result || result.status === 'unknown')
-  const working = pending > 0 || quoting || sending
+  const working = pending > 0 || sending
   const locked = working || attempted || Boolean(disabled)
   const uploadIssue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : ''
   const repeatFields = plan?.repeat_user_fields || []
@@ -140,6 +142,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   }), [])
   const patch = (change: Partial<HappyWanRecipe>) => {
     setRecipe(old => ({ ...old, ...change }))
+    setApproved(null)
     setError('')
   }
   const selectMode = (mode: HappyWanScenario) => {
@@ -156,52 +159,82 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     setApproved(null)
     setError('')
   }
-  const calculate = async () => {
-    if (draftOnly || disabled || issue || working || attempted || lock.current) return
-    lock.current = true
+  useEffect(() => {
+    if (draftOnly || disabled || issue || working || attempted) {
+      setQuoting(false)
+      return
+    }
+    const controller = new AbortController()
     setQuoting(true)
-    setError('')
-    const sentSnapshot = snapshot
-    try {
-      const value = await quoteHappyWan({ recipe, client_request_id: crypto.randomUUID() })
-      if (currentSnapshot.current === sentSnapshot) {
-        if (!Number.isFinite(value.reserve_cost) || value.reserve_cost < 0 || (!value.admin_free && value.reserve_cost <= 0)) throw new Error('Invalid quote')
-        setApproved({ snapshot: sentSnapshot, quote: value })
-      }
-    } catch (reason) {
-      if (repeat && reason instanceof Wan3PrimeApiError && reason.code === 'repeat_plan_changed') {
+    setQuoteError('')
+    const timer = window.setTimeout(async () => {
+      try {
+        const value = await quoteHappyWan({ recipe, client_request_id: crypto.randomUUID() }, controller.signal)
+        if (controller.signal.aborted || currentSnapshot.current !== snapshot) return
+        if (!value.quote_hash || !Number.isFinite(value.reserve_cost) || value.reserve_cost < 0
+            || (!value.admin_free && value.reserve_cost <= 0)) throw new Error('Invalid quote')
+        setApproved({ snapshot, quote: value })
+      } catch (reason) {
+        if (controller.signal.aborted || currentSnapshot.current !== snapshot) return
         setApproved(null)
-        setPlanRetry(value => value + 1)
-        setError('Варианты изменились. Выберите фото и рассчитайте стоимость снова.')
-      } else {
-        setError(wan3SafeError(reason, 'Не удалось проверить материалы и настройки HappyWan.'))
+        if (repeat && reason instanceof Wan3PrimeApiError && reason.code === 'repeat_plan_changed') {
+          setPlan(null)
+          setPlanError('Варианты изменились. Откройте настройки повтора заново.')
+        } else {
+          setQuoteError(wan3SafeError(reason, 'Не удалось получить цену HappyWan.'))
+        }
+      } finally {
+        if (!controller.signal.aborted) setQuoting(false)
       }
-    } finally { setQuoting(false); lock.current = false }
-  }
+    }, 350)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [attempted, disabled, draftOnly, issue, quoteRefresh, recipe, repeat, snapshot, working])
+
   const launch = async () => {
-    if (draftOnly || disabled || lock.current || working || (!unknown && (!quote || issue || attempted))) return
+    if (draftOnly || disabled || lock.current || working || quoting || issue || attempted || !quote
+        || currentSnapshot.current !== snapshot || (!quote.admin_free && credits < quote.reserve_cost)) return
     lock.current = true
     setSending(true)
     setError('')
-    if (!frozen.current) {
-      if (!quote) { lock.current = false; setSending(false); return }
-      frozen.current = { recipe, quote_hash: quote.quote_hash, client_request_id: crypto.randomUUID(), idempotency_key: crypto.randomUUID() }
-    }
-    setAttempted(true)
+    setResult(null)
     try {
+      frozen.current = { recipe, quote_hash: quote.quote_hash, client_request_id: crypto.randomUUID(), idempotency_key: crypto.randomUUID() }
+      setAttempted(true)
       const response = await generateHappyWan(frozen.current)
       setResult(response)
       await onQueued?.(response)
     } catch (reason) {
       if (reason instanceof Wan3PrimeApiError && ['stale_quote', 'missing_quote', 'insufficient_credits', 'missing_rate', 'repeat_plan_changed'].includes(reason.code)) {
+        // The server explicitly rejected this request before accepting it.
+        // Show the recalculated amount, but require a new deliberate click.
         frozen.current = null
         setAttempted(false)
         setApproved(null)
         if (repeat && reason.code === 'repeat_plan_changed') setPlanRetry(value => value + 1)
-        setError('Настройки изменились. Выполните проверку заново.')
+        setQuoteRefresh(value => value + 1)
+        setError('Настройки или цена изменились. Проверьте сумму перед запуском.')
       } else {
-        setError('Запуск пока не подтверждён. Проверьте этот же запрос — новая задача не создаётся.')
+        setError('Запуск пока не подтверждён. Проверьте историю: не запускайте видео повторно.')
       }
+    } finally { setSending(false); lock.current = false }
+  }
+  const checkStatus = async () => {
+    if (!result?.internal_task_id || !unknown || lock.current) return
+    lock.current = true
+    setSending(true)
+    setError('')
+    try {
+      const confirmed = await fetchHappyWanStatus(result.internal_task_id)
+      if (confirmed.internal_task_id !== result.internal_task_id) throw new Error('Unexpected task')
+      const status = ['accepted', 'queued', 'processing', 'settlement_pending'].includes(confirmed.status) ? 'accepted'
+        : ['done', 'completed'].includes(confirmed.status) ? 'done'
+        : confirmed.status === 'failed' ? 'failed' : 'unknown'
+      setResult({ ...result, status })
+    } catch {
+      setError('Не удалось проверить статус. Новая задача не отправлена.')
     } finally { setSending(false); lock.current = false }
   }
   const mediaProps = {
@@ -281,17 +314,26 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     </section>
     {!draftOnly ? <section className={CARD}>
       <p className="text-sm font-medium">{isAdmin ? "Администратор · без списания бананов" : "Баланс: " + credits + " 🍌"}</p>
-      <p className="text-xs text-muted-foreground">Сначала сервер проверит материалы и рассчитает стоимость.</p>
+      <p className="text-xs text-muted-foreground">Цена обновляется автоматически. Видео создаётся только после нажатия кнопки.</p>
       {!attempted && issue ? <p role="status" className="text-xs text-muted-foreground">{issue}</p> : null}
       {quote ? <><p className="text-sm font-medium">{quote.auto_duration ? "Максимальный резерв" : "Стоимость"}: {quote.reserve_cost} 🍌</p><p className="text-xs text-muted-foreground">{quote.settlement_notice}</p>{!quote.admin_free && credits < quote.reserve_cost ? <p role="alert" className="text-sm text-destructive">Недостаточно бананов.</p> : null}</> : null}
+      {!attempted && quoting ? <p role="status" className="text-xs text-muted-foreground">Уточняю стоимость…</p> : null}
+      {!attempted && !quoting && quoteError && !issue ? <>
+        <p role="alert" className="break-words text-sm text-destructive">{quoteError}</p>
+        <Button type="button" variant="outline" className="w-full" disabled={working} onClick={() => setQuoteRefresh(value => value + 1)}>Повторить запрос цены</Button>
+      </> : null}
       {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
       {result ? <div role="status" className="space-y-1 rounded-lg border border-border p-3 text-sm">
-        <p>{result.status === 'failed' ? 'Генерация завершилась ошибкой.' : result.status === 'unknown' ? 'Провайдер ещё не подтвердил запуск.' : result.status === 'done' ? 'Видео готово.' : 'Видео принято в работу.'}</p>
+        <p>{result.status === 'failed' ? 'Генерация завершилась ошибкой.' : result.status === 'unknown' ? 'Запуск ещё не подтверждён.' : result.status === 'done' ? 'Видео готово.' : 'Видео принято в работу.'}</p>
         <code className="block break-all text-xs">{result.internal_task_id}</code>
         <p className="text-xs text-muted-foreground">Результат появится в истории и будет доставлен в Telegram.</p>
       </div> : null}
-      {!attempted && !quote ? <Button type="button" className="w-full" disabled={working || Boolean(issue)} onClick={() => void calculate()}>{quoting ? 'Проверяю…' : 'Проверить настройки'}</Button> : null}
-      {(quote || unknown) && (!attempted || unknown) ? <Button type="button" className="w-full" disabled={working || (!unknown && (Boolean(issue) || Boolean(quote && !quote.admin_free && credits < quote.reserve_cost)))} onClick={() => void launch()}>{sending ? 'Отправляю…' : unknown ? 'Проверить запуск' : 'Создать видео'}</Button> : null}
+      {!attempted ? <Button type="button" className="w-full"
+        disabled={Boolean(disabled || working || quoting || issue || !quote || (!quote.admin_free && credits < quote.reserve_cost))}
+        onClick={() => void launch()}>Создать видео</Button> : null}
+      {attempted && sending ? <p role="status" className="text-xs text-muted-foreground">Обрабатываю запрос…</p> : null}
+      {unknown && result?.internal_task_id ? <Button type="button" variant="outline" className="w-full"
+        disabled={working} onClick={() => void checkStatus()}>Проверить статус</Button> : null}
       {attempted && !unknown ? <Button type="button" variant="outline" className="w-full" disabled={working} onClick={() => {
         frozen.current = null; setAttempted(false); setResult(null); setApproved(null); setError('')
       }}>Новая генерация</Button> : null}

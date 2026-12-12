@@ -54,13 +54,8 @@ export function TabContent() {
     if (isVk && (activeTab === ASTRO_TAB_ID || activeTab === PARTNER_TAB_ID)) setActiveTab(0)
   }, [isVk, activeTab, setActiveTab])
 
-  useEffect(() => {
-    const prefetchTimer = window.setTimeout(() => {
-      void import('./tabs/feed-tab')
-    }, 800)
-    return () => window.clearTimeout(prefetchTimer)
-  }, [])
-
+  // Only the active dynamic tab should fetch its chunk. A speculative
+  // Feed import from another tab can fail as WebKit changes documents.
   return (
     <div className="relative">
       <AnimatePresence mode="wait">
