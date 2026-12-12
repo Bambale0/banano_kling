@@ -131,13 +131,14 @@ async def channel_selected(message: types.Message):
     confirm_token = uuid4().hex
     # The channel ID is bound to this confirmation, not taken from later callback data.
     draft["channel_id"] = channel.id
+    draft["layout"] = "rich"
     if not await redis_service.set(
         _key(owner_id, "send", confirm_token), json.dumps(draft), ttl_seconds=TTL_SECONDS,
     ):
         await message.answer(EXPIRED, reply_markup=types.ReplyKeyboardRemove())
         return
     await message.answer(
-        f"Предпросмотр для канала «{channel.title}». В опубликованном посте кнопка «Повторить» будет внутри сообщения под подписью.",
+        f"Предпросмотр для канала «{channel.title}». Выберите расположение кнопки «Повторить»: внутри поста или широкая кнопка снизу. Комментарии зависят от настроек канала.",
         parse_mode=None,
         reply_markup=types.ReplyKeyboardRemove(),
     )
@@ -201,31 +202,44 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         return
     await redis_service.delete(_key(owner_id, "send", token))
     repeat_url = remix_bot_link(me.username, card["id"], sharer.referral_code)
+    layout = draft.get("layout", "rich")
     await callback.answer("Публикую фото")
     try:
-        sent = await callback.bot.send_rich_message(
-            chat_id=channel.id,
-            allow_paid_broadcast=False,
-            rich_message=_rich_photo_post(
-                draft["file_id"], repeat_url, draft["caption"],
-            ),
-        )
+        if layout == "inline":
+            sent = await callback.bot.send_photo(
+                chat_id=channel.id, photo=draft["file_id"],
+                caption=draft["caption"], parse_mode=None,
+                allow_paid_broadcast=False,
+                reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+                    types.InlineKeyboardButton(text="💫 Повторить ↗", url=repeat_url, style="danger"),
+                ]]),
+            )
+        else:
+            sent = await callback.bot.send_rich_message(
+                chat_id=channel.id,
+                allow_paid_broadcast=False,
+                rich_message=_rich_photo_post(
+                    draft["file_id"], repeat_url, draft["caption"],
+                ),
+            )
     except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter) as exc:
-        logger.info("Rich photo publication rejected: %s", type(exc).__name__)
+        logger.info("Photo publication rejected: layout=%s error=%s", layout, type(exc).__name__)
         if isinstance(exc, TelegramForbiddenError):
             status = NEED_RIGHTS
         elif isinstance(exc, TelegramRetryAfter):
             status = "Telegram ограничил частоту публикаций. Подождите и начните заново."
         else:
-            status = "Telegram отклонил пост. Кнопку вне поста вместо этого не отправляю."
+            status = "Telegram отклонил пост. Другой формат автоматически не отправляю."
         await callback.message.answer(status)
         return
     except (TelegramAPIError, OSError, TimeoutError, ClientDecodeError) as exc:
         # A transport error may occur after Telegram accepted the post. Never retry.
-        logger.warning("Rich photo publication outcome unknown: %s", type(exc).__name__)
+        logger.warning("Photo publication outcome unknown: layout=%s error=%s", layout, type(exc).__name__)
         status = "Telegram не подтвердил отправку. Сначала проверьте канал: пост мог появиться."
     else:
-        if sent.rich_message is None:
+        if layout == "inline":
+            status = "Фото опубликовано. «Повторить» находится под постом."
+        elif sent.rich_message is None:
             logger.warning("Telegram returned a channel post without rich content")
             status = "Telegram принял пост, но не подтвердил формат кнопки. Проверьте канал."
         else:
@@ -244,14 +258,57 @@ async def _public_photo(generation_id):
 
 
 async def _preview(message, draft, token):
+    layout = draft.get("layout", "rich")
     await message.answer_photo(
         photo=draft["file_id"], caption=draft["caption"], parse_mode=None,
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
             [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
             [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
              types.InlineKeyboardButton(text="Отмена", callback_data=f"tpcancel_{token}")],
+            [types.InlineKeyboardButton(
+                text=("✅ " if layout == "rich" else "") + "Кнопка внутри поста",
+                callback_data=f"tplayout_rich_{token}",
+            )],
+            [types.InlineKeyboardButton(
+                text=("✅ " if layout == "inline" else "") + "Широкая кнопка снизу",
+                callback_data=f"tplayout_inline_{token}",
+            )],
         ]),
     )
+
+
+@router.callback_query(F.data.startswith("tplayout_"))
+async def select_photo_layout(callback: types.CallbackQuery):
+    from bot.services.telegram_photo_share import claim_photo_share_action
+
+    if not _private_bot_callback(callback):
+        await callback.answer()
+        return
+    layout, _, token = str(callback.data).removeprefix("tplayout_").partition("_")
+    if layout not in {"rich", "inline"} or not TOKEN_RE.fullmatch(token):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    owner = callback.from_user.id
+    draft = await _load(owner, "send", token)
+    if not draft or not draft.get("feed") or not await _public_photo(draft["generation_id"]):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    if draft.get("layout", "rich") == layout:
+        await callback.answer("Этот вариант уже выбран")
+        return
+    # The same atomic claim used by publish/edit/cancel prevents a stale
+    # confirmation from being sent while the user is switching layouts.
+    if not await claim_photo_share_action("channel-post", token):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    new_token = uuid4().hex
+    draft["layout"] = layout
+    if not await redis_service.set(_key(owner, "send", new_token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
+        await callback.answer(EXPIRED, show_alert=True)
+        return
+    await redis_service.delete(_key(owner, "send", token))
+    await callback.answer("Вариант выбран")
+    await _preview(callback.message, draft, new_token)
 
 
 @router.callback_query(F.data.startswith("tpf_"))

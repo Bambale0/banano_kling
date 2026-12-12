@@ -86,7 +86,7 @@ async def test_edit_caption_is_private_and_consumes_previous_confirmation(monkey
 
     old_token = "a" * 32
     draft = {"generation_id": 42, "file_id": "photo", "feed": True,
-             "channel_id": -100123, "caption": "Стандартный текст"}
+             "channel_id": -100123, "caption": "Стандартный текст", "layout": "inline"}
     import json
     entries = {
         channel._key(123, "edit", 9): old_token,

@@ -19,9 +19,9 @@ def test_no_hidden_model_or_unmatched_attribution():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["sent", "rejected", "timeout", "without_rich_content"])
+@pytest.mark.parametrize("layout,outcome", [("rich", "sent"), ("rich", "rejected"), ("rich", "timeout"), ("rich", "without_rich_content"), ("inline", "sent"), ("inline", "rejected"), ("inline", "timeout")])
 async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only_after_confirmation(
-    monkeypatch, outcome,
+    monkeypatch, layout, outcome,
 ):
     from aiogram import Bot, methods, types
     from aiogram.exceptions import TelegramBadRequest
@@ -100,6 +100,27 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     bot.send_photo.assert_not_awaited()
     bot.send_rich_message.assert_not_awaited()
 
+    options = {b.callback_data.split("_")[1]: b for row in preview_markup.inline_keyboard for b in row
+               if (b.callback_data or "").startswith("tplayout_")}
+    assert set(options) == {"rich", "inline"}
+    assert "✅" in options["rich"].text
+    if layout == "inline":
+        switch = SimpleNamespace(message=message.model_copy(update={"reply_markup": preview_markup}),
+                                 from_user=owner, bot=bot, data=options["inline"].callback_data, answer=AsyncMock())
+        monkeypatch.setattr(types.Message, "answer_photo", selection.answer_photo)
+        old_token = button.callback_data.removeprefix("tpchannel_")
+        claim.return_value = False
+        await channel_share.select_photo_layout(switch)
+        assert selection.answer_photo.await_count == 1
+        assert channel_share._key(owner.id, "send", old_token) in entries
+        claim.return_value = True
+        await channel_share.select_photo_layout(switch)
+        assert channel_share._key(owner.id, "send", old_token) not in entries
+        preview_markup = selection.answer_photo.await_args.kwargs["reply_markup"]
+        assert selection.answer_photo.await_args.kwargs["caption"] == channel_share.CAPTION
+        assert any("✅" in b.text and "снизу" in b.text.lower() for row in preview_markup.inline_keyboard for b in row)
+        button = preview_markup.inline_keyboard[1][0]
+
     preview = message.model_copy(update={"reply_markup": preview_markup})
     confirm = SimpleNamespace(message=preview, from_user=owner, bot=bot, data=button.callback_data, answer=AsyncMock())
 
@@ -116,17 +137,31 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     await channel_share.publish_photo_channel_post(confirm)
     bot.send_rich_message.assert_not_awaited()
     public.return_value = original_card
+    sender = bot.send_photo if layout == "inline" else bot.send_rich_message
     if outcome == "rejected":
-        bot.send_rich_message.side_effect = TelegramBadRequest(methods.GetMe(), "mock rejection")
+        sender.side_effect = TelegramBadRequest(methods.GetMe(), "mock rejection")
     elif outcome == "timeout":
-        bot.send_rich_message.side_effect = TimeoutError()
+        sender.side_effect = TimeoutError()
     else:
-        bot.send_rich_message.return_value = SimpleNamespace(
+        sender.return_value = SimpleNamespace(
             rich_message=object() if outcome == "sent" else None,
         )
     answer.reset_mock()
     await channel_share.publish_photo_channel_post(confirm)
     await channel_share.publish_photo_channel_post(confirm)
+    if layout == "inline":
+        bot.send_rich_message.assert_not_awaited()
+        bot.send_photo.assert_awaited_once()
+        params = bot.send_photo.await_args.kwargs
+        method = methods.SendPhoto(**params)
+        assert method.chat_id == channel_id and method.photo == "original-post-image"
+        assert method.caption == channel_share.CAPTION and method.parse_mode is None
+        repeat = method.reply_markup.inline_keyboard[0][0]
+        assert repeat.style == "danger" and repeat.text == "💫 Повторить ↗"
+        assert repeat.url == "https://t.me/FixtureBot?start=remix_456_ref_SHARER"
+        assert {"sent": "под постом", "rejected": "Telegram отклонил пост",
+                "timeout": "Сначала проверьте канал"}[outcome] in answer.await_args.args[0]
+        return
     bot.send_photo.assert_not_awaited()
     bot.send_rich_message.assert_awaited_once()
     params = bot.send_rich_message.await_args.kwargs
