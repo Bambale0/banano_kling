@@ -44,9 +44,15 @@ def test_dashboard_opens_the_published_photo_group_in_exact_slot_and_requires_se
 async def test_telegram_can_switch_catalog_choice_to_own_photo_without_launch(monkeypatch):
     from unittest.mock import AsyncMock
 
-    from bot.handlers import generation, wan3_prime as wan
+    from bot.handlers import generation
+    from bot.handlers import wan3_prime as wan
     from bot.services import media_input_utils
-    from tests.test_wan3_prime_telegram_fsm import FakeCallback, FakeFile, FakeMessage, FakeState
+    from tests.test_wan3_prime_telegram_fsm import (
+        FakeCallback,
+        FakeFile,
+        FakeMessage,
+        FakeState,
+    )
 
     draft = _draft_from_repeat_plan(plan())
     draft.repeat_replacements["image:0"] = "https://owned.test/person"
@@ -100,7 +106,8 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
 
     from bot import database
     from bot import wan3_prime_api as api
-    from bot.services import happywan_repeat_choices as choices, media_input_utils
+    from bot.services import happywan_repeat_choices as choices
+    from bot.services import media_input_utils
     from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycle
     from bot.services.wan3_prime_repeat import public_plan
     from bot.services.wan3_prime_storage import wan3_prime_storage
