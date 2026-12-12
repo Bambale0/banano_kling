@@ -355,6 +355,12 @@ def trusted_trend_run(
                 raw_slots = settings.get("reference_slots")
                 if not isinstance(raw_slots, list) or not raw_slots:
                     raise SeedanceTrendRecipeError("Trend reference slot plan is missing")
+                from bot.services.seedance_trend_choices import catalog_choice_urls
+
+                try:
+                    catalog_choice_urls(settings, reference_inputs)
+                except ValueError as exc:
+                    raise SeedanceTrendRecipeError(str(exc)) from exc
                 provider_images, provider_videos, provider_audios = (
                     assemble_seedance_trend_slot_inputs(
                         reference_inputs,
@@ -1100,11 +1106,14 @@ async def _run_video_trend(
     ]
     _validate_uploaded_references(all_references, miniapp_module)
     if trend.user_reference_inputs:
+        from bot.services.seedance_trend_choices import catalog_choice_urls
+
+        allowed_choices = catalog_choice_urls(trend.settings, trend.user_reference_inputs)
         for media_type in ("image", "video", "audio"):
             user_urls = [
                 str(item["url"])
                 for item in trend.user_reference_inputs
-                if item.get("media_type") == media_type
+                if item.get("media_type") == media_type and item.get("url") not in allowed_choices
             ]
             if user_urls:
                 await touch_saved_references(telegram_id, user_urls, kind=media_type)
@@ -1409,7 +1418,15 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 str(item.get("url") or ""): str(item.get("media_type") or "")
                 for item in trend.user_reference_inputs
             }
+            from bot.services.seedance_trend_choices import catalog_choice_urls
+
+            try:
+                allowed_choices = catalog_choice_urls(trend.settings, trend.user_reference_inputs)
+            except ValueError as exc:
+                raise TrendRunValidationError(str(exc)) from exc
             for identity_url in trend.reference_urls:
+                if identity_url in allowed_choices:
+                    continue
                 owner_telegram_id = miniapp_module._reference_upload_owner_telegram_id(
                     identity_url
                 )
