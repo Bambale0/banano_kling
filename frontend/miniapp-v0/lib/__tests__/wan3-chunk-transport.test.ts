@@ -371,3 +371,40 @@ test('browser switching owners cannot resume or discard the first signed owner r
   expect(fetchMock.mock.calls[0][0]).toMatch(/\/cancel$/)
   expect(JSON.parse(fetchMock.mock.calls[0][1].body).upload_id).toBe(reservationA)
 })
+
+test.each(['resume', 'abort'])('HappyWan preserves a chunk while Android is offline: %s', async action => {
+  jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Telegram-Android')
+  const online = jest.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const controller = new AbortController()
+  let disconnected!: () => void
+  const offline = new Promise<void>(resolve => { disconnected = resolve })
+  const indices: number[] = []
+  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/chunk')) {
+      const body = JSON.parse(String(options.body))
+      indices.push(body.index)
+      if (indices.length === 2) {
+        online.mockReturnValue(false)
+        disconnected()
+        throw new TypeError('Network unavailable')
+      }
+    }
+    return success(url, options)
+  })
+  const file = new File(['0123456789ABCDE'], 'clip.mp4', { type: 'video/mp4' })
+  const result = api.uploadWan3PrimeReference('video', file, controller.signal, undefined, { resumeOnTimeout: true })
+  await offline
+  await new Promise(resolve => setTimeout(resolve, 25))
+  expect(indices).toEqual([0, 1])
+  if (action === 'abort') controller.abort()
+  online.mockReturnValue(true)
+  window.dispatchEvent(new Event('online'))
+  if (action === 'abort') {
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(indices).toEqual([0, 1])
+  } else {
+    await expect(result).resolves.toMatchObject({ url: 'https://owned.test/photo.jpeg' })
+    expect(indices).toEqual([0, 1, 1, 2])
+  }
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/init'))).toHaveLength(1)
+})

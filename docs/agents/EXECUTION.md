@@ -1,3 +1,8 @@
+## 2026-12-12 — HappyWAN reference upload (#798)
+
+- Preserve the single chunk retry until the WebView comes online. Abort and timeout remove listeners. No additional reservation or generation.
+- Verified offline recovery and cancellation, 80 Jest tests and TypeScript passed.
+
 ## 2026-12-09 — Full partner purchase history (PR #807)
 
 - Baseline PR head `3cba22c7`, target `tanyapi` at `9ed46fea`. Browser job `148397824847` failed on the old «Сегодня» expectation. The cabinet defaults to «Всё время». Assert historical purchases, both referral lines, recorded income, period filters and stable available balance in Chromium and WebKit.

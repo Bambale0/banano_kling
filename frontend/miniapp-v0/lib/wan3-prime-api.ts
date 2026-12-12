@@ -674,6 +674,33 @@ export async function uploadTrendPreviewVideo(file: File, signal?: AbortSignal, 
   }
 }
 
+// Keep the existing retry available while the WebView explicitly reports offline.
+function waitForReferenceConnection(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  if (typeof window === 'undefined' || navigator.onLine !== false) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      window.clearTimeout(timer)
+      window.removeEventListener('online', reconnect)
+      signal?.removeEventListener('abort', abort)
+    }
+    function reconnect() {
+      cleanup()
+      resolve()
+    }
+    function abort() {
+      cleanup()
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Wan3MediaRequestTimeout())
+    }, WAN3_PRIME_MEDIA_TIMEOUT_MS)
+    window.addEventListener('online', reconnect)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
 function transientReferenceUploadError(error: unknown): boolean {
   return error instanceof Wan3MediaRequestTimeout || error instanceof TypeError ||
     (error instanceof Wan3PrimeApiError && ([408, 504, 524].includes(error.status)
@@ -797,7 +824,10 @@ async function uploadChunkedMedia(
         // One retry of the same idempotent chunk; never recreate a reservation,
         // retry authorization/validation failures, or restart an aborted upload.
         jsonChunks = true
-        if (checkpoint) checkpoint.jsonChunks = true
+        if (checkpoint) {
+          checkpoint.jsonChunks = true
+          await waitForReferenceConnection(signal)
+        }
         await sendJsonChunk()
       }
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
