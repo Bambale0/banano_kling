@@ -1,17 +1,17 @@
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { HappyWanForm, initialHappyWanRecipe } from '@/components/forms/happywan-form'
 import * as api from '@/lib/wan3-prime-api'
 
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
   fetchWan3PrimeTrendPlan: jest.fn(), fetchWan3PrimeRepeatPlan: jest.fn(),
-  uploadWan3PrimeReference: jest.fn(), quoteHappyWan: jest.fn(), generateHappyWan: jest.fn(),
+  uploadWan3PrimeReference: jest.fn(), quoteHappyWan: jest.fn(), generateHappyWan: jest.fn(), fetchHappyWanStatus: jest.fn(),
 }))
 const mock = api as jest.Mocked<typeof api>
 beforeEach(() => jest.clearAllMocks())
 
-test.each(['happywan', 'happywan_prime'] as const)('opening a published %s restores settings and submits only after both clicks', async model => {
+test.each(['happywan', 'happywan_prime'] as const)('opening a published %s restores settings and shows price automatically and submits only after one deliberate click', async model => {
   const saved = { ...initialHappyWanRecipe(model), duration: 12, resolution: '1080P' as const, aspect_ratio: '21:9' as const, audio: false }
   mock.fetchWan3PrimeTrendPlan.mockResolvedValue({
     ok: true, trend_id: 42, repeat_plan_hash: 'recipe-v1', recipe: saved,
@@ -30,16 +30,16 @@ test.each(['happywan', 'happywan_prime'] as const)('opening a published %s resto
   expect(screen.getByLabelText('Формат кадра')).toHaveValue('21:9')
   expect(screen.getByLabelText('Генерировать звук')).not.toBeChecked()
   expect(screen.getByText('Фото 1: материал автора')).toBeVisible()
-  const check = screen.getByRole('button', { name: 'Проверить настройки' })
-  expect(check).toBeDisabled()
+  const create = screen.getByRole('button', { name: 'Создать видео' })
+  expect(create).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Проверить настройки' })).not.toBeInTheDocument()
   expect(mock.quoteHappyWan).not.toHaveBeenCalled()
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Загрузить: Видео 1'), { target: {
     files: [new File(['fixture'], 'viewer.mp4', { type: 'video/mp4' })],
   }})
-  await waitFor(() => expect(check).toBeEnabled())
-  fireEvent.click(check)
-  const create = await screen.findByRole('button', { name: 'Создать видео' })
+  await waitFor(() => expect(create).toBeEnabled())
+  expect(screen.getByText('Стоимость: 3 🍌')).toBeVisible()
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
   fireEvent.click(create)
   await waitFor(() => expect(mock.generateHappyWan).toHaveBeenCalledTimes(1))
@@ -73,13 +73,12 @@ test('HappyWan viewer selects a named photo option before a fresh quote and expl
   mock.generateHappyWan.mockResolvedValue({ ok: true, status: 'queued', model: 'happywan', internal_task_id: 'photo-task', reserve_cost: 3 })
   render(<HappyWanForm publicationSourceId={123} model="happywan" credits={20} />)
   const option = await screen.findByRole('button', { name: 'Новое пальто' })
-  const check = screen.getByRole('button', { name: 'Проверить настройки' })
-  expect(check).toBeDisabled()
+  const create = screen.getByRole('button', { name: 'Создать видео' })
+  expect(create).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Проверить настройки' })).not.toBeInTheDocument()
   expect(mock.quoteHappyWan).not.toHaveBeenCalled()
   fireEvent.click(option)
-  expect(check).toBeEnabled()
-  fireEvent.click(check)
-  const create = await screen.findByRole('button', { name: 'Создать видео' })
+  await waitFor(() => expect(create).toBeEnabled())
   expect(mock.quoteHappyWan.mock.calls[0][0].recipe).toMatchObject({
     source_feed_gen_id: 123, repeat_plan_hash: 'checked-catalog',
     repeat_user_values: { clothes: 'coat' }, reference_image_urls: [], repeat_replacements: {},
@@ -88,4 +87,100 @@ test('HappyWan viewer selects a named photo option before a fresh quote and expl
   fireEvent.click(create)
   await waitFor(() => expect(mock.generateHappyWan).toHaveBeenCalledTimes(1))
   expect(mock.generateHappyWan.mock.calls[0][0].quote_hash).toBe('quote-photo')
+})
+
+function openTextDraft() {
+  render(<HappyWanForm model="happywan" credits={20} />)
+  fireEvent.click(screen.getByRole('button', { name: 'PRO' }))
+  fireEvent.click(screen.getByRole('button', { name: 'По тексту' }))
+  const prompt = screen.getByLabelText('Что должно происходить?')
+  fireEvent.change(prompt, { target: { value: 'Синтетическое движение' } })
+  fireEvent.keyDown(prompt, { key: 'Enter', code: 'Enter' })
+  return prompt
+}
+
+const exampleQuote = (cost: number, hash: string): api.Wan3PrimeQuoteResponse => ({
+  ok: true, quote_hash: hash, reserve_cost: cost, admin_free: false,
+  auto_duration: false, tariff_missing: false,
+  billing_duration_seconds: 5, source_video_duration_seconds: 0,
+})
+
+test('price refresh after server rejects stale quote never sends at the newer price automatically', async () => {
+  mock.quoteHappyWan.mockResolvedValueOnce(exampleQuote(3, 'old')).mockResolvedValue(exampleQuote(7, 'new'))
+  mock.generateHappyWan.mockRejectedValueOnce(new api.Wan3PrimeApiError('Stale', 'stale_quote', 409))
+    .mockResolvedValue({ ok: true, status: 'queued', model: 'happywan', internal_task_id: 'accepted', reserve_cost: 7 })
+  openTextDraft()
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  await screen.findByText('Стоимость: 3 🍌')
+  fireEvent.click(screen.getByRole('button', { name: 'Создать видео' }))
+  await screen.findByText('Стоимость: 7 🍌')
+  expect(mock.generateHappyWan).toHaveBeenCalledTimes(1)
+  expect(mock.generateHappyWan.mock.calls[0][0].quote_hash).toBe('old')
+  fireEvent.click(screen.getByRole('button', { name: 'Создать видео' }))
+  await screen.findByText('Видео принято в работу.')
+  expect(mock.generateHappyWan).toHaveBeenCalledTimes(2)
+  expect(mock.generateHappyWan.mock.calls[1][0].quote_hash).toBe('new')
+})
+
+test('an uncertain result with an internal id uses read-only status without a second launch', async () => {
+  mock.quoteHappyWan.mockResolvedValue(exampleQuote(3, 'quoted'))
+  mock.generateHappyWan.mockResolvedValue({
+    ok: true, status: 'unknown', model: 'happywan', internal_task_id: 'unconfirmed', reserve_cost: 3,
+  })
+  mock.fetchHappyWanStatus.mockResolvedValueOnce({ ok: true, internal_task_id: 'unconfirmed', status: 'accepted' })
+  openTextDraft()
+  await screen.findByText('Стоимость: 3 🍌')
+  const launch = screen.getByRole('button', { name: 'Создать видео' })
+  fireEvent.click(launch)
+  fireEvent.click(launch)
+  fireEvent.click(await screen.findByRole('button', { name: 'Проверить статус' }))
+  await screen.findByText('Видео принято в работу.')
+  expect(mock.generateHappyWan).toHaveBeenCalledTimes(1)
+  expect(mock.fetchHappyWanStatus).toHaveBeenCalledWith('unconfirmed')
+})
+
+test('a lost submit response without task id never re-posts generation', async () => {
+  mock.quoteHappyWan.mockResolvedValue(exampleQuote(3, 'quoted'))
+  mock.generateHappyWan.mockRejectedValue(new Error('Lost network response'))
+  openTextDraft()
+  await screen.findByText('Стоимость: 3 🍌')
+  fireEvent.click(screen.getByRole('button', { name: 'Создать видео' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Проверьте историю')
+  expect(screen.queryByRole('button', { name: 'Создать видео' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Проверить статус' })).not.toBeInTheDocument()
+  expect(mock.generateHappyWan).toHaveBeenCalledTimes(1)
+})
+
+test('editing invalidates the displayed quote; a late response from an old draft cannot unlock launch', async () => {
+  let completeOld: (quote: api.Wan3PrimeQuoteResponse) => void = () => {}
+  mock.quoteHappyWan.mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve }))
+    .mockResolvedValue(exampleQuote(5, 'current'))
+  const prompt = openTextDraft()
+  await waitFor(() => expect(mock.quoteHappyWan).toHaveBeenCalledTimes(1))
+  const create = screen.getByRole('button', { name: 'Создать видео' })
+  expect(create).toBeDisabled()
+  fireEvent.change(prompt, { target: { value: 'Изменённый промпт' } })
+  expect(mock.quoteHappyWan.mock.calls[0][1]?.aborted).toBe(true)
+  expect(create).toBeDisabled()
+  fireEvent.click(create)
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  await screen.findByText('Стоимость: 5 🍌')
+  await act(async () => completeOld(exampleQuote(9, 'obsolete')))
+  expect(screen.queryByText('Стоимость: 9 🍌')).not.toBeInTheDocument()
+  expect(create).toBeEnabled()
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+})
+
+test('leaving the editor before the debounce does not quote or launch in the other tab', () => {
+  jest.useFakeTimers()
+  try {
+    const { rerender } = render(<HappyWanForm model="happywan" credits={20} />)
+    fireEvent.click(screen.getByRole('button', { name: 'PRO' }))
+    fireEvent.click(screen.getByRole('button', { name: 'По тексту' }))
+    fireEvent.change(screen.getByLabelText('Что должно происходить?'), { target: { value: 'В ожидании' } })
+    rerender(<section aria-label="Лента">Другая вкладка</section>)
+    act(() => jest.runOnlyPendingTimers())
+    expect(mock.quoteHappyWan).not.toHaveBeenCalled()
+    expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  } finally { jest.useRealTimers() }
 })
