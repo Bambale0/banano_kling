@@ -14,7 +14,8 @@
     "docs/architecture/ugc-01-source-inventory.json": "be29b1173e0a5ffdd8bae135f38151b7abebd8b0",
     "docs/architecture/ugc-01-cross-surface-evidence.json": "073b3e617f2c727a75c68dfe3823b413e74258d9",
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
-    "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc"
+    "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
+    "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -23,9 +24,9 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 64,
-    "historical_unique_nodes": 58,
-    "identifiers_without_historical_rows": 19
+    "historical_rows": 108,
+    "historical_unique_nodes": 102,
+    "identifiers_without_historical_rows": 3
   },
   "entries": [
     {
@@ -35,9 +36,16 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "independent_web",
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_admin_model_coverage.py::test_avatar_menu_detail_and_edit_prompt_reachable[avatar_pro]",
+        "tests/test_admin_model_coverage.py::test_avatar_view_does_not_write_and_save_preserves_other_durations[avatar_pro]",
+        "tests/test_web_model_adapters.py::test_typed_media_provider_receives_owned_video_or_audio_references[avatar_pro-generate_kling_ai_avatar-audio_url]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -49,9 +57,16 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "independent_web",
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_admin_model_coverage.py::test_avatar_menu_detail_and_edit_prompt_reachable[avatar_std]",
+        "tests/test_admin_model_coverage.py::test_avatar_view_does_not_write_and_save_preserves_other_durations[avatar_std]",
+        "tests/test_web_model_adapters.py::test_typed_media_provider_receives_owned_video_or_audio_references[avatar_std-generate_kling_ai_avatar-audio_url]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -62,9 +77,20 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 7,
+      "historical_surfaces": [
+        "independent_web",
+        "miniapp"
+      ],
+      "historical_node_ids": [
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[missing_replacement-False-banana_2-generate]",
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[missing_replacement-False-banana_2-remix]",
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[replacement-False-banana_2-generate]",
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[replacement-False-banana_2-remix]",
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[revoked-False-banana_2-generate]",
+        "tests/test_image_repeat_reference_integrity.py::test_image_repeat_preserves_authorized_recipe_before_billing[revoked-False-banana_2-remix]",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[banana_2-bot.services.nano_banana_2_service-nano_banana_2_service-create_task-True]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -108,12 +134,14 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
+        "independent_web",
         "telegram"
       ],
       "historical_node_ids": [
-        "tests/test_single_image_generation_contract.py::test_stale_six_image_state_launches_only_one_standard_task"
+        "tests/test_single_image_generation_contract.py::test_stale_six_image_state_launches_only_one_standard_task",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[banana_pro-bot.services.nano_banana_pro_service-nano_banana_pro_service-create_task-True]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -125,9 +153,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[flux_pro-bot.services.gpt_image_service-gpt_image_service-generate_image-False]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -223,8 +255,9 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 5,
+      "historical_rows": 6,
       "historical_surfaces": [
+        "independent_web",
         "telegram"
       ],
       "historical_node_ids": [
@@ -232,7 +265,8 @@
         "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-imgtxt]",
         "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-text]",
         "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine]",
-        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine]"
+        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine]",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[grok_imagine-bot.services.grok_service-grok_service-generate_image_to_video-False]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -244,9 +278,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[grok_imagine_i2i-bot.services.grok_service-grok_service-generate_image_to_image-False]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -258,8 +296,9 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 5,
+      "historical_rows": 6,
       "historical_surfaces": [
+        "independent_web",
         "telegram"
       ],
       "historical_node_ids": [
@@ -267,7 +306,8 @@
         "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-imgtxt]",
         "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-text]",
         "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine_v15]",
-        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine_v15]"
+        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine_v15]",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[grok_imagine_v15-bot.services.grok_service-grok_service-generate_image_to_video_v15-False]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -352,9 +392,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "independent_web",
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_runtime72_kie_webhook.py::test_motion_receipt_full_webhook_lifecycle_and_duplicate_binding[motion_control_v26]",
+        "tests/test_web_model_adapters.py::test_typed_media_provider_receives_owned_video_or_audio_references[motion_control_v26-generate_motion_control-video_urls]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -366,9 +412,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "independent_web",
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_runtime72_kie_webhook.py::test_motion_receipt_full_webhook_lifecycle_and_duplicate_binding[motion_control_v30]",
+        "tests/test_web_model_adapters.py::test_typed_media_provider_receives_owned_video_or_audio_references[motion_control_v30-generate_motion_control-video_urls]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -379,9 +431,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[nano-banana-2-lite-bot.services.kie_market_service-kie_market_service-create_nano_banana_2_lite_task-True]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -410,13 +466,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 2,
+      "historical_rows": 3,
       "historical_surfaces": [
+        "independent_web",
         "shared_service"
       ],
       "historical_node_ids": [
         "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2]",
-        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2]"
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2]",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedance_2-bot.services.seedance_service-seedance_service-generate_video-False]"
       ],
       "candidate_pilot_rows": 2,
       "baseline_status": "UNKNOWN",
@@ -479,13 +537,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 2,
+      "historical_rows": 3,
       "historical_surfaces": [
+        "independent_web",
         "telegram"
       ],
       "historical_node_ids": [
         "tests/test_seedream55_single_model_picker.py::test_only_one_seedream55_model_picker_entry[seedream_55]",
-        "tests/test_seedream55_single_model_picker.py::test_toggle_with_multiple_refs_does_not_silently_drop_images"
+        "tests/test_seedream55_single_model_picker.py::test_toggle_with_multiple_refs_does_not_silently_drop_images",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedream_55-bot.services.seedream55_service-seedream55_service-generate_text_to_image-False]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -518,9 +578,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedream_5_pro-bot.services.seedream_service-seedream_service-generate_text_to_image-False]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -531,9 +595,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedream_edit-bot.services.seedream_service-seedream_service-generate_image-False]",
+        "tests/test_web_model_adapters.py::test_seedream_edit_4k_dispatches_provider_high_quality_not_basic",
+        "tests/test_web_model_adapters.py::test_seedream_edit_rejects_reference_counts_that_service_would_truncate"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -545,9 +615,13 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_kling_web_task_uses_its_real_adapter_not_telegram[v26_pro-generate_kling_25_turbo_video]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -571,9 +645,16 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "independent_web",
+        "vk_origin_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_vk_kling_callbacks.py::test_vk_kling_watchdog_cross_route_overlap[code200-routes0-v3_pro]",
+        "tests/test_vk_kling_callbacks.py::test_vk_kling_watchdog_cross_route_overlap[legacy-routes0-v3_pro]",
+        "tests/test_web_model_adapters.py::test_kling_web_task_uses_its_real_adapter_not_telegram[v3_pro-generate_kling_3_video]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -585,9 +666,16 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "independent_web",
+        "vk_origin_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_vk_kling_callbacks.py::test_vk_kling_watchdog_cross_route_overlap[code200-routes0-v3_std]",
+        "tests/test_vk_kling_callbacks.py::test_vk_kling_watchdog_cross_route_overlap[legacy-routes0-v3_std]",
+        "tests/test_web_model_adapters.py::test_kling_web_task_uses_its_real_adapter_not_telegram[v3_std-generate_kling_3_video]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -597,9 +685,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_grok_start_frame_flow.py::test_non_grok_initial_modes_unchanged[veo3-text]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -611,9 +703,19 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 6,
+      "historical_surfaces": [
+        "independent_web",
+        "miniapp"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_repeat_private_contract.py::test_typed_provider_mode_survives_public_form_defaults_before_debit[veo3_fast-FIRST_AND_LAST_FRAMES_2_VIDEO]",
+        "tests/test_video_repeat_private_contract.py::test_typed_provider_mode_survives_public_form_defaults_before_debit[veo3_fast-None]",
+        "tests/test_video_repeat_private_contract.py::test_typed_provider_mode_survives_public_form_defaults_before_debit[veo3_fast-REFERENCE_2_VIDEO]",
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[veo3_fast-bot.services.veo_service-veo_service-generate_video-False]",
+        "tests/test_web_model_adapters.py::test_veo_web_rejects_durations_that_provider_silently_changes[10]",
+        "tests/test_web_model_adapters.py::test_veo_web_rejects_durations_that_provider_silently_changes[2]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -636,9 +738,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[wan_27-bot.services.wan27_service-wan27_service-generate_image-False]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -684,6 +790,7 @@
     "Exact string IDs retained separately; no inference of equivalence or availability from aliases or allowlists. Source inventory does not include every dynamically installed model or every route.",
     "All baseline statuses UNKNOWN: historical test evidence is scoped, not full baseline execution or production verification.",
     "Prioritize source identifiers with zero historical rows, then missing core journey combinations across all supported platforms and roles. Explicit supported/unsupported expectations need independent review.",
-    "Web _IMAGE_MODELS includes banana_3 while static native image catalog omits it; hidden UI does not itself prove all backend execution paths unavailable."
+    "Web _IMAGE_MODELS includes banana_3 while static native image catalog omits it; hidden UI does not itself prove all backend execution paths unavailable.",
+    "Additional legacy-model evidence is from exact regression checkout 44dead3e, source files matched baseline. A model counted as historically mapped may have only a pure mode-selection test or mocked adapter test; this is NOT complete feature parity."
   ]
 }
