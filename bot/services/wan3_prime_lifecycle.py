@@ -503,7 +503,9 @@ class Wan3PrimeLifecycle:
                     if "repeat_user_values" in request:
                         from bot.repeat_personalization import personalization_allowed
 
-                        if request.get("trend_id") or not personalization_allowed(actor.telegram_id):
+                        # Curated HappyWan trends use the same permission gate, with
+                        # catalog and slot ownership validated by compile_repeat.
+                        if not personalization_allowed(actor.telegram_id):
                             raise Wan3PrimeValidationError("Варианты доступны только для разрешённых публикаций", status=403)
                     effective, probe, context, request = await compile_repeat(actor, request, self.probe)
                 recipe = await validate_preview_recipe(effective, probe=probe, price_config=price_config)

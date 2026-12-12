@@ -115,6 +115,8 @@ class Wan3PrimeDraft:
     repeat_plan_hash: str | None = None
     repeat_replacements: dict[str, str] = field(default_factory=dict)
     repeat_slots: list[dict[str, Any]] = field(default_factory=list)
+    repeat_photo_fields: list[dict[str, Any]] = field(default_factory=list)
+    repeat_user_values: dict[str, str] = field(default_factory=dict)
     model: str = "wan_3_prime"
     happywan_result_repeat: bool = False
     happywan_review_token: str | None = None
@@ -262,7 +264,8 @@ def build_wan3_payload(draft: Wan3PrimeDraft) -> dict[str, Any]:
     return {
         "model": draft.model,
         **({**({"trend_id": draft.trend_id} if draft.trend_id else {"source_feed_gen_id": draft.source_feed_gen_id}),
-            "repeat_plan_hash": draft.repeat_plan_hash, "repeat_replacements": dict(draft.repeat_replacements)}
+            "repeat_plan_hash": draft.repeat_plan_hash, "repeat_replacements": dict(draft.repeat_replacements),
+            **({"repeat_user_values": dict(draft.repeat_user_values)} if draft.repeat_photo_fields else {})}
            if draft.source_feed_gen_id or draft.trend_id else {}),
         "scenario": draft.scenario,
         "prompt": draft.prompt,
@@ -287,6 +290,8 @@ def validate_wan3_draft(draft: Wan3PrimeDraft) -> None:
         required = {slot["key"] for slot in draft.repeat_slots if slot["binding"] == "upload"}
         if not draft.repeat_plan_hash or set(draft.repeat_replacements) != required or any(not value for value in draft.repeat_replacements.values()):
             raise ValueError("Загрузите свои материалы для каждого заменяемого места")
+        if any(not draft.repeat_user_values.get(field["key"]) for field in draft.repeat_photo_fields):
+            raise ValueError("Выберите фото для каждого варианта повтора")
         if draft.duration not in _wan3_durations(draft) or (draft.seed is not None and not 0 <= int(draft.seed) <= Wan3PrimeService.MAX_SEED):
             raise ValueError("Проверьте длительность и Seed")
         return
@@ -395,6 +400,7 @@ def settings_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
                 label = _repeat_slot_label(slot)
                 prefix = "✅ " if draft.repeat_replacements.get(slot["key"]) else "➕ "
                 rows.append([(prefix + label, "wan3_repeat_slot:" + slot["key"])])
+    rows.extend(_repeat_photo_buttons(draft))
     rows.append([("480P", "wan3_set:resolution:480P"), ("720P", "wan3_set:resolution:720P"),
                  ("1080P", "wan3_set:resolution:1080P")])
     if not draft.happywan_result_repeat or draft.scenario not in {"edit", "extend"}:
@@ -461,6 +467,7 @@ def dashboard_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
             if slot["binding"] == "upload":
                 prefix = "✅ " if draft.repeat_replacements.get(slot["key"]) else "➕ "
                 rows.append([(prefix + _repeat_slot_label(slot), "wan3_repeat_slot:" + slot["key"])])
+    rows.extend(_repeat_photo_buttons(draft))
     rows.extend([
         [("Рассчитать стоимость", "wan3_quote")],
         [("Новая задача", "wan3_new"), ("🔙 К моделям", "video_change_model")],
@@ -493,6 +500,16 @@ def remove_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
     return _keyboard(rows)
 
 
+def _repeat_photo_lines(draft: Wan3PrimeDraft) -> list[str]:
+    lines = []
+    for group in draft.repeat_photo_fields:
+        value = draft.repeat_user_values.get(group["key"], "")
+        active = next((item["label"] for item in group["image_choices"] if item["id"] == value), None)
+        choice = active or ("своё фото" if value.startswith("upload:") else "выберите фото")
+        lines.append(f"Фото {group['index'] + 1} · {group['label']}: {choice}")
+    return lines
+
+
 def build_review_text(draft: Wan3PrimeDraft, quote: dict[str, Any] | None = None) -> str:
     duration = "Auto" if draft.duration == -1 else f"{draft.duration}с"
     lines = [
@@ -508,8 +525,11 @@ def build_review_text(draft: Wan3PrimeDraft, quote: dict[str, Any] | None = None
     if draft.source_feed_gen_id or draft.trend_id:
         lines.append("Повтор публикации " + str(draft.trend_id or draft.source_feed_gen_id))
         for slot in draft.repeat_slots:
+            if slot["binding"] == "choice" and draft.repeat_photo_fields:
+                continue
             state = "материал автора" if slot["binding"] == "fixed" else "загружено" if draft.repeat_replacements.get(slot["key"]) else "нужен ваш файл"
             lines.append(_repeat_slot_label(slot) + ": " + state)
+        lines.extend(_repeat_photo_lines(draft))
     if quote:
         if quote.get("tariff_missing"):
             lines.append("Стоимость: тариф для качества не настроен.")
@@ -540,6 +560,7 @@ def dashboard_text(draft: Wan3PrimeDraft) -> str:
         lines.append("Задача: " + WAN3_MODE_LABELS.get(draft.scenario, draft.scenario))
     if draft.source_feed_gen_id or draft.trend_id:
         lines.append("Добавьте свои материалы в отмеченные места повтора.")
+        lines.extend(_repeat_photo_lines(draft))
     else:
         lines.append("\nПришлите фото, видео или альбом и напишите, что должно получиться. Можно начать только с текста.")
     lines.append("Сначала рассчитаем стоимость. Запуск — только после вашего подтверждения.")
@@ -1384,6 +1405,62 @@ def _repeat_slot_label(slot: dict[str, Any]) -> str:
     return prefix + str(slot["index"] + 1) + (" (исходник)" if slot["role"] == "source_video" else "")
 
 
+def _photo_choice_token(draft: Wan3PrimeDraft) -> str:
+    return draft.client_request_id.replace("-", "")[:12]
+
+
+def _repeat_photo_buttons(draft: Wan3PrimeDraft) -> list[list[tuple[str, str]]]:
+    token = _photo_choice_token(draft)
+    return [
+        [(f"{'✅' if draft.repeat_user_values.get(group['key']) else '➕'} Фото {group['index'] + 1} · {group['label']}",
+          f"hw_repeat_photo:{token}:{index}:open")]
+        for index, group in enumerate(draft.repeat_photo_fields)
+    ]
+
+
+@router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data.startswith("hw_repeat_photo:"))
+@_serialized_draft_edit
+async def choose_wan3_repeat_photo(callback: types.CallbackQuery, state: FSMContext):
+    draft = draft_from_state(await state.get_data())
+    try:
+        _, token, index, action = str(callback.data).split(":")
+        index = int(index)
+        if token != _photo_choice_token(draft) or index < 0:
+            raise ValueError
+        group = draft.repeat_photo_fields[index]
+        prefix = f"hw_repeat_photo:{token}:{index}:"
+        if action == "open":
+            await state.set_state(Wan3PrimeStates.dashboard)
+            await state.update_data(wan3_repeat_photo_index=None)
+            rows = [[(item["label"], prefix + str(pos))] for pos, item in enumerate(group["image_choices"])]
+            if group["allow_custom_image"]:
+                rows.append([("Загрузить своё фото", prefix + "own")])
+            rows.append([("Назад", "wan3_dashboard")])
+            await callback.message.edit_text(
+                f"Фото {group['index'] + 1} · {group['label']}. Выберите вариант.",
+                reply_markup=_keyboard(rows), parse_mode=None,
+            )
+        elif action == "own" and group["allow_custom_image"]:
+            await state.update_data(wan3_repeat_slot_key="", wan3_repeat_photo_index=index)
+            await state.set_state(Wan3PrimeStates.waiting_repeat_input)
+            await callback.message.edit_text(
+                f"Отправьте своё фото для «{group['label']}» (Фото {group['index'] + 1}).",
+                reply_markup=_keyboard([[("Назад", prefix + "open")]]), parse_mode=None,
+            )
+        elif action.isascii() and action.isdigit():
+            value = group["image_choices"][int(action)]["id"]
+            draft.repeat_user_values[group["key"]] = value
+            invalidate_quote(draft)
+            await state.update_data(wan3_repeat_photo_index=None)
+            await _show_dashboard(callback.message, state, draft)
+        else:
+            raise ValueError
+    except (ValueError, IndexError):
+        await callback.answer("Вариант недоступен. Откройте настройки заново.", show_alert=True)
+        return
+    await callback.answer()
+
+
 def _draft_from_repeat_plan(plan: dict, own_request: dict | None = None) -> Wan3PrimeDraft:
     allowed = {"model", "scenario", "prompt", "resolution", "aspect_ratio", "duration", "audio", "nsfw_checker", "seed"}
     recipe = {key: value for key, value in plan["recipe"].items() if key in allowed}
@@ -1395,6 +1472,21 @@ def _draft_from_repeat_plan(plan: dict, own_request: dict | None = None) -> Wan3
     draft.repeat_plan_hash = plan["repeat_plan_hash"]
     draft.repeat_slots = plan["slots"]
     draft.repeat_replacements = dict((own_request or {}).get("repeat_replacements") or {})
+    if draft.model in {"happywan", "happywan_prime"}:
+        draft.happywan_result_repeat = True
+        groups = {item["key"]: item for item in plan.get("repeat_user_fields") or [] if item.get("image_choices")}
+        for slot in draft.repeat_slots:
+            group = groups.get(slot.get("choice_key")) if slot["binding"] == "choice" else None
+            if group is not None:
+                draft.repeat_photo_fields.append({
+                    "key": group["key"], "label": group["label"], "index": slot["index"],
+                    "allow_custom_image": group.get("allow_custom_image") is True,
+                    "image_choices": [{"id": item["id"], "label": item["label"]} for item in group["image_choices"]],
+                })
+        saved = (own_request or {}).get("repeat_user_values")
+        if isinstance(saved, dict):
+            draft.repeat_user_values = {group["key"]: saved[group["key"]] for group in draft.repeat_photo_fields
+                                        if isinstance(saved.get(group["key"]), str)}
     return draft
 
 
@@ -1418,7 +1510,7 @@ async def ask_wan3_repeat_slot(callback: types.CallbackQuery, state: FSMContext)
     if not slot:
         await callback.answer("Это место нельзя заменить", show_alert=True)
         return
-    await state.update_data(wan3_repeat_slot_key=key)
+    await state.update_data(wan3_repeat_slot_key=key, wan3_repeat_photo_index=None)
     await state.set_state(Wan3PrimeStates.waiting_repeat_input)
     await callback.message.edit_text("Пришлите ваш материал для " + _repeat_slot_label(slot) + ". Новый файл заменит предыдущий в этом месте.",
         reply_markup=_keyboard([[("Назад", "wan3_dashboard")]]), parse_mode=None)
@@ -1430,6 +1522,31 @@ async def ask_wan3_repeat_slot(callback: types.CallbackQuery, state: FSMContext)
 async def receive_wan3_repeat_slot(message: types.Message, state: FSMContext):
     data = await state.get_data()
     draft = draft_from_state(data)
+    index = data.get("wan3_repeat_photo_index")
+    if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(draft.repeat_photo_fields):
+        from bot.handlers.generation import _save_reference_image_from_message
+        from bot.services.media_input_utils import reference_upload_owner_telegram_id
+
+        group = draft.repeat_photo_fields[index]
+        if not group["allow_custom_image"]:
+            await _show_dashboard(message, state, draft)
+            return
+        media = _message_file(message)
+        if media and media[2] > TELEGRAM_DIRECT_DOWNLOAD_BYTES:
+            await message.answer("Фото больше 20 МБ. Отправьте его как фото или загрузите в мини-приложении.")
+            return
+        url, error = await _save_reference_image_from_message(message, original_filename_prefix="happywan_repeat")
+        current = await state.get_data()
+        if _draft_identity(current) != _draft_identity(data) or not await _wan_media_flow_active(state, current):
+            return
+        if not url or reference_upload_owner_telegram_id(url) != message.from_user.id:
+            await message.answer(error or "Не удалось сохранить своё фото. Попробуйте ещё раз.")
+            return
+        draft.repeat_user_values[group["key"]] = "upload:" + url
+        invalidate_quote(draft)
+        await state.update_data(wan3_repeat_photo_index=None)
+        await _show_dashboard(message, state, draft)
+        return
     slot = next((item for item in draft.repeat_slots if item["key"] == data.get("wan3_repeat_slot_key") and item["binding"] == "upload"), None)
     if not slot:
         await _show_dashboard(message, state, draft)
@@ -1571,11 +1688,7 @@ async def restore_happywan_owner_recipe(callback: types.CallbackQuery, state: FS
                         or model_key(plan["recipe"]["model"]) != model):
                     await callback.answer("Исходник изменился. Откройте повтор заново.", show_alert=True)
                     return
-                if plan.get("repeat_user_fields"):
-                    await callback.answer("Чтобы изменить варианты фото, откройте повтор в мини-приложении.", show_alert=True)
-                    return
                 repeat = _draft_from_repeat_plan(plan, saved)
-                repeat.happywan_result_repeat = True
             else:
                 repeat = None
                 draft = _happywan_result_draft(model, saved)
