@@ -91,7 +91,7 @@ test.each(['happywan', 'happywan_prime'])('administrator selects %s and opens re
   fireEvent.click(menu.getByRole('button', { name: /^HappyWan/ }))
   const form = within(screen.getByTestId('happywan-form'))
   expect(form.getByText(/Задача: По референсам/)).toBeInTheDocument()
-  expect(form.getByRole('button', { name: 'Проверить настройки' })).toBeDisabled()
+  expect(form.getByRole('button', { name: 'Создать видео' })).toBeDisabled()
   expect(form.getAllByTestId('happywan-media-field')).toHaveLength(3)
   fireEvent.click(form.getByRole('button', { name: 'PRO' }))
   expect(form.getByRole('button', { name: 'По референсам' })).toHaveAttribute('aria-pressed', 'true')
