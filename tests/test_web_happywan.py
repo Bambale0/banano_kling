@@ -4,8 +4,8 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from bot import web_auth, web_generation
-from bot.shared_accounts import store
 from bot.services.preset_manager import preset_manager
+from bot.shared_accounts import store
 
 
 @pytest.fixture
@@ -104,6 +104,7 @@ async def test_exact_quote_uses_owned_video_seconds_and_rejects_stale_price(live
 @pytest.mark.asyncio
 async def test_duration_and_flags_are_checked_before_reserve(live_web, monkeypatch):
     import json
+
     from bot import web_references
     from bot.web_happywan import settle
 
@@ -128,6 +129,7 @@ async def test_duration_and_flags_are_checked_before_reserve(live_web, monkeypat
 @pytest.mark.asyncio
 async def test_worker_accepts_nested_provider_id_and_checks_status_binding(live_web, monkeypatch):
     import time
+
     from bot.services import happywan_transport
 
     payload = web_generation._normalize_request(_payload())

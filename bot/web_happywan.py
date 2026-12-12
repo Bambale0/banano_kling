@@ -7,7 +7,10 @@ from decimal import Decimal
 
 from bot.services.happywan_billing import HappyWanQuote
 from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH, build_request
-from bot.services.happywan_preview import happywan_catalog_entries, validate_preview_recipe
+from bot.services.happywan_preview import (
+    happywan_catalog_entries,
+    validate_preview_recipe,
+)
 from bot.services.happywan_settings import MODEL_KEYS, quote_from_config
 from bot.services.preset_manager import preset_manager
 from bot.shared_accounts.wallet import amount_units, format_units
