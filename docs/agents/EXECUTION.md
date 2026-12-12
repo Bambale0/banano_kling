@@ -1,3 +1,8 @@
+## 2026-12-12 — HappyWAN reference upload (#798)
+
+- Preserve the single chunk retry until the WebView comes online. Abort and timeout remove listeners. No additional reservation or generation.
+- Verified offline recovery and cancellation, 80 Jest tests and TypeScript passed.
+
 ## 2026-12-09 — Full partner purchase history (PR #807)
 
 - Baseline PR head `3cba22c7`, target `tanyapi` at `9ed46fea`. Browser job `148397824847` failed on the old «Сегодня» expectation. The cabinet defaults to «Всё время». Assert historical purchases, both referral lines, recorded income, period filters and stable available balance in Chromium and WebKit.
@@ -10,6 +15,11 @@
 - Validate actual route on shared apply_order path before exposing any checkout URL or settling. Card requires positive card detail proof for payable URL or succeeded status; explicit mismatched details are rejected for either method. Clear previous stored URL on mismatch, retain invoice binding and pending state for review/reconciliation; checkout/manual status return HTTP 409 with ITEROPAY_ROUTE_MISMATCH. Do not automatically refund/rewrite historical sandbox ledger entries.
 - Ruff clean; 73 focused regressions passed on 6d20bc78, including mismatched initial response, mismatched settlement, missing card proof and stale URL removal. Existing valid SBP and simulated card settlement remain functional.
 - The supplied payins docs list optional stream and direct card PAN/browser/return_url fields, but do not establish an enabled hosted card route for this merchant. No PAN/CVV collection or guessed stream; provider must supply correct card requisites/route. Actual provider correction and production deploy remain unverified.
+
+## 2026-12-12 — Oversized trend reference (#767)
+
+- Return the one-based reference position for a known upload failure. Keep the generic message for ambiguous positions. Skip the 4K spelling retry on a size rejection.
+- 167 tests passed across RenderGrid, trend API, Pinterest, image failures and repeat integrity. No live generation.
 
 ## 2026-12-08 — IteroPay hosted card checkout (TEST)
 
@@ -3838,6 +3848,10 @@ private references and browser-provided actor information fail closed.
 - Measure synchronous model catalogue and saved-reference payload serialization separately; add nonnegative residual wall time, preserving existing log threshold, async stage keys, payload, order of operations, ownership and recovery semantics. Do not remove normalization or add concurrent file writes; measure before optimizing.
 - RED actual bootstrap response succeeded but catalogue timing absent; GREEN 30 targeted tests passed (bootstrap query budget, creator tariff, task history), three pre-existing datetime.utcnow deprecation warnings. Test synthetic private URL and initData absent from timing logs. No real provider calls, payment or storage data changes. Full CI and production SHA/health/log verification required.
 - Skills refreshed: diagnosing-bugs, tdd, code-review; claw release guidance and anthropic skills current. No excluded project changes.
+
+## 2026-12-12 — FreeKassa #796
+
+On 2578842, both numeric attempts in the fresh four-order sample matched merchant, provider id, amount and currency, while two hosted checkouts had no matching provider rows. Keep the existing settlement conditions. Split empty responses by scan lane and actual lookup key, and include stable truncated order references for identity and verification exceptions requiring manual review. No raw order identifiers or provider responses are added to logs. Two cases failed before implementation. All 39 targeted tests passed. Verify counters after the protected release.
 
 ## 2026-12-02 — Start and Mini App critical-path latency (#534)
 
