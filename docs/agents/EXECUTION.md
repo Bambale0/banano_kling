@@ -1,3 +1,8 @@
+## 2026-12-12 — Keep trend cards available on S3 conflicts (#776)
+
+- One asset lookup per URL per response, fallback to original card when derivative storage fails. Privacy filtering stays downstream.
+- Reproduced S3UploadFailedError before fix. 101 preview, storage, privacy, auth and trend tests passed.
+
 ## 2026-12-12 — HappyWAN reference upload (#798)
 
 - Preserve the single chunk retry until the WebView comes online. Abort and timeout remove listeners. No additional reservation or generation.
