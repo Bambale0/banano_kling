@@ -17,3 +17,9 @@ Baseline: `8db30a2f4376643c4160af88d4c8564fd36c4a19` on `tanyapi`. Parent archit
 
 ## Skills and verification
 Read global .agents AGENTS.md/router, test-driven-development and verification-before-completion; project AGENTS.md/README; Bambale0/skills tdd; inspected claw release-hardening and anthropics webapp-testing for later execution. Public seams already specified by UGC backlog. Static checks: extract literal IDs and aliases, ensure alias targets exist, verify candidate test names in pinned files. Full CI, browser, runtime and financial tests not run for this documentation slice. Do not mark UGC-01 or UGC-02 complete.
+
+## UGC-02 — validation foundation (not enabled)
+
+- Resolved #839 merge conflict with #838 in commit 861b0d972a7b0be900964baeb69241241a5b9c30; both changes and ledger entries preserved. New CI pending.
+- Added pure validation of complete supported-expectation manifests, no deletion/reclassification/test removal, strict execution SHA, no missing/duplicate/non-passing required results. It cannot certify coverage completeness or authenticity by itself; trusted base, collection of actual runner artifacts and protected integration remain mandatory. No live CI configuration changed.
+- Isolated pytest: 17 passed. Initial test-first run failed at import (module absent), not a behavioral red run. Fixtures are synthetic, not evidence that production HappyWan/Seedance journeys passed. Full regression and production smoke not executed for this slice.
