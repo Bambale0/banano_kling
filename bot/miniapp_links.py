@@ -1,4 +1,4 @@
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from bot.config import config
 
@@ -200,6 +200,12 @@ def remix_link(
         vk_app_id=vk_app_id,
         vk_community_id=vk_community_id,
     )
+
+
+def telegram_repeat_share_url(bot_username: str | None, gen_id: int | str, referral_code: str | None = None) -> str | None:
+    if not _clean_bot_username(bot_username) or not remix_start_param(gen_id):
+        return None
+    return "https://t.me/share/url?" + urlencode({"url": remix_link(bot_username, gen_id, referral_code)})
 
 
 def remix_bot_link(

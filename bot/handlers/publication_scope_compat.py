@@ -17,6 +17,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot import database, keyboards
 from bot import db as db_backend
+from bot.miniapp_links import telegram_repeat_share_url
 
 logger = logging.getLogger(__name__)
 router = Router(name="publication_scope_compat")
@@ -838,6 +839,7 @@ async def publish_only_to_profile_with_blur(callback: types.CallbackQuery):
         reply_markup=_published_feed_link_keyboard(
             publication_url,
             publication_bot_url,
+            telegram_repeat_share_url(me.username, card["id"], card.get("author_referral_code")),
         ),
         disable_web_page_preview=True,
     )
@@ -1114,6 +1116,8 @@ async def _miniapp_generation_share_scoped(module, request):
                 if username or link_kwargs.get("platform") == "vk"
                 else module.config.mini_app_url
             )
+            if link_kwargs.get("platform") != "vk":
+                card["repeat_share_url"] = telegram_repeat_share_url(username, card["id"], referral_code)
             return card
 
         if scope == "profile":

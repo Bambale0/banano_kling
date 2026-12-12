@@ -1,0 +1,4 @@
+# HappyWan catalog photo publication hotfix
+Baseline: 8db30a2f4376643c4160af88d4c8564fd36c4a19 (tanyapi).
+An image group is rendered without text options, but stale text options may survive in the submission (including an IME update). The generic mixed-format check rejects the full publication. Clear the unused text data in the result editor and again in the existing HappyWan image-only normalization path for cached clients. Separate text groups are untouched. Photo ownership, consent, exact slot validation, catalog protection and legacy automatic own-photo behavior are unchanged. No schema, pricing, generation, or payment changes.
+Verification: 59 backend checks passed, one dedicated PostgreSQL check is left to CI, existing image option editor tests and TypeScript passed. Use protected deploy and confirm exact production revision; no real user publication or paid generation.
