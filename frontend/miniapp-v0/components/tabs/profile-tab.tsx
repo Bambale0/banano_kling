@@ -15,6 +15,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { mergePendingPublication, mergePublication } from '@/lib/feed-events'
 import { currentAccountPlatform, platformMiniAppUrl } from '@/lib/account-platform'
 import { webProfileUrl } from '@/lib/web-public-links'
+import { ProfilePublicationShare } from '@/components/profile-publication-share'
 import { isBrowserAccountSession, signOutBrowserAccount } from '@/lib/browser-account-session'
 import { Button } from '@/components/ui/button'
 import {
@@ -1126,8 +1127,11 @@ export function ProfileTab() {
               onClick={() => handleCopyPostLink(previewItem, 'post')}
             >
               {copied === previewItem.id ? <Check className="h-4 w-4" /> : <Share2 className="h-4 w-4" />}
-              <span>{copied === previewItem.id ? 'Скопировано' : 'Поделиться'}</span>
+              <span>{copied === previewItem.id ? 'Скопировано' : 'Ссылка на пост'}</span>
             </Button>
+            {isOwnProfile && isLive && profileInteractionsEnabled(previewItem) ? (
+              <ProfilePublicationShare item={previewItem} botUsername={user.botUsername} referralCode={ownReferralCode} />
+            ) : null}
             {previewItem.gen_type === 'image' ? (
               <Button
                 type="button"

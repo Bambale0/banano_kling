@@ -94,12 +94,17 @@ describe('Mini App upload transport', () => {
   })
 
   it.each([
-    ['xhr', 'invalid_multipart'],
-    ['fetch', 'invalid_multipart'],
-    ['xhr', 'invalid_image'],
-    ['fetch', 'invalid_image'],
-  ])('retries %s only when the server reports rejected multipart (%s)', async (transport, code) => {
-    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Desktop Chrome' })
+    ['xhr', 'invalid_multipart', 11, true],
+    ['fetch', 'invalid_multipart', 11, true],
+    ['xhr', 'invalid_image', 11, false],
+    ['fetch', 'invalid_image', 11, false],
+    ['xhr', 'invalid_multipart', 21_387_890, true],
+    ['fetch', 'invalid_multipart', 24 * 1024 * 1024, true],
+    ['xhr', 'invalid_multipart', 24 * 1024 * 1024 + 1, false],
+    ['fetch', 'invalid_image', 21_387_890, false],
+  ] as const)('handles %s %s at %i bytes', async (transport, code, size, retry) => {
+    const ua = size > 20 * 1024 * 1024 ? 'iPhone' : 'Desktop Chrome'
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: ua })
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: jest.fn(() => true) })
     const uploadIds: string[] = []
     const rejected = JSON.stringify({ ok: false, code, error: 'Ошибка загрузки' })
@@ -148,19 +153,19 @@ describe('Mini App upload transport', () => {
       global.XMLHttpRequest = undefined as unknown as typeof XMLHttpRequest
     }
 
-    const upload = uploadFile('image_reference', new File(['image-bytes'], 'reference.jpg', {
-      type: 'image/jpeg',
-    }), 'category-1')
-    if (code === 'invalid_multipart') {
+    const file = new File(['image-bytes'], 'reference.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(file, 'size', { value: size })
+    const upload = uploadFile('image_reference', file, 'category-1')
+    if (retry) {
       await expect(upload).resolves.toMatchObject({ url: 'https://example.test/reference.jpg' })
     } else {
       await expect(upload).rejects.toThrow('Ошибка загрузки')
     }
-    expect(uploadIds).toHaveLength(code === 'invalid_multipart' ? 2 : 1)
+    expect(uploadIds).toHaveLength(retry ? 2 : 1)
     expect(uploadIds[0]).toMatch(/^[a-f0-9]{32}$/)
     expect(new Set(uploadIds).size).toBe(1)
-    expect(fetchMock).toHaveBeenCalledTimes(Number(transport === 'fetch') + Number(code === 'invalid_multipart'))
-    if (code === 'invalid_multipart') {
+    expect(fetchMock).toHaveBeenCalledTimes(Number(transport === 'fetch') + Number(retry))
+    if (retry) {
       const next = new File(['image-bytes'], 'reference.jpg', { type: 'image/jpeg' })
       await uploadFile('image_reference', next, 'category-1')
       expect(uploadIds).toHaveLength(3)
