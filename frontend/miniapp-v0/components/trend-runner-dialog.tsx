@@ -517,7 +517,32 @@ export function TrendRunnerDialog({
             </span>
           ) : null}
         </div>
-        <div className="relative">
+        {slot?.image_choices?.length ? (
+          <div className="grid grid-cols-2 gap-2">
+            {slot.image_choices.map(option => (
+              <button type="button" key={option.id} disabled={busy}
+                aria-pressed={uploaded?.url === option.image_url}
+                onClick={() => {
+                  removePrimaryReference(index)
+                  setUploadedReferences(current => {
+                    const next = [...current]
+                    next[index] = { id: option.id, name: option.label, url: option.image_url, type: 'image', size: 0 }
+                    return next
+                  })
+                  setPreviewUrls(current => {
+                    const next = [...current]
+                    next[index] = normalizeMiniAppMediaUrl(option.image_url)
+                    return next
+                  })
+                }}
+                className={'rounded-xl border p-2 text-xs ' + (uploaded?.url === option.image_url ? 'border-gold' : 'border-border')}>
+                <img src={normalizeMiniAppMediaUrl(option.image_url)} alt="" className="aspect-square w-full rounded-lg object-cover" />
+                <span>{option.label}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {(!slot?.image_choices?.length || slot.allow_custom_image) ? <div className="relative">
           <label className="relative flex min-h-44 cursor-pointer flex-col overflow-hidden rounded-2xl border border-dashed border-border/70 bg-secondary/35 text-sm transition hover:border-gold/50">
             <input
               ref={(node) => { inputRefs.current[index] = node }}
@@ -561,7 +586,7 @@ export function TrendRunnerDialog({
               <X className="h-4 w-4" />
             </button>
           ) : null}
-        </div>
+        </div> : null}
       </div>
     )
   }
