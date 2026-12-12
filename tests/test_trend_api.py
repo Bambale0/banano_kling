@@ -1281,14 +1281,15 @@ async def test_image_trend_oversized_reference_refunds_once(monkeypatch):
     refund.assert_awaited_once_with(123, 5)
 
 
-def test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_order():
+@pytest.mark.parametrize("model", ["seedance_2", "seedance_2_5"])
+def test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_order(model):
     from bot.services.seedance_trend_choices import catalog_choice_urls
 
     choice_url = "https://neuromixbot.com/uploads/repeat-choices/" + "a" * 32 + ".jpg"
     face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
-    trend = _private_seedance_trend(prompt_text="Use @Image1 and @Image2.")
+    trend = _private_seedance_trend(prompt_text="Use @Image1 and @Image2.", model=model)
     settings = trend["generation_settings"]
-    settings.update(reference_plan_version=2, reference_count=2, fixed_image_reference_count=0,
+    settings.update(model=model, reference_plan_version=2, reference_count=2, fixed_image_reference_count=0,
                     fixed_video_reference_count=0, reference_slots=[
                         {"media_type": "image", "position": 1, "label": "Лицо"},
                         {"media_type": "image", "position": 2, "label": "Одежда",
@@ -1298,6 +1299,7 @@ def test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_o
     inputs = [{"media_type": "image", "position": 1, "url": face},
               {"media_type": "image", "position": 2, "url": choice_url}]
     run = trusted_trend_run(trend, (face, choice_url), reference_inputs=inputs)
+    assert run.model == model
     assert run.provider_image_urls == (face, choice_url)
     assert catalog_choice_urls(run.settings, run.user_reference_inputs) == {choice_url}
     bad = [dict(inputs[0], url=choice_url), dict(inputs[1], url=face)]
