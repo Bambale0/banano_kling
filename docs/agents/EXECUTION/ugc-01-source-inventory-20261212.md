@@ -49,3 +49,10 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - Extend pure validator to preserve both supported and unsupported expectation polarity. Require the exact denial tests to execute and pass; unknown is not a valid expectation in a complete manifest. No automatic authorization for capability expansion; future explicit changes require independently reviewed policy evolution.
 - Local behavioral RED: 3 failed, 6 passed on new tests against prior validator. GREEN: 31 passed (22 existing + 9 new). Synthetic validator tests only, not a real Web/ACL runtime proof. Code/test blob hashes verified against locally tested bytes. Keep follow-up isolated from running #842 CI; no runtime or protected gate activation.
+
+## UGC-02 — fix container checkout ownership
+
+- CI 48995322055 / job 150701407028 failed before any browser command: Git rejected checkout ownership inside Playwright (exit 128). Python and safe regression passed; Docker skipped. No browser evidence for that SHA.
+- Reproduced actual ownership error with root-owned temporary Git checkout and unprivileged nobody user (RED exit 128). Scoped per-command safe.directory to CI workspace; compare actual HEAD with mandatory GITHUB_SHA. No global trust change.
+- GREEN local checks: bash syntax, all 18 mocked commands recorded at exact SHA, mismatched SHA rejected before command execution, first failing process propagated exit 7 and halted subsequent commands, ordinary Git invocation still rejects foreign ownership. Actual browser execution remains pending CI.
+- Integrated previously isolated cross-surface evidence (26 rows / 22 historical nodes) and negative expectation validator (31 local tests previously passed). No production gate bypass or runtime change.

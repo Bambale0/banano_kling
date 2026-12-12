@@ -3,7 +3,14 @@
 set -euo pipefail
 
 report=${UGC_BROWSER_EVIDENCE_PATH:-ugc-browser-evidence.jsonl}
-sha=$(git rev-parse HEAD)
+if [[ -n ${GITHUB_WORKSPACE:-} ]]; then
+  # Playwright's container user may differ from the checkout owner. Trust only
+  # the CI checkout for this invocation; never change global Git configuration.
+  sha=$(git -c safe.directory="$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" rev-parse HEAD)
+  [[ $sha == "${GITHUB_SHA:?CI checkout SHA is required}" ]]
+else
+  sha=$(git rev-parse HEAD)
+fi
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
 printf '{"type":"session","sha":"%s"}\n' "$sha" > "$report"
 
