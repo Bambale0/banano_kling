@@ -141,7 +141,7 @@ def _convert_wan_png(path: Path, destination: Path) -> int | None:
                 return None
             input_size = os.fstat(source.fileno()).st_size
             if input_size > _kind_limit("image"):
-                raise Wan3PrimeValidationError("Stored media size is not allowed")
+                raise Wan3PrimeValidationError("Stored media size is not allowed", diagnostic_reason="stored_size")
             source.seek(0)
             with Image.open(source, formats=("PNG",)) as image:
                 _validate_wan_image_dimensions(*image.size)
@@ -506,10 +506,10 @@ class Wan3PrimeStorage:
                     await asyncio.shield(inspection)
                     raise
             if info.size_bytes is None or info.size_bytes <= 0 or info.size_bytes > _kind_limit(kind):
-                raise Wan3PrimeValidationError("Stored media size is not allowed")
+                raise Wan3PrimeValidationError("Stored media size is not allowed", diagnostic_reason="stored_size")
             ext = (info.extension or Path(filename).suffix).lower()
             if ext not in _allowed_ext(kind):
-                raise Wan3PrimeValidationError("Stored media extension is not allowed")
+                raise Wan3PrimeValidationError("Stored media extension is not allowed", diagnostic_reason="stored_extension")
             if kind in {"audio", "video"}:
                 _check_duration(info, kind=kind)
             if kind == "video":
@@ -806,20 +806,20 @@ class ActualWan3PrimeProbe:
                 )
                 data = json.loads(completed.stdout or "{}")
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                raise Wan3PrimeValidationError("Could not inspect media") from exc
+                raise Wan3PrimeValidationError("Could not inspect media", diagnostic_reason="probe_error") from exc
             if completed.returncode != 0 or not isinstance(data, dict):
-                raise Wan3PrimeValidationError("Cannot decode media")
+                raise Wan3PrimeValidationError("Cannot decode media", diagnostic_reason="decode_error")
             streams = data.get("streams")
             if not isinstance(streams, list) or not any(item.get("codec_type") == kind for item in streams if isinstance(item, dict)):
-                raise Wan3PrimeValidationError(f"File does not contain a {kind} stream")
+                raise Wan3PrimeValidationError(f"File does not contain a {kind} stream", diagnostic_reason="stream_missing")
             container = str((data.get("format") or {}).get("format_name") or "")
             formats = set(container.split(","))
             if kind == "audio":
                 ext = ".wav" if "wav" in formats else ".mp3" if "mp3" in formats else ""
                 if not ext:
-                    raise Wan3PrimeValidationError("Audio container must be WAV or MP3")
+                    raise Wan3PrimeValidationError("Audio container must be WAV or MP3", diagnostic_reason="audio_container")
             elif not formats.intersection({"mov", "mp4"}):
-                raise Wan3PrimeValidationError("Video container must be MP4 or MOV")
+                raise Wan3PrimeValidationError("Video container must be MP4 or MOV", diagnostic_reason="video_container")
             duration = None
             width = None
             height = None

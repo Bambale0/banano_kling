@@ -152,3 +152,19 @@ async def test_file_and_link_contract_and_private_urls():
         Probe(),
     )
     assert recipe.upstream_page_validation_required is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [0.99, 1, 15, 15.01])
+async def test_video_duration_diagnostic_preserves_public_contract(duration):
+    url = "https://cdn.example.com/reference.mp4"
+    body = {"scenario": "reference", "reference_video_urls": [url], "duration": 2}
+    probe = Probe({url: duration})
+    if 1 <= duration <= 15:
+        assert (await validate_wan3_recipe(body, probe)).reference_video_urls == [url]
+    else:
+        with pytest.raises(Wan3PrimeValidationError) as error:
+            await validate_wan3_recipe(body, probe)
+        assert error.value.diagnostic_reason == "duration_range"
+        assert error.value.status == 400
+        assert error.value.code == "validation_error"
