@@ -364,7 +364,7 @@ async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(m
     buttons = await direct_buttons({**card, "publication_scope": "feed"}, 82002)
     assert len(buttons) == 1
     assert parse_qs(urlparse(buttons[0].url).query) == {
-        "url": ["https://t.me/test_bot?start=feed_123_ref_VIEWER"],
+        "url": ["https://t.me/test_bot?startapp=remix_123_ref_VIEWER"],
         "text": ["Моя подпись & <3"],
     }
     assert not await direct_buttons({**card, "publication_scope": "profile"}, 82002)
