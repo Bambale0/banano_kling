@@ -1279,3 +1279,27 @@ async def test_image_trend_oversized_reference_refunds_once(monkeypatch):
     assert "№1" in json.loads(response.text)["error"]
     launch.assert_awaited_once()
     refund.assert_awaited_once_with(123, 5)
+
+
+def test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_order():
+    from bot.services.seedance_trend_choices import catalog_choice_urls
+
+    choice_url = "https://neuromixbot.com/uploads/repeat-choices/" + "a" * 32 + ".jpg"
+    face = "https://neuromixbot.com/uploads/refs/image/42/face.jpg"
+    trend = _private_seedance_trend(prompt_text="Use @Image1 and @Image2.")
+    settings = trend["generation_settings"]
+    settings.update(reference_plan_version=2, reference_count=2, fixed_image_reference_count=0,
+                    fixed_video_reference_count=0, reference_slots=[
+                        {"media_type": "image", "position": 1, "label": "Лицо"},
+                        {"media_type": "image", "position": 2, "label": "Одежда",
+                         "image_choices": [{"id": "dress", "label": "Платье", "image_url": choice_url}],
+                         "allow_custom_image": False},
+                    ])
+    inputs = [{"media_type": "image", "position": 1, "url": face},
+              {"media_type": "image", "position": 2, "url": choice_url}]
+    run = trusted_trend_run(trend, (face, choice_url), reference_inputs=inputs)
+    assert run.provider_image_urls == (face, choice_url)
+    assert catalog_choice_urls(run.settings, run.user_reference_inputs) == {choice_url}
+    bad = [dict(inputs[0], url=choice_url), dict(inputs[1], url=face)]
+    with pytest.raises(ValueError):
+        catalog_choice_urls(run.settings, bad)

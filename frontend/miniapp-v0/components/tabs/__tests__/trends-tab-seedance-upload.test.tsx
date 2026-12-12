@@ -268,3 +268,24 @@ it('uses the existing chunk-capable Seedance 2.5 video uploader for an 80 MB ref
   expect(mockedUpload).not.toHaveBeenCalled()
   expect(screen.getByLabelText('Исходный @Video1')).toHaveAttribute('src', 'https://media.example/large-motion.mp4#t=0.001')
 })
+
+
+it.each(['seedance_2', 'seedance_2_5'])('uploads curated outfits for %s and publishes the selected source slot', async model => {
+  await openSeedance(model)
+  fireEvent.change(screen.getByPlaceholderText('Название тренда'), { target: { value: 'Outfit' } })
+  fireEvent.change(screen.getByPlaceholderText('Скрытый prompt, который подставится при повторе'), { target: { value: 'Use @Image1 and @Image2' } })
+  await addFiles('Фото-референсы тренда', [image('face.jpg'), image('outfit.jpg')])
+  fireEvent.change(screen.getByLabelText('Режим @Image2'), { target: { value: 'replaceable' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить параметр' }))
+  expect(screen.getByLabelText('Название параметра')).toHaveValue('Одежда')
+  await addFiles('Добавить изображение варианта', [image('dress.jpg')])
+  await addFiles('Preview тренда', [image('cover.jpg')])
+  fireEvent.click(screen.getByRole('button', { name: 'Опубликовать тренд' }))
+  await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
+  expect(mockedUpload).toHaveBeenCalledWith('repeat_choice_image', expect.any(File))
+  expect(mockedPublish).toHaveBeenCalledWith(expect.objectContaining({
+    model, identityImageIndex: 1, replaceableImageIndices: [2],
+    imageChoiceFields: [expect.objectContaining({ label: 'Одежда', image_slot_index: 2,
+      image_choices: [expect.objectContaining({ label: 'dress', image_url: 'https://media.example/dress.jpg' })] })],
+  }))
+})

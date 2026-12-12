@@ -38,3 +38,9 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - Parametrized the existing HappyWan saved-caption FSM regression for HappyWan and HappyWan Prime; assert quote and launch retain exact model identity. Added validator rejection for nonzero/missing/noninteger session exit code. This closes a validation gap, not proof of actual model execution. Fresh CI required; no production changes.
 
 - Instrumented the existing safe regression job on the draft UGC branch to export actual pytest phase outcomes as a GitHub Actions artifact, including failed sessions. Existing test selection, pipefail, PostgreSQL step and required status aggregation preserved. Artifact is observational until independent trusted validation is installed; no claim of mandatory parity enforcement. Candidate exact HappyWan/Prime IDs recorded as UNKNOWN.
+
+## UGC-02 — browser evidence and verified checkpoint
+
+- #839 merged at 26e658dc; all four required PR gates green. Production deploy was in progress at checkpoint. #846 opened from released code for exact model-specific Seedance 2.0/2.5 tests, test-only diff.
+- Recorded actual historical CI job logs (6696/6672 passed, 317 skipped each) and three successful Seedance 2.5 viewport runs at exact checkout SHAs. Artifact metadata verified, not bytes. No skipped tests promoted to verified.
+- Browser CI wrapper preserves all 18 original commands, order, native flag and nonzero exit; adds command-level JSONL artifact with actual git SHA. Local bash syntax and two synthetic process tests passed (all commands succeed / failure stops subsequent commands). Browser script-level evidence cannot certify each scenario or protect against tampered PR code. Mandatory parity gate stays disabled until complete reviewed manifest and trusted execution exist.

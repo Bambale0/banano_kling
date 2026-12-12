@@ -364,7 +364,8 @@
     "Obtain running SHA and production smoke via authorized read-only access.",
     "Record routes, adapters, pricing authority, settlement, reference ACL, storage, delivery, publication, share/referral and old recipes for each row.",
     "UGC-02 must compare independently reviewed expectations against trusted base and executed evidence, not this incomplete snapshot or current capability flags.",
-    "Follow-up candidates at newer base/PR SHA are not baseline VERIFIED evidence; Seedance 2.5 and HappyWan Prime need independent exact model tests. Do not copy model-family coverage between variants."
+    "Follow-up candidates at newer base/PR SHA are not baseline VERIFIED evidence; Seedance 2.5 and HappyWan Prime need independent exact model tests. Do not copy model-family coverage between variants.",
+    "Historical CI checkpoints are scoped to their checkout SHA; not verified complete current expectations. #846 exact Seedance variants pending execution. Browser command exit evidence is not individual assertion-level evidence."
   ],
   "followup_candidate_evidence": [
     {
@@ -448,6 +449,56 @@
       "scope": "Expected parametrized pytest node ID; quote and launch assert model identity; still needs actual collected report.",
       "status": "UNKNOWN",
       "execution": null
+    }
+  ],
+  "historical_execution_checkpoints": [
+    {
+      "pr": 842,
+      "run_id": 48993185242,
+      "job_id": 150692407132,
+      "pr_head": "148036ee5545ded291e62de2296af4ce95d16052",
+      "checkout_sha": "da1586162aa12d38635073cd9c6bd58be74ceb98",
+      "conclusion": "success",
+      "passed": 6696,
+      "skipped": 317,
+      "subtests_passed": 134,
+      "artifact_id": 16624821677,
+      "artifact_contents_verified": false,
+      "scope": "Verified GitHub job log and artifact metadata; not proof of entire feature parity.",
+      "passed_node_ids": [
+        "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan_prime]"
+      ]
+    },
+    {
+      "pr": 839,
+      "run_id": 48992083820,
+      "job_id": 150688914720,
+      "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+      "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+      "conclusion": "success",
+      "passed": 6672,
+      "skipped": 317,
+      "scope": "Backend service and admin publication tests, Seedance 2.0 fixture only.",
+      "passed_node_ids": [
+        "tests/test_trend_api.py::test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_order",
+        "tests/test_seedance_trend_upload_api.py::test_upload_preserves_curated_clothes_at_replaceable_slot"
+      ]
+    },
+    {
+      "pr": 839,
+      "run_id": 48992083820,
+      "job_id": 150691905227,
+      "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+      "conclusion": "success",
+      "script": "frontend/miniapp-v0/e2e/video-repeat-reference-slots.mjs",
+      "model": "seedance_2_5",
+      "viewport_widths": [
+        320,
+        390,
+        430
+      ],
+      "scope": "Existing Chromium synthetic Feed/Profile/deep-link repeat and consent scenarios; not a curated outfit browser test or live paid generation."
     }
   ]
 }

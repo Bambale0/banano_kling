@@ -296,25 +296,15 @@ jobs:
         id: browser_e2e
         env:
           CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
-        run: |
-          npm test -- --runInBand components/christmas-theme.test.tsx components/mini-app-loader.test.tsx
-          node e2e/landing-login.mjs
-          node e2e/payment-browser.mjs
-          node e2e/critical-flows.mjs
-          node e2e/reference-picker.mjs
-            node e2e/vk-chat-delivery.mjs
-          node e2e/trend-category-showcase.mjs
-          node e2e/astro-reports.mjs
-          node e2e/astro-paid-reports.mjs
-          node e2e/trend-share-clipboard.mjs
-          node e2e/hidden-repeat-prompt.mjs
-          node e2e/video-repeat-reference-slots.mjs
-          node e2e/bot-start-gate.mjs
-          node e2e/bot-start-media-targets.mjs
-          BOT_WRITE_NATIVE_E2E=1 node e2e/bot-start-media-targets.mjs
-          node e2e/bot-start-genjutsu.mjs
-          node e2e/creator-tariff.mjs
-          node e2e/kling4.mjs
+        run: bash ../../scripts/ci/ugc-browser-evidence.sh
+
+      - name: Upload UGC browser command evidence
+        if: always() && (steps.browser_e2e.outcome == 'success' || steps.browser_e2e.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ugc-browser-evidence
+          path: frontend/miniapp-v0/ugc-browser-evidence.jsonl
+          if-no-files-found: warn
 
       - name: Upload Christmas theme browser screenshots
         if: always()
