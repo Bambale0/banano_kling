@@ -3893,3 +3893,7 @@ Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct
 ## 2026-12-12 — Preserve repeat button on Telegram photo shares
 
 Base b53ff51f (#836). A t.me/share/url produces plain text only, not a media post with inline/rich button. Restore the channel publisher as the primary photo-feed share action, explicitly label separate URL sharing as without a button, and route existing bfshare callbacks for public images through the publisher. Keep publication access, permissions, caption, layout, referral attribution and confirmation checks. Already delivered native URL keyboards cannot be altered by this change; reopen the feed to receive new markup. No live client channel sends or payment changes.
+
+## 2026-12-12 — HappyWan explicit launch for saved prompt
+
+Base f7b8e840. Caption on photo and restored recipes intentionally save without auto-launch, leaving no launch action. Add explicit submit for valid saved prompt, reuse the existing actor lock, revision guard, quote and frozen idempotent submission. Keep separate-message automatic launch; never launch while an input or prompt fragment is pending. Regression reproduced before fix; 43 Telegram FSM/result/fragment tests pass. No paid smoke performed.
