@@ -2286,6 +2286,9 @@ def _feed_card_photos(card: dict) -> list[str]:
     result_url = str(card.get("result_url") or "").strip()
     if result_url and result_url not in urls:
         urls.insert(0, result_url)
+    if str(card.get("gen_type") or card.get("type") or "").strip().lower() == "video":
+        # The thumbnail is not a playable result and must not reach sendVideo.
+        return urls
     preview_url = str(card.get("preview_url") or "").strip()
     if preview_url and not _is_probably_video_url(preview_url):
         replaced = False
@@ -2778,6 +2781,21 @@ async def _render_feed_carousel(
         ),
     )
 
+    fallback_photo = str(card.get("preview_url") or "").strip()
+    if _is_probably_video_url(fallback_photo):
+        fallback_photo = ""
+
+    def preview_only_markup():
+        return types.InlineKeyboardMarkup(inline_keyboard=[
+            row for row in markup.inline_keyboard
+            if not any((button.callback_data or "").startswith(("tpf_", "tpfp_", "bfshare:")) for button in row)
+        ])
+
+    if media_kind == "video" and card.get("feed_blurred"):
+        # Never pass a blurred work's original video to Telegram.
+        media_kind, photo_url, is_blurred_photo = "photo", fallback_photo, True
+        markup = preview_only_markup()
+
     if not replace_message and (getattr(message, "photo", None) or getattr(message, "video", None)):
         if media_kind == "video":
             try:
@@ -2883,7 +2901,9 @@ async def _render_feed_carousel(
             )
             return
         except Exception as e:
-            logger.warning("Cannot send feed video, falling back to preview photo: %s", e)
+            logger.warning("Cannot send feed video, falling back to preview photo: %s", type(e).__name__)
+            photo_url = fallback_photo
+            markup = preview_only_markup()
 
     try:
         photo = await _download_preview_photo(photo_url)
