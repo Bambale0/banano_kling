@@ -352,7 +352,7 @@ async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(m
     monkeypatch.setattr(common, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="VIEWER")))
     monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Моя подпись & <3"))
     card = {"id": 123, "gen_type": "video", "author_referral_code": "AUTHOR"}
-    kwargs = dict(bot=SimpleNamespace(), index=0, total=1, photo_index=0, photos_count=1, source_code="r")
+    kwargs = {"bot": SimpleNamespace(), "index": 0, "total": 1, "photo_index": 0, "photos_count": 1, "source_code": "r"}
 
     async def direct_buttons(item, viewer):
         markup = await common._build_feed_keyboard(card=item, viewer_telegram_id=viewer, **kwargs)
