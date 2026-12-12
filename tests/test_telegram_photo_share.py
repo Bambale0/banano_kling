@@ -112,6 +112,11 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     await channel_share.channel_selected(selection)
     preview_sender.assert_awaited_once()
     preview_markup = preview_sender.await_args.kwargs["reply_markup"]
+    destinations = [b for row in preview_markup.inline_keyboard for b in row
+                    if (b.callback_data or "").startswith(("tplayout_app_", "tplayout_bot_"))]
+    assert len(destinations) == (0 if is_video else 2)
+    if not is_video:
+        assert destinations[0].text == "✅ Повтор в Mini App"
     button = preview_markup.inline_keyboard[1][0]
     assert button.text == "Опубликовать" and button.url is None
     native_sender.assert_not_awaited()
@@ -119,7 +124,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
 
     options = {b.callback_data.split("_")[1]: b for row in preview_markup.inline_keyboard for b in row
                if (b.callback_data or "").startswith("tplayout_")}
-    assert set(options) == {"rich", "inline"}
+    assert set(options) == ({"rich", "inline"} if is_video else {"rich", "inline", "app", "bot"})
     assert options["rich"].text == "✅ В посте"
     assert options["inline"].text == "Кнопка под постом"
     if layout == "inline":
@@ -139,6 +144,28 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         assert any(b.text == "✅ Кнопка под постом" for row in preview_markup.inline_keyboard for b in row)
         button = preview_markup.inline_keyboard[1][0]
 
+    # Exercise both layouts with a bot destination for a profile photo.
+    use_bot = not is_video and entry_callback.startswith("tpfp_") and outcome == "sent"
+    if use_bot:
+        choice = next(b for row in preview_markup.inline_keyboard for b in row
+                      if (b.callback_data or "").startswith("tplayout_bot_"))
+        old_token = button.callback_data.removeprefix("tpchannel_")
+        switch = SimpleNamespace(
+            message=message.model_copy(update={"reply_markup": preview_markup}), from_user=owner,
+            bot=bot, data=choice.callback_data, answer=AsyncMock(),
+        )
+        monkeypatch.setattr(types.Message, "answer_photo", preview_sender)
+        await channel_share.select_photo_layout(switch)
+        assert channel_share._key(owner.id, "send", old_token) not in entries
+        preview_markup = preview_sender.await_args.kwargs["reply_markup"]
+        assert any(b.text == "✅ Повтор в боте" for row in preview_markup.inline_keyboard for b in row)
+        button = preview_markup.inline_keyboard[1][0]
+    target = ("https://t.me/FixtureBot?start=photoremix_456_ref_SHARER" if use_bot
+              else "https://t.me/FixtureBot?startapp=remix_456_ref_SHARER")
+    if is_video:
+        # Even a stale draft cannot publish a video with a text-bot repeat.
+        key = channel_share._key(owner.id, "send", button.callback_data.removeprefix("tpchannel_"))
+        entries[key] = json.dumps({**json.loads(entries[key]), "repeat_surface": "bot"})
     preview = message.model_copy(update={"reply_markup": preview_markup})
     confirm = SimpleNamespace(message=preview, from_user=owner, bot=bot, data=button.callback_data, answer=AsyncMock())
 
@@ -182,7 +209,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         assert method.caption == channel_share.CAPTION and method.parse_mode is None
         repeat = method.reply_markup.inline_keyboard[0][0]
         assert repeat.style == "danger" and repeat.text == "💫 Повторить ↗"
-        assert repeat.url == "https://t.me/FixtureBot?startapp=remix_456_ref_SHARER"
+        assert repeat.url == target
         assert {"sent": "под постом", "rejected": "Telegram отклонил пост",
                 "timeout": "Сначала проверьте канал"}[outcome] in answer.await_args.args[0]
         return
@@ -202,7 +229,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     assert blocks[-1]["align"] == "center"
     assert blocks[-1]["buttons"] == [{
         "text": "💫 Повторить ↗", "style": "danger",
-        "url": "https://t.me/FixtureBot?startapp=remix_456_ref_SHARER",
+        "url": target,
     }]
     assert "private author" not in repr(blocks) and "hidden" not in repr(blocks)
     status = answer.await_args.args[0]
@@ -447,3 +474,43 @@ async def test_profile_card_has_reusable_share_actions_only_for_its_owner(monkey
         }
     else:
         assert name not in buttons and bare not in buttons
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope,kind,available", [
+    ("profile", "image", True), ("feed", "image", True),
+    ("profile", "video", False), ("private", "image", False),
+])
+async def test_bot_photo_link_opens_setup_without_author_media_or_prompt(monkeypatch, scope, kind, available):
+    from bot.handlers import common, generation
+
+    card = {"publication_scope": scope, "gen_type": kind, "model": "banana_2"}
+    fetch = AsyncMock(return_value=card)
+    task = SimpleNamespace(id=456, type=kind, status="completed", is_public_feed=scope == "feed",
+                           is_profile_visible=scope == "profile")
+    monkeypatch.setattr(common, "get_profile_generation_card", fetch)
+    monkeypatch.setattr(common, "get_task_by_id", AsyncMock(return_value=task))
+    restore, show = AsyncMock(return_value=(True, None)), AsyncMock()
+    monkeypatch.setattr(generation, "_restore_image_task_to_state", restore)
+    monkeypatch.setattr(generation, "_show_repeat_image_screen", show)
+    message = SimpleNamespace(chat=SimpleNamespace(type="private"), answer=AsyncMock(), answer_photo=AsyncMock())
+    state = object()
+    await common._open_shared_profile_photo_repeat(message, state, SimpleNamespace(id=77), "456")
+    fetch.assert_awaited_once_with("456", viewer_user_id=77, include_unavailable=True)
+    message.answer_photo.assert_not_awaited()
+    if available:
+        restore.assert_awaited_once_with(task, state, include_references=False, repeat_source_task_id="456", hide_prompt=True)
+        show.assert_awaited_once_with(message, state)
+        message.answer.assert_not_awaited()
+    else:
+        restore.assert_not_awaited()
+        show.assert_not_awaited()
+        assert "недоступен" in message.answer.await_args.args[0]
+
+
+def test_photo_bot_deep_link_attributes_to_publisher():
+    from bot.miniapp_links import profile_photo_repeat_bot_link
+
+    url = profile_photo_repeat_bot_link("FixtureBot", 456, "sharer")
+    assert url == "https://t.me/FixtureBot?start=photoremix_456_ref_SHARER"
+    assert referral_code_from_start_param(url.split("?start=")[1]) == "SHARER"

@@ -208,6 +208,15 @@ def telegram_repeat_share_url(bot_username: str | None, gen_id: int | str, refer
     return "https://t.me/share/url?" + urlencode({"url": remix_link(bot_username, gen_id, referral_code)})
 
 
+def profile_photo_repeat_bot_link(
+    bot_username: str | None,
+    gen_id: int | str,
+    referral_code: str | None = None,
+) -> str:
+    param = remix_start_param(gen_id, referral_code)
+    return bot_start_link(bot_username, "photo" + param if param else None)
+
+
 def remix_bot_link(
     bot_username: str | None,
     gen_id: int | str,
