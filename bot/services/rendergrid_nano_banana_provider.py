@@ -263,6 +263,7 @@ class RenderGridNanoBananaProvider:
         except RenderGridError as exc:
             if (
                 payload.get("resolution") != "4K"
+                or exc.oversized_reference
                 or exc.status not in FOUR_K_VALIDATION_HTTP_STATUSES
                 or self._is_policy_failure(str(exc), exc.code)
             ):
@@ -398,8 +399,11 @@ class RenderGridNanoBananaProvider:
                     "retryable": False,
                 }
 
-            if status in {400, 413, 422} and "file exceeds the maximum allowed size" in str(exc).casefold():
+            if isinstance(exc, RenderGridError) and exc.oversized_reference:
+                # Deduplication or truncation can change the user's numbering.
+                position = exc.reference_position if len(references) == len(image_input or []) else None
                 return {
+                    "reference_position": position,
                     "error": "File exceeds the maximum allowed size",
                     "error_code": "reference_too_large",
                     "provider": "rendergrid",

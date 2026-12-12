@@ -149,3 +149,19 @@ def test_duration_validation_error_exposes_only_safe_numeric_preflight_details()
         "requested_output_duration_seconds": 30,
     }
     assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload_id", ["a" * 32, "private-invalid-id"])
+async def test_upload_rejection_logs_safe_reason_and_validated_id(monkeypatch, caplog, upload_id):
+    from unittest.mock import AsyncMock
+
+    actor = Wan3PrimeActor(user_id=7, telegram_id=77, is_admin=False)
+    monkeypatch.setattr(wan3_prime_api, "_actor_from_request", AsyncMock(return_value=actor))
+    rejection = wan3_prime_api.Wan3PrimeValidationError("private message", diagnostic_reason="duration_range")
+    monkeypatch.setattr(wan3_prime_api.wan3_prime_storage, "complete_upload", AsyncMock(side_effect=rejection))
+    response = await wan3_prime_api._upload_complete_route(Request({"upload_id": upload_id}))
+    assert response.status == 400
+    assert "validation_reason=duration_range status=400" in caplog.text
+    assert "private" not in caplog.text
+    assert ("a" * 32 in caplog.text) == (upload_id == "a" * 32)

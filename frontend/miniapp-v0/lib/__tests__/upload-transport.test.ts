@@ -7,6 +7,7 @@ describe('Mini App upload transport', () => {
   const originalUserAgent = navigator.userAgent
 
   afterEach(() => {
+    window.sessionStorage.removeItem('banano:json-upload:image_reference')
     jest.useRealTimers()
     global.fetch = originalFetch
     global.XMLHttpRequest = originalXhr
@@ -159,6 +160,15 @@ describe('Mini App upload transport', () => {
     expect(uploadIds[0]).toMatch(/^[a-f0-9]{32}$/)
     expect(new Set(uploadIds).size).toBe(1)
     expect(fetchMock).toHaveBeenCalledTimes(Number(transport === 'fetch') + Number(code === 'invalid_multipart'))
+    if (code === 'invalid_multipart') {
+      const next = new File(['image-bytes'], 'reference.jpg', { type: 'image/jpeg' })
+      await uploadFile('image_reference', next, 'category-1')
+      expect(uploadIds).toHaveLength(3)
+      expect(uploadIds[2]).not.toBe(uploadIds[0])
+      expect(fetchMock.mock.calls.at(-1)?.[1]?.body).toEqual(expect.any(String))
+    } else {
+      expect(window.sessionStorage.getItem('banano:json-upload:image_reference')).toBeNull()
+    }
   })
 
   it('uses JSON directly for image references in Telegram Android WebView', async () => {
