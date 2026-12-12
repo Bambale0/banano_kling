@@ -172,8 +172,12 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str, allow_happywan_choi
     # An image choice is bound to an actual @ImageN reference, not to source
     # text. Ignore stale source fragments from older image-choice editors.
     # Text-only choices keep their exact original-prompt validation.
+    # HappyWan catalog photo fields never consume text options. Older clients
+    # can still send an IME blur update alongside the upload; prefer its
+    # explicit photo catalog rather than rejecting the entire publication.
+    photo_ignored = {"original_value", "choices"} if allow_happywan_choices else {"original_value"}
     raw_for_trend = [
-        {key: value for key, value in item.items() if key != "original_value"}
+        {key: value for key, value in item.items() if key not in photo_ignored}
         if isinstance(item, Mapping) and item.get("image_choices") else item
         for item in raw_fields
     ] if isinstance(raw_fields, list) else raw_fields
@@ -184,7 +188,7 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str, allow_happywan_choi
     fields = configured_user_fields(settings, prompt=str(prompt or ""))
     raw_by_key = {
         str(field.get("key") or field.get("label") or "").strip(): field
-        for field in raw_fields or []
+        for field in raw_for_trend or []
         if isinstance(field, Mapping)
     }
     for field in fields:

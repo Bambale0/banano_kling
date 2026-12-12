@@ -23,3 +23,9 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - Resolved #839 merge conflict with #838 in commit 861b0d972a7b0be900964baeb69241241a5b9c30; both changes and ledger entries preserved. New CI pending.
 - Added pure validation of complete supported-expectation manifests, no deletion/reclassification/test removal, strict execution SHA, no missing/duplicate/non-passing required results. It cannot certify coverage completeness or authenticity by itself; trusted base, collection of actual runner artifacts and protected integration remain mandatory. No live CI configuration changed.
 - Isolated pytest: 17 passed. Initial test-first run failed at import (module absent), not a behavioral red run. Fixtures are synthetic, not evidence that production HappyWan/Seedance journeys passed. Full regression and production smoke not executed for this slice.
+
+## UGC-02 — pytest execution evidence adapter
+
+- Synced UGC branch with tanyapi 3098672a; original inventory remains explicitly pinned to its earlier source revision until refreshed. Seedance #839 synced separately at 214508867f5ab6dbc69aefb2fadd7679f6a3c537; fresh CI required.
+- Added opt-in pytest plugin to collect exact node IDs, all three phases, xfail markers and actual checkout SHA. Failed sessions cannot supply passing evidence. No changes to protected workflow or production behavior. The collector alone is not a trusted attestation; base-owned orchestration, browser evidence and review remain necessary.
+- Local isolated integration tests on Python 3.13/pytest 9.0.2: 6 passed in 6.72s; compileall passed. Initial red run: 6 failures because plugin absent, not a behavioral red run. Full project tests still require GitHub CI.

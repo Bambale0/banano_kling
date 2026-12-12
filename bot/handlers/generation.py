@@ -75,7 +75,7 @@ from bot.keyboards import (
     get_video_result_keyboard,
     get_video_type_label,
 )
-from bot.miniapp_links import feed_bot_link, feed_link
+from bot.miniapp_links import feed_bot_link, feed_link, telegram_repeat_share_url
 from bot.partner_policy import generation_partner_snapshot, mark_generation_accepted
 from bot.quality_pricing import QUALITY_COSTS, SEEDREAM_5_PRO_QUALITY_COSTS
 from bot.services.gemini_omni_service import gemini_omni_service
@@ -2244,6 +2244,7 @@ def _published_feed_bot_link(bot_username: str | None, card: dict) -> str:
 def _published_feed_link_keyboard(
     url: str,
     bot_url: str,
+    share_url: str | None = None,
 ) -> types.InlineKeyboardMarkup:
     return types.InlineKeyboardMarkup(
         inline_keyboard=[
@@ -2264,7 +2265,8 @@ def _published_feed_link_keyboard(
                     text="📱 Открыть работу в Mini App",
                     url=url,
                 )
-            ]
+            ],
+            *([[types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=share_url)]] if share_url else []),
         ]
     )
 
@@ -2647,6 +2649,7 @@ async def confirm_publish_image_result_to_feed(
         reply_markup=_published_feed_link_keyboard(
             publication_url,
             publication_bot_url,
+            telegram_repeat_share_url(me.username, card["id"], card.get("author_referral_code")),
         ),
         disable_web_page_preview=True,
     )
