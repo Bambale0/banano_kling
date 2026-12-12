@@ -27,6 +27,7 @@ import { trendCardDescription } from '@/lib/trend-card-description'
 import { TrendContentEditor } from '@/components/trend-content-editor'
 import { TrendShowcase } from '@/components/trend-showcase'
 import { DeferredVideoPreview } from '@/components/deferred-video-preview'
+import { SeedanceTrendChoiceEditor, seedanceChoicesValid } from '@/components/seedance-trend-choice-editor'
 import { RepeatImageOptionsEditor } from '@/components/repeat-image-options-editor'
 import { TrendCategoryManager } from '@/components/trend-category-manager'
 import { adminShowcaseAction, fetchTrendCatalog, resolveGenjutsuCatalogPrices, ShowcaseApiError, type ShowcaseCategory } from '@/lib/trend-catalog-api'
@@ -194,6 +195,8 @@ export function TrendsTab() {
   const [videoPreviewReady, setVideoPreviewReady] = useState<Record<number, boolean>>({})
   const [videoPreviewFailed, setVideoPreviewFailed] = useState<Record<number, boolean>>({})
 
+  const [seedanceChoices, setSeedanceChoices] = useState<TrendUserField[]>([])
+  const [seedanceChoiceBusy, setSeedanceChoiceBusy] = useState<Set<string>>(new Set())
   const [happyWanFields, setHappyWanFields] = useState<TrendUserField[]>([])
   const [busyHappyWanFields, setBusyHappyWanFields] = useState<Set<string>>(new Set())
   const nextHappyWanField = useRef(0)
@@ -229,6 +232,7 @@ export function TrendsTab() {
     ? 'Рецепт Wan превышает 64 000 байт. Сократите инструкцию или число материалов; текст не обрезается.' : null, [wanGenerationSettings])
   const wanPublicationIssue = wanMetadataIssue || wanSettingsIssue
   const isSeedanceUpload = trendKind === 'video' && (model === 'seedance_2' || model === 'seedance_2_5')
+  const seedanceChoiceSlots = referenceIndices(ownReferences.images, 'replaceable', ownReferences.identityImageIndex)
   const hasOwnReferences = isSeedanceUpload && (ownReferences.images.length + ownReferences.videos.length + ownReferences.audios.length > 0)
 
   const isLive = state.mode === 'live'
@@ -397,6 +401,8 @@ export function TrendsTab() {
     setUploadingOwnReferences(false)
     setWanDraft(null)
     setHappyWanFields([])
+    setSeedanceChoices([])
+    setSeedanceChoiceBusy(new Set())
     setBusyHappyWanFields(new Set())
   }, [model, trendKind])
 
@@ -598,7 +604,11 @@ export function TrendsTab() {
   }
 
   const handleCreate = async () => {
-    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyHappyWanFields.size > 0) return
+    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyHappyWanFields.size > 0 || seedanceChoiceBusy.size > 0) return
+    if (isSeedanceUpload && !seedanceChoicesValid(seedanceChoices, seedanceChoiceSlots)) {
+      setError('Проверьте заменяемые фото и заполните варианты одежды.')
+      return
+    }
     const isGenjutsu = trendKind === 'video' && model === 'genjutsu'
     if (isWanUpload && (wanPublicationIssue || !validWanDraft || validWanDraft.issue)) {
       setError(wanPublicationIssue || validWanDraft?.issue || 'Заполните рецепт Wan перед публикацией')
@@ -729,6 +739,7 @@ export function TrendsTab() {
             duration: videoDuration,
             aspectRatio: trendRatio,
             userFields,
+            ...(seedanceChoices.length ? { imageChoiceFields: seedanceChoices } : {}),
           })
         : await submitPrompt({
         title: title.trim(),
@@ -1050,6 +1061,8 @@ export function TrendsTab() {
               if (isCreateOpen) {
                 setWanDraft(null)
                 setOwnReferences(emptySeedanceUploadReferences())
+                setSeedanceChoices([])
+                setSeedanceChoiceBusy(new Set())
                 setUploadingOwnReferences(false)
                 if (uploadingPreview || retryPreviewFile) clearPreview()
                 setError(null)
@@ -1316,10 +1329,24 @@ export function TrendsTab() {
             key={`${trendKind}:${model}`}
             value={ownReferences}
             model={selectedTrendVideoModel}
-            onChange={setOwnReferences}
+            onChange={next => {
+              if (!next.images.length) {
+                setSeedanceChoices([])
+                setSeedanceChoiceBusy(new Set())
+              }
+              setOwnReferences(next)
+            }}
             onUploadingChange={setUploadingOwnReferences}
             disabled={submitting}
           />}
+
+          {isSeedanceUpload && <SeedanceTrendChoiceEditor slots={seedanceChoiceSlots} fields={seedanceChoices}
+            disabled={submitting || uploadingOwnReferences} onChange={setSeedanceChoices}
+            onBusyChange={(key, busy) => setSeedanceChoiceBusy(old => {
+              const next = new Set(old)
+              if (busy) next.add(key); else next.delete(key)
+              return next
+            })} />}
 
           {model !== 'genjutsu' && !isWanUpload && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
             <div>
@@ -1448,7 +1475,7 @@ export function TrendsTab() {
           <Button
             type="button"
             className="w-full bg-gold text-primary-foreground hover:bg-gold/90"
-            disabled={submitting || uploadingPreview || uploadingOwnReferences || busyHappyWanFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
+            disabled={submitting || uploadingPreview || uploadingOwnReferences || seedanceChoiceBusy.size > 0 || busyHappyWanFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
             onClick={() => void handleCreate()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}

@@ -3893,3 +3893,7 @@ Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct
 ## 2026-12-12 — Preserve repeat button on Telegram photo shares
 
 Base b53ff51f (#836). A t.me/share/url produces plain text only, not a media post with inline/rich button. Restore the channel publisher as the primary photo-feed share action, explicitly label separate URL sharing as without a button, and route existing bfshare callbacks for public images through the publisher. Keep publication access, permissions, caption, layout, referral attribution and confirmation checks. Already delivered native URL keyboards cannot be altered by this change; reopen the feed to receive new markup. No live client channel sends or payment changes.
+
+## 2026-12-12 — Seedance curated photo choices in typed trend slots
+
+Original publication image choices (#387) are separate from typed Seedance trend creation. #824 added manual curated choice editor only for HappyWan. Support both manual Seedance 2.0/2.5 and task-based trend creation with existing image upload editor. Store exact catalog choices in replaceable image slots; identity slot remains user-uploaded, provider ordering unchanged, no arbitrary URL ownership bypass. Browser quote and launch bind the same chosen URLs. Existing trends without choices keep their behavior. Tests: 215 Python + 43 frontend; TypeScript clean. No DB schema, tariff, provider or payment changes. No real paid generation executed.
