@@ -3696,14 +3696,17 @@ async def like_profile_feed_card(callback: types.CallbackQuery):
 
 
 def _feed_telegram_share_url(username, gen_id, gen_type, referral_code, caption):
-    from urllib.parse import urlencode
+    from urllib.parse import quote, urlencode
 
     from bot.miniapp_links import remix_bot_link
 
-    link = (remix_bot_link if gen_type == "image" else build_feed_bot_link)(
-        username, gen_id, referral_code,
-    )
-    return "https://t.me/share/url?" + urlencode({"url": link, "text": caption})
+    link_builder = {
+        "image": remix_bot_link,
+        "video": build_remix_link,
+    }.get(gen_type, build_feed_bot_link)
+    link = link_builder(username, gen_id, referral_code)
+    # Telegram clients may only percent-decode, leaving form-style + as text.
+    return "https://t.me/share/url?" + urlencode({"url": link, "text": caption}, quote_via=quote)
 
 
 @router.callback_query(F.data.startswith("bfshare:"))

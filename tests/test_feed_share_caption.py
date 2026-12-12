@@ -58,7 +58,9 @@ async def test_public_share_referral_and_private_rejection(monkeypatch):
         bot=SimpleNamespace(), answer=AsyncMock())
     await common.share_feed_with_caption(cb)
     url = cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
-    assert parse_qs(urlparse(url).query) == {"url": ["https://t.me/TestBot?start=feed_42_ref_SHARER"], "text": ["Привет & <мир>"]}
+    assert parse_qs(urlparse(url).query) == {
+        "url": ["https://t.me/TestBot?startapp=remix_42_ref_SHARER"], "text": ["Привет & <мир>"],
+    }
     cb.message.answer.reset_mock()
     common.increment_feed_share.return_value = None
     await common.share_feed_with_caption(cb)
@@ -136,3 +138,18 @@ async def test_old_photo_share_callback_opens_post_workflow_not_plain_link(monke
     picker.assert_awaited_once_with(cb)
     counter.assert_not_awaited()
     cb.message.answer.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind,expected", [("image", "start=remix_42"), ("video", "startapp=remix_42")])
+def test_native_telegram_caption_percent_decodes_without_form_url_rules(kind, expected):
+    from urllib.parse import unquote, urlsplit
+
+    from bot.handlers.common import _feed_telegram_share_url
+
+    caption = "Понравился образ? +\nСоздай свой вариант! & <да>"
+    link = _feed_telegram_share_url("FixtureBot", 42, kind, "SHARER", caption)
+    parts = dict(part.split("=", 1) for part in urlsplit(link).query.split("&"))
+    # Clients that only percent-decode (not unquote_plus) must see real spaces.
+    assert unquote(parts["text"]) == caption
+    assert "+" not in parts["text"]
+    assert unquote(parts["url"]) == f"https://t.me/FixtureBot?{expected}_ref_SHARER"
