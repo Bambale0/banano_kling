@@ -3004,6 +3004,41 @@ async def _open_repeat_screen_from_feed_deeplink(
     await _show_repeat_image_screen(message, state)
 
 
+async def _open_shared_profile_photo_repeat(message, state, user, gen_id: str) -> None:
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    unavailable = "Этот повтор недоступен. Попросите автора поделиться работой заново."
+    if message.chat.type != "private":
+        return
+    if not gen_id.isascii() or not gen_id.isdecimal() or len(gen_id) > 18:
+        await message.answer(unavailable)
+        return
+    card = await get_profile_generation_card(gen_id, viewer_user_id=user.id, include_unavailable=True)
+    if (not card or card.get("publication_scope") not in {"profile", "feed"}
+            or card.get("gen_type") != "image" or card.get("feed_blurred")
+            or model_hidden_in_ui(card.get("model"))):
+        await message.answer(unavailable)
+        return
+    task = await get_task_by_id(gen_id)
+    if (not task or str(task.id) != gen_id or task.type != "image" or task.status != "completed"
+            or not (task.is_public_feed or task.is_profile_visible) or getattr(task, "feed_blurred", False)):
+        await message.answer(unavailable)
+        return
+    from bot.handlers.generation import (
+        _restore_image_task_to_state,
+        _show_repeat_image_screen,
+    )
+
+    restored, _ = await _restore_image_task_to_state(
+        task, state, include_references=False, repeat_source_task_id=gen_id, hide_prompt=True,
+    )
+    if not restored:
+        await message.answer(unavailable)
+        return
+    # Open only the setup screen; do not render the author's image or launch.
+    await _show_repeat_image_screen(message, state)
+
+
 async def _render_feed_deeplink(
     message: types.Message,
     user,
@@ -4058,6 +4093,11 @@ async def cmd_start(
         await message.answer(
             "Старая ссылка не содержит саму работу. Попросите автора поделиться фото заново."
         )
+        return
+
+    elif args and args[0].startswith("photoremix_"):
+        gen_id, _ = _split_feed_deeplink(args[0].removeprefix("photoremix_"))
+        await _open_shared_profile_photo_repeat(message, state, user, gen_id)
         return
 
     elif args and args[0].startswith("remix_"):

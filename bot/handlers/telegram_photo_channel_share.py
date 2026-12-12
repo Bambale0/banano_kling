@@ -20,7 +20,7 @@ from bot.database import (
     get_or_create_user,
     get_profile_generation_card,
 )
-from bot.miniapp_links import remix_link
+from bot.miniapp_links import profile_photo_repeat_bot_link, remix_link
 from bot.services.feed_share_caption import (
     DEFAULT_CAPTION,
     get_share_caption,
@@ -152,7 +152,7 @@ async def channel_selected(message: types.Message):
         await message.answer(EXPIRED, reply_markup=types.ReplyKeyboardRemove())
         return
     await message.answer(
-        f"Предпросмотр для канала «{channel.title}». Выберите расположение кнопки «Повторить»: «В посте» или «Кнопка под постом». Комментарии зависят от настроек канала.",
+        f"Предпросмотр для канала «{channel.title}». Настройте кнопку «Повторить» и проверьте текст. Комментарии зависят от настроек канала.",
         parse_mode=None,
         reply_markup=types.ReplyKeyboardRemove(),
     )
@@ -215,8 +215,10 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         await callback.answer("Этот черновик уже обработан или временно недоступен.", show_alert=True)
         return
     await redis_service.delete(_key(owner_id, "send", token))
-    repeat_url = remix_link(me.username, card["id"], sharer.referral_code)
     media_kind = draft.get("media_kind", "photo")
+    repeat_in_bot = media_kind == "photo" and draft.get("repeat_surface") == "bot"
+    link_builder = profile_photo_repeat_bot_link if repeat_in_bot else remix_link
+    repeat_url = link_builder(me.username, card["id"], sharer.referral_code)
     media_title = "Видео" if media_kind == "video" else "Фото"
     layout = draft.get("layout", "rich")
     await callback.answer("Публикую пост")
@@ -311,6 +313,12 @@ async def _preview(message, draft, token):
         sender, media = message.answer_video, {"video": draft["file_id"], "supports_streaming": True}
     else:
         sender, media = message.answer_photo, {"photo": draft["file_id"]}
+    surface = draft.get("repeat_surface", "app")
+    destinations = [[
+        types.InlineKeyboardButton(text=("✅ " if surface == option else "") + label,
+                                   callback_data=f"tplayout_{option}_{token}")
+        for option, label in (("app", "Повтор в Mini App"), ("bot", "Повтор в боте"))
+    ]] if draft.get("media_kind", "photo") == "photo" else []
     await sender(
         **media, caption=draft["caption"], parse_mode=None,
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
@@ -325,6 +333,7 @@ async def _preview(message, draft, token):
                 text=("✅ " if layout == "inline" else "") + "Кнопка под постом",
                 callback_data=f"tplayout_inline_{token}",
             )],
+            *destinations,
         ]),
     )
 
@@ -337,7 +346,7 @@ async def select_photo_layout(callback: types.CallbackQuery):
         await callback.answer()
         return
     layout, _, token = str(callback.data).removeprefix("tplayout_").partition("_")
-    if layout not in {"rich", "inline"} or not TOKEN_RE.fullmatch(token):
+    if layout not in {"rich", "inline", "app", "bot"} or not TOKEN_RE.fullmatch(token):
         await callback.answer(EXPIRED, show_alert=True)
         return
     owner = callback.from_user.id
@@ -345,7 +354,12 @@ async def select_photo_layout(callback: types.CallbackQuery):
     if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await callback.answer(EXPIRED, show_alert=True)
         return
-    if draft.get("layout", "rich") == layout:
+    is_destination = layout in {"app", "bot"}
+    if is_destination and draft.get("media_kind", "photo") != "photo":
+        await callback.answer("Для видео повтор открывается в Mini App.", show_alert=True)
+        return
+    setting, default = ("repeat_surface", "app") if is_destination else ("layout", "rich")
+    if draft.get(setting, default) == layout:
         await callback.answer("Этот вариант уже выбран")
         return
     # The same atomic claim used by publish/edit/cancel prevents a stale
@@ -354,7 +368,7 @@ async def select_photo_layout(callback: types.CallbackQuery):
         await callback.answer(EXPIRED, show_alert=True)
         return
     new_token = uuid4().hex
-    draft["layout"] = layout
+    draft[setting] = layout
     if not await redis_service.set(_key(owner, "send", new_token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
         await callback.answer(EXPIRED, show_alert=True)
         return
