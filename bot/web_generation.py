@@ -419,6 +419,10 @@ def _models() -> list[dict]:
                 "веб-контур платежей и жизненного цикла задач ещё не объединён."
             ),
         })
+    from bot.web_happywan import catalog_entry
+    happywan = catalog_entry()
+    if happywan is not None:
+        all_models.append(happywan)
     return all_models
 
 
@@ -430,7 +434,7 @@ def _normalize_request(body: dict) -> dict:
         "output_format", "wan_scenario",
         "omni_audio_asset_ids", "omni_character_asset_ids", "omni_seed",
         "file_reference_ids", "link_reference_ids",
-        "background", "nsfw_checker",
+        "background", "nsfw_checker", "happywan_audio",
     }
     if set(body) - allowed:
         raise ValueError("Unexpected web generation fields")
@@ -438,6 +442,11 @@ def _normalize_request(body: dict) -> dict:
     if (not isinstance(model, str) or not isinstance(prompt, str)
             or not isinstance(key, str) or not _REQUEST_KEY.fullmatch(key)):
         raise ValueError("Invalid task payload or idempotency key")
+    if model == "happywan":
+        from bot.web_happywan import normalize
+        return normalize(body, key)
+    if "happywan_audio" in body:
+        raise ValueError("Audio toggle is not available for this model")
     prompt = prompt.strip()
     if not 2 <= len(prompt) <= 2500:
         raise ValueError("Prompt length must be 2-2500 characters")
@@ -646,6 +655,8 @@ def _hash_request(payload: dict) -> str:
     }
     # Audio/character asset options and linked account-owned IDs are
     # immutable under the same task idempotency key.
+    if payload["model"] == "happywan":
+        fields["happywan_audio"] = payload["happywan_audio"]
     if "asset_payload" in payload:
         fields["asset_payload"] = payload["asset_payload"]
     return hashlib.sha256(json.dumps(
@@ -691,12 +702,14 @@ async def quote_generation(request: web.Request) -> web.Response:
                       "error": "Для связанного аккаунта используйте проверенную Telegram-студию."}, 409)
     # Quotes only validate owner references and prices. Allow a disabled
     # website to preview safe current tariffs; only CREATE can reserve funds.
-    if request.content_length and request.content_length > 12288:
+    if request.content_length and request.content_length > 131072:
         return _json({"ok": False, "error": "Request too large"}, 413)
     try:
         data = await request.json()
         if not isinstance(data, dict):
             raise TypeError("Invalid quote")
+        if data.get("model") != "happywan" and request.content_length and request.content_length > 12288:
+            return _json({"ok": False, "error": "Request too large"}, 413)
         normalized = _normalize_request({
             **data,
             "request_key": "web-quote-validation-key-2026",
@@ -707,12 +720,16 @@ async def quote_generation(request: web.Request) -> web.Response:
         if normalized["model"] == "gemini_omni":
             from bot.web_omni_assets import prepare_omni_video
             await prepare_omni_video(account, normalized)
-        await owned_reference_urls(account, normalized["reference_ids"], kind="image")
-        await owned_reference_urls(account, normalized["video_reference_ids"], kind="video")
-        await owned_reference_urls(account, normalized["audio_reference_ids"], kind="audio")
-        await owned_reference_urls(account, normalized["file_reference_ids"], kind="file")
-        await owned_reference_urls(account, normalized["link_reference_ids"], kind="link")
-        amount = _price_for_request(normalized)
+        if normalized["model"] == "happywan":
+            from bot.web_happywan import prepare
+            amount = await prepare(account, normalized)
+        else:
+            await owned_reference_urls(account, normalized["reference_ids"], kind="image")
+            await owned_reference_urls(account, normalized["video_reference_ids"], kind="video")
+            await owned_reference_urls(account, normalized["audio_reference_ids"], kind="audio")
+            await owned_reference_urls(account, normalized["file_reference_ids"], kind="file")
+            await owned_reference_urls(account, normalized["link_reference_ids"], kind="link")
+            amount = _price_for_request(normalized)
         return _json({
             "ok": True, "model": normalized["model"],
             "price": amount,
@@ -742,12 +759,14 @@ async def create_generation(request: web.Request) -> web.Response:
                       "error": "Для связанного аккаунта используйте проверенную Telegram-студию."}, 409)
     if not _enabled():
         return _json({"ok": False, "error": "Веб-генерация ещё не включена."}, 503)
-    if request.content_length and request.content_length > 12288:
+    if request.content_length and request.content_length > 131072:
         return _json({"ok": False, "error": "Request too large"}, 413)
     try:
         body = await request.json()
         if not isinstance(body, dict):
             raise TypeError("Invalid JSON object")
+        if body.get("model") != "happywan" and request.content_length and request.content_length > 12288:
+            return _json({"ok": False, "error": "Request too large"}, 413)
         normalized = _normalize_request(body)
         if normalized["model"] in ("wan_3", "wan_3_prime"):
             from bot.web_wan3 import prepare_owned_wan_media
@@ -755,7 +774,13 @@ async def create_generation(request: web.Request) -> web.Response:
         if normalized["model"] == "gemini_omni":
             from bot.web_omni_assets import prepare_omni_video
             await prepare_omni_video(account, normalized)
-        cost = _price_for_request(normalized)
+        if normalized["model"] == "happywan":
+            from bot.web_happywan import prepare
+            if normalized["expected_price"] is None:
+                return _json({"ok": False, "error": "Сначала проверьте актуальную цену."}, 400)
+            cost = await prepare(account, normalized)
+        else:
+            cost = _price_for_request(normalized)
         units = amount_units(cost)
     except PermissionError:
         return _json({"ok": False, "error": "Чужой Audio ID, Character ID или видео."}, 403)
@@ -763,28 +788,29 @@ async def create_generation(request: web.Request) -> web.Response:
         logger.debug("web_task_input_rejected type=%s", type(exc).__name__)
         return _json({"ok": False, "error": "Проверьте модель, длительность и промпт."}, 400)
 
-    # Verify all references belong to the signed account before any wallet
-    # reservation. Client-supplied provider URLs are not accepted.
-    from bot.web_references import owned_reference_urls
+    # HappyWan already checked owner, checksum and materialized media in
+    # prepare(). Other adapters still need their existing URL lookups.
+    if normalized["model"] != "happywan":
+        from bot.web_references import owned_reference_urls
 
-    try:
-        normalized["reference_urls"] = await owned_reference_urls(
-            account, normalized["reference_ids"], kind="image",
-        )
-        normalized["reference_video_urls"] = await owned_reference_urls(
-            account, normalized["video_reference_ids"], kind="video",
-        )
-        normalized["reference_audio_urls"] = await owned_reference_urls(
-            account, normalized["audio_reference_ids"], kind="audio",
-        )
-        normalized["reference_file_urls"] = await owned_reference_urls(
-            account, normalized["file_reference_ids"], kind="file",
-        )
-        normalized["reference_link_urls"] = await owned_reference_urls(
-            account, normalized["link_reference_ids"], kind="link",
-        )
-    except (ValueError, PermissionError):
-        return _json({"ok": False, "error": "Недоступные или чужие референсы."}, 403)
+        try:
+            normalized["reference_urls"] = await owned_reference_urls(
+                account, normalized["reference_ids"], kind="image",
+            )
+            normalized["reference_video_urls"] = await owned_reference_urls(
+                account, normalized["video_reference_ids"], kind="video",
+            )
+            normalized["reference_audio_urls"] = await owned_reference_urls(
+                account, normalized["audio_reference_ids"], kind="audio",
+            )
+            normalized["reference_file_urls"] = await owned_reference_urls(
+                account, normalized["file_reference_ids"], kind="file",
+            )
+            normalized["reference_link_urls"] = await owned_reference_urls(
+                account, normalized["link_reference_ids"], kind="link",
+            )
+        except (ValueError, PermissionError):
+            return _json({"ok": False, "error": "Недоступные или чужие референсы."}, 403)
     if (normalized["expected_price"] is not None
             and amount_units(normalized["expected_price"]) != units):
         return _json({
@@ -1169,6 +1195,26 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                 if reference_urls else "TEXT_2_VIDEO",
                 resolution=quality or "720p", callBackUrl=callback or None,
             ))
+        if model == "happywan":
+            from bot.services.happywan_settings import MODEL_KEYS
+            from bot.services.happywan_transport import submit_happywan
+            from bot.services.wan3_prime_lifecycle import _extract_provider_task_id
+
+            async def check_submission_lease(_wire):
+                current = await _task_row(task_id)
+                if (not current or current[4] != "pending" or current[5] != "submitting"
+                        or int(current[11] or 0) <= int(time.time())):
+                    raise RuntimeError("HappyWan web submission lease expired")
+
+            result = await submit_happywan(
+                MODEL_KEYS[model], payload["happywan_input"], callback_url=callback or None,
+                persist_input=check_submission_lease,
+            )
+            if isinstance(result, dict):
+                identifier = _extract_provider_task_id(result)
+                if identifier:
+                    return identifier, False
+            return identifier_from(result)
         if model in ("wan_3", "wan_3_prime"):
             from bot.services.wan3_models import wan3_service_for_model
 
@@ -1288,6 +1334,16 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
 
 
 async def _provider_check(task_id: str, provider_task_id: str, model: str) -> tuple[str, str | list[str] | None]:
+    if model == "happywan":
+        from bot.services.happywan_settings import MODEL_KEYS
+        from bot.services.wan3_prime_lifecycle import _extract_result_urls
+
+        data = await kie_market_service.get_task_status(provider_task_id)
+        if (not isinstance(data, dict) or data.get("taskId") != provider_task_id
+                or (data.get("model") and data["model"] != MODEL_KEYS[model])):
+            return "pending", None
+        state = str(data.get("state") or data.get("status") or "pending").lower()
+        return state, _provider_result_url(_extract_result_urls(data))
     if model == "banana_3":
         from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
 
@@ -1636,17 +1692,22 @@ async def _process_task(row, *, claimed_from: str) -> None:
             return
         settled_cost = None
         result_seconds = None
-        if str(row[3]) in ("wan_3", "wan_3_prime"):
+        if str(row[3]) in ("wan_3", "wan_3_prime", "happywan"):
             from bot.web_wan3 import inspect_web_wan_output, settled_wan_cost
 
             try:
-                result_seconds = await inspect_web_wan_output(
-                    task_id, str(row[12]), durable_url,
-                )
                 payload = json.loads(row[7])
-                settled_cost = settled_wan_cost(
-                    payload, result_seconds, str(row[8]),
-                )
+                if str(row[3]) == "happywan":
+                    from bot.services.happywan_billing import MAX_SECONDS
+                    from bot.web_happywan import settle
+                    result_seconds = await inspect_web_wan_output(
+                        task_id, str(row[12]), durable_url,
+                        min_seconds=0.001, max_seconds=float(MAX_SECONDS),
+                    )
+                    settled_cost = settle(payload, result_seconds, str(row[8]))
+                else:
+                    result_seconds = await inspect_web_wan_output(task_id, str(row[12]), durable_url)
+                    settled_cost = settled_wan_cost(payload, result_seconds, str(row[8]))
             except Exception:
                 logger.exception("web_wan3_settlement_retry task=%s", task_id)
                 await _task_update(task_id, "provider", until=now + _seconds(
