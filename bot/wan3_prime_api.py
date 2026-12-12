@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from functools import wraps
 from typing import Any
@@ -475,12 +476,19 @@ async def _upload_chunk_route(request: web.Request) -> web.Response:
 
 
 async def _upload_complete_route(request: web.Request) -> web.Response:
+    upload_id = ""
     try:
         body = await _json_body(request)
         actor = await _actor_from_request(request, body)
-        result = await wan3_prime_storage.complete_upload(actor, upload_id=str(body.get("upload_id") or ""))
+        upload_id = str(body.get("upload_id") or "")
+        result = await wan3_prime_storage.complete_upload(actor, upload_id=upload_id)
         return _json_ok(result)
     except Wan3PrimeValidationError as exc:
+        logger.warning(
+            "Wan3 upload rejected: upload_id=%s stage=complete validation_reason=%s status=%s",
+            upload_id if re.fullmatch(r"[a-f0-9]{32}", upload_id) else "-",
+            exc.diagnostic_reason, exc.status,
+        )
         code = "upload_finalizing" if exc.status == 409 and str(exc) == "Upload is being finalized" else "validation_error"
         return _json_error(str(exc), status=exc.status, code=code)
     except Wan3PrimeLifecycleError as exc:
@@ -743,8 +751,13 @@ async def store_telegram_wan3_prime_media(*, telegram_id: int, bot, file_id: str
             telegram_id, upload_id, kind, saved.get('size'), (monotonic() - persist_started) * 1000)
         return saved
     except (Exception, asyncio.CancelledError) as exc:
-        logger.warning('Wan3 Telegram media failed: telegram_id=%s upload_id=%s kind=%s stage=%s elapsed_ms=%.1f error_type=%s',
-            telegram_id, upload_id, kind, stage, (monotonic() - started) * 1000, type(exc).__name__)
+        logger.warning(
+            'Wan3 Telegram media failed: telegram_id=%s upload_id=%s kind=%s stage=%s '
+            'elapsed_ms=%.1f error_type=%s validation_reason=%s validation_status=%s',
+            telegram_id, upload_id, kind, stage, (monotonic() - started) * 1000, type(exc).__name__,
+            exc.diagnostic_reason if isinstance(exc, Wan3PrimeValidationError) else None,
+            exc.status if isinstance(exc, Wan3PrimeValidationError) else None,
+        )
         raise
     finally:
         release_started = monotonic()

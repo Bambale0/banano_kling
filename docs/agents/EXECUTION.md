@@ -3851,3 +3851,15 @@ private references and browser-provided actor information fail closed.
 - Fresh production-image synthetic benchmark: nine normal URL rows, 100 iterations, pure resolver median 0.100ms / max 0.279ms. Previous slow history media stage median 2400.6ms includes scheduling and event-loop delay; actual queue wait was not independently measured, so don't claim all time is executor starvation.
 - Since skip_remote_upload_probe=True already makes the resolver local-only, use inline for pages of at most nine rows and result_url/result_urls each None or str <=4096 characters; preserve exact resolver, TTL, filtering, row ordering and authorization. Large/atypical legacy records still dispatch to a worker; no new I/O or concurrency. Existing off-loop test now explicitly covers oversized fallback.
 - RED 2 failed as expected (normal page still dispatches to worker). GREEN 80 targeted tests including start, bootstrap, tariff, history, HEAD and timing; 3 existing deprecation warnings. Diff check clean. Actual production latency must be remeasured after release.
+
+## 2026-12-11 — #767 Telegram reference validation
+
+Based on tanyapi 1ed8097. The deployed Telegram import failure logged its stage and exception class but could not distinguish a duration violation from decoder or container failure. Log the validation status and a controlled reason for media checks while preserving existing API error codes, billing and accepted limits. Boundary fixtures cover video durations below, at and above the allowed range. Media, upload and Telegram FSM suites passed (25 tests). Rollout requires protected CI and confirmation of the deployed revision. Historical failures cannot be classified retrospectively.
+
+## 2026-12-11 — Qwen photo prompt retry
+
+Production revision 085eb053 logged two terminal missing Russian prompt failures in the Telegram photo handler after retry. Include the local parser's validation error in the existing second request and retain the original photo and instruction. Exercise text and photo paths with a synthetic provider, then verify protected CI, deployment revision and subsequent production outcomes. No schema or tariff changes.
+
+## 2026-12-12 — #817, #798 and #795 acceptance
+
+Rebased onto 2578842. All 83 multipart parser failures in the 12-hour sample recovered via JSON under the original upload ID. Two red regression cases reproduced unnecessary repeated multipart attempts. Prefer JSON for subsequent eligible uploads of the same kind in that browser session only after confirmed parser rejection and successful fallback. Log bounded validation reasons on Wan completion and cover expired Telegram launch recovery. Local TypeScript, 64 Jest tests, API redaction fixtures and Qwen retry tests passed. Verify production SHA and upload outcomes after deployment.
