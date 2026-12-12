@@ -1,0 +1,689 @@
+{
+  "schema_version": 1,
+  "scope": "Source identifier and historical evidence gap index; not a runtime availability list or approved gate manifest",
+  "source_baseline_sha": "5c19a376d13a620f37b0b004e9a7ed22872c15f5",
+  "coverage_complete": false,
+  "source_blobs": {
+    "bot/model_capabilities.py": "141d6d0fe7d41df40d5b481670a44664a927a7bc",
+    "bot/miniapp.py": "36559b801893131ca0322fc877e5966d87bf808c",
+    "bot/web_generation.py": "820ab2ce02cf063275145a42f9f137fc7fc6c30e",
+    "bot/model_catalog_service.py": "1ecbe6e221a0157a3d9fb81b1452d90733e9d6b8",
+    "bot/services/happywan_settings.py": "e24a0691272b71391ed39bdfe048a4cb2496a4ca"
+  },
+  "evidence_files": {
+    "docs/architecture/ugc-01-source-inventory.json": "be29b1173e0a5ffdd8bae135f38151b7abebd8b0",
+    "docs/architecture/ugc-01-cross-surface-evidence.json": "073b3e617f2c727a75c68dfe3823b413e74258d9",
+    "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
+    "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc"
+  },
+  "counts": {
+    "literal_identifiers": 40,
+    "video_capability_keys": 23,
+    "static_native_image_ids": 11,
+    "static_native_video_ids": 14,
+    "web_image_allowlist_ids": 12,
+    "web_video_allowlist_ids": 14,
+    "historical_rows": 64,
+    "historical_unique_nodes": 58,
+    "identifiers_without_historical_rows": 19
+  },
+  "entries": [
+    {
+      "model": "avatar_pro",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "avatar_std",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "banana_2",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "banana_2_classic",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "banana_3",
+      "namespaces": [
+        "web_image_allowlist"
+      ],
+      "historical_rows": 5,
+      "historical_surfaces": [
+        "independent_web",
+        "miniapp",
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_nano_banana_3_product.py::test_model_hidden_in_user_catalog_without_removing_execution_metadata",
+        "tests/test_nano_banana_3_product.py::test_stale_telegram_repeat_actions_are_rejected_before_billing",
+        "tests/test_nano_banana_3_product.py::test_stale_trend_publish_requires_other_model_without_database_write"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "banana_pro",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_single_image_generation_contract.py::test_stale_six_image_state_launches_only_one_standard_task"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "flux_pro",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "gemini_omni",
+      "namespaces": [
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_omni_assets.py::test_video_uses_only_own_audio_id_and_character_id_not_untrusted_provider_ids"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "gemini_omni_audio",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "independent_web",
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_omni_assets.py::test_web_omni_asset_provider_never_retries_transient_post",
+        "tests/test_web_omni_assets.py::test_web_omni_audio_creation_bills_exactly_once_and_blocks_other_accounts"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "gemini_omni_character",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_omni_assets.py::test_omni_character_uses_owned_uploaded_image_and_optional_owned_audio"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "gemini_omni_video",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[gemini_omni_video]",
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[gemini_omni_video]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "glow",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[glow]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "grok_imagine",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 5,
+      "historical_surfaces": [
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_grok_start_frame_flow.py::test_grok_recovery_after_missing_photo[grok_imagine]",
+        "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-imgtxt]",
+        "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-text]",
+        "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine]",
+        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "grok_imagine_i2i",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "grok_imagine_v15",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 5,
+      "historical_surfaces": [
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_grok_start_frame_flow.py::test_grok_recovery_after_missing_photo[grok_imagine_v15]",
+        "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-imgtxt]",
+        "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-text]",
+        "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine_v15]",
+        "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine_v15]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "happywan",
+      "namespaces": [
+        "happywan_settings"
+      ],
+      "historical_rows": 6,
+      "historical_surfaces": [
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
+      ],
+      "historical_node_ids": [
+        "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+        "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan]",
+        "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
+        "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[success]",
+        "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[timeout]"
+      ],
+      "candidate_pilot_rows": 4,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "happywan_prime",
+      "namespaces": [
+        "happywan_settings"
+      ],
+      "historical_rows": 4,
+      "historical_surfaces": [
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
+      ],
+      "historical_node_ids": [
+        "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+        "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan_prime]",
+        "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime"
+      ],
+      "candidate_pilot_rows": 4,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "kling_4",
+      "namespaces": [
+        "dynamic_kling4"
+      ],
+      "historical_rows": 12,
+      "historical_surfaces": [
+        "shared_service",
+        "telegram",
+        "telegram_origin_service",
+        "vk_origin_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_kling4_public_release.py::test_public_async_failure_refunds_exactly_once",
+        "tests/test_kling4_public_release.py::test_public_insufficient_balance_never_creates_or_submits",
+        "tests/test_kling4_public_release.py::test_public_provider_rejection_refunds_exactly_once",
+        "tests/test_kling4_public_release.py::test_public_success_keeps_charge_and_delivers",
+        "tests/test_kling4_public_release.py::test_public_telegram_requires_confirmation_before_launch",
+        "tests/test_kling4_public_release.py::test_public_unknown_submission_debits_once_and_never_resubmits",
+        "tests/test_kling4_vk_origin.py::test_invalid_vk_origin_never_submits_or_charges",
+        "tests/test_kling4_vk_origin.py::test_launch_freezes_verified_vk_origin_across_idempotent_replay",
+        "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[fail-telegram]",
+        "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[fail-vk]",
+        "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[success-telegram]",
+        "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[success-vk]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "motion_control_v26",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "motion_control_v30",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "nano-banana-2-lite",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "nano_banana_pro",
+      "namespaces": [],
+      "historical_rows": 4,
+      "historical_surfaces": [
+        "vk_native"
+      ],
+      "historical_node_ids": [
+        "tests/test_vk451_feed_repeat.py::test_only_explicitly_public_image_recipe_can_be_repeated",
+        "tests/test_vk451_feed_repeat.py::test_private_feed_recipe_rejected_before_provider_or_catalog",
+        "tests/test_vk451_feed_repeat.py::test_signed_native_vk_repeat_uses_only_owner_verified_refs",
+        "tests/test_vk451_feed_repeat.py::test_vk_feed_repeat_quote_cannot_charge_and_uses_live_worker_price"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedance_2",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2]",
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2]"
+      ],
+      "candidate_pilot_rows": 2,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedance_2_5",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 3,
+      "historical_surfaces": [
+        "shared_service",
+        "web_readonly_catalog"
+      ],
+      "historical_node_ids": [
+        "tests/test_unified_public_model_catalog.py::test_public_catalog_resolves_public_seedance25_extension_from_real_registration",
+        "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2_5]",
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_5]"
+      ],
+      "candidate_pilot_rows": 4,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedance_2_fast",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_fast]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedance_2_mini",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_mini]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedream_55",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_seedream55_single_model_picker.py::test_only_one_seedream55_model_picker_entry[seedream_55]",
+        "tests/test_seedream55_single_model_picker.py::test_toggle_with_multiple_refs_does_not_silently_drop_images"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedream_55_layers",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 4,
+      "historical_surfaces": [
+        "independent_web",
+        "telegram"
+      ],
+      "historical_node_ids": [
+        "tests/test_seedream55_single_model_picker.py::test_only_one_seedream55_model_picker_entry[seedream_55_layers]",
+        "tests/test_web_seedream_layers.py::test_layers_normalization_and_quote_binds_all_paid_options",
+        "tests/test_web_seedream_layers.py::test_layers_provider_uses_exact_reserved_output_cap",
+        "tests/test_web_seedream_layers.py::test_web_layers_capture_only_actual_outputs_refund_unused_and_replay"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedream_5_pro",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "seedream_edit",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "v26_pro",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "v3_4k",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "v3_pro",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "v3_std",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "veo3",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "veo3_fast",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "veo3_lite",
+      "namespaces": [
+        "video_capability"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "wan_27",
+      "namespaces": [
+        "static_native_image",
+        "web_image_allowlist"
+      ],
+      "historical_rows": 0,
+      "historical_surfaces": [],
+      "historical_node_ids": [],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "wan_3",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    },
+    {
+      "model": "wan_3_prime",
+      "namespaces": [
+        "video_capability",
+        "static_native_video",
+        "web_video_allowlist"
+      ],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "shared_service"
+      ],
+      "historical_node_ids": [
+        "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3_prime]"
+      ],
+      "candidate_pilot_rows": 0,
+      "baseline_status": "UNKNOWN",
+      "coverage_complete": false
+    }
+  ],
+  "notes": [
+    "Exact string IDs retained separately; no inference of equivalence or availability from aliases or allowlists. Source inventory does not include every dynamically installed model or every route.",
+    "All baseline statuses UNKNOWN: historical test evidence is scoped, not full baseline execution or production verification.",
+    "Prioritize source identifiers with zero historical rows, then missing core journey combinations across all supported platforms and roles. Explicit supported/unsupported expectations need independent review.",
+    "Web _IMAGE_MODELS includes banana_3 while static native image catalog omits it; hidden UI does not itself prove all backend execution paths unavailable."
+  ]
+}
