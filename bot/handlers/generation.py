@@ -1888,6 +1888,8 @@ async def _start_image_generation_task(
     }
     if isinstance(result, dict) and result.get("error_code") == "reference_too_large":
         failure["error_code"] = "reference_too_large"
+        if len(reference_images) == original_reference_count:
+            failure["reference_position"] = result.get("reference_position")
     return failure
 
 

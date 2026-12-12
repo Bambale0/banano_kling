@@ -43,6 +43,11 @@ class RenderGridError(RuntimeError):
     code: str | None = None
     payload: Any = None
     retry_after: float | None = None
+    reference_position: int | None = None
+
+    @property
+    def oversized_reference(self) -> bool:
+        return self.status in {400, 413, 422} and "file exceeds the maximum allowed size" in self.message.casefold()
 
     def __str__(self) -> str:
         return self.message
@@ -333,11 +338,15 @@ class RenderGridClient:
         prepared_payload = self._prepare_generation_payload(payload)
         image_urls = prepared_payload.pop("image_urls", None)
         if image_urls:
-            local_file_ids = [
-                file_id
-                for image_url in image_urls
-                if (file_id := await self._upload_local_reference(image_url))
-            ]
+            local_file_ids = []
+            for position, image_url in enumerate(image_urls, start=1):
+                try:
+                    file_id = await self._upload_local_reference(image_url)
+                except RenderGridError as exc:
+                    exc.reference_position = position
+                    raise
+                if file_id:
+                    local_file_ids.append(file_id)
             if local_file_ids:
                 if len(local_file_ids) != len(image_urls):
                     raise RenderGridError(

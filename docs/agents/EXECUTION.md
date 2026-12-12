@@ -11,6 +11,11 @@
 - Ruff clean; 73 focused regressions passed on 6d20bc78, including mismatched initial response, mismatched settlement, missing card proof and stale URL removal. Existing valid SBP and simulated card settlement remain functional.
 - The supplied payins docs list optional stream and direct card PAN/browser/return_url fields, but do not establish an enabled hosted card route for this merchant. No PAN/CVV collection or guessed stream; provider must supply correct card requisites/route. Actual provider correction and production deploy remain unverified.
 
+## 2026-12-12 — Oversized trend reference (#767)
+
+- Return the one-based reference position for a known upload failure. Keep the generic message for ambiguous positions. Skip the 4K spelling retry on a size rejection.
+- 167 tests passed across RenderGrid, trend API, Pinterest, image failures and repeat integrity. No live generation.
+
 ## 2026-12-08 — IteroPay hosted card checkout (TEST)
 
 - User supplied the `/v1/payins` contract with optional method `card`; use hosted `pay_url`, never collect PAN/CVV or browser card data in NEUROMIX. Actual hosted card route availability for the merchant is not established by the contract alone.
