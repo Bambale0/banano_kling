@@ -180,7 +180,7 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
         throw new Error(data.error || 'Не удалось загрузить референс.')
       }
       const append = (previous: { id: string; name: string }[]) =>
-        previous.some(item => item.id === data.reference_id)
+        !isHappyWan && previous.some(item => item.id === data.reference_id)
           ? previous : [...previous, { id: data.reference_id!, name: file.name }]
       if (kind === 'video') setVideoReferences(append)
       else if (kind === 'audio') setAudioReferences(append)
@@ -366,8 +366,8 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
     submitting.current = true
     setBusy(true)
     setError('')
-    if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID().replace(/-/g, '')
     try {
+      if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID().replace(/-/g, '')
       if (isHappyWan) idempotencyKey.current = await rememberWebHappyWanSubmission(quoteKey, idempotencyKey.current)
       const response = await fetch('/mini-app/api/web-auth/web-generation/create', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -704,13 +704,13 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
         {uploading ? <p role="status" className="text-sm text-[#d9c7ae]">Сохраняем референс в S3…</p> : null}
         {references.length > 0 ? <ul className="space-y-1">
-          {references.map(item => <li key={item.id}
+          {references.map((item, index) => <li key={item.id + ':' + index}
             className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#d9c7ae]">
             <span className="min-w-0 truncate">{item.name}</span>
             <button type="button" disabled={busy || uploading}
               className="min-h-9 border border-[#a48350]/60 px-2 text-[#f1c77a]"
               onClick={() => {
-                setReferences(previous => previous.filter(ref => ref.id !== item.id))
+                setReferences(previous => previous.filter((ref, position) => isHappyWan ? position !== index : ref.id !== item.id))
                 idempotencyKey.current = ''
               }}>Убрать</button>
           </li>)}
@@ -728,10 +728,10 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
             if (file) void uploadReference(file, 'video')
             event.target.value = ''
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
-        {videoReferences.map(item => <div key={item.id} className="flex items-center gap-2 text-sm">
+        {videoReferences.map((item, index) => <div key={item.id + ':' + index} className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1 truncate">{item.name}</span>
           <button type="button" className="text-[#f1c77a] underline"
-            onClick={() => { setVideoReferences(previous => previous.filter(x => x.id !== item.id)); idempotencyKey.current = '' }}>
+            onClick={() => { setVideoReferences(previous => previous.filter((x, position) => isHappyWan ? position !== index : x.id !== item.id)); idempotencyKey.current = '' }}>
             Убрать
           </button>
         </div>)}
@@ -748,10 +748,10 @@ export function WebGenerationPanel({ onBalanceChanged, onTaskChanged }: {
             if (file) void uploadReference(file, 'audio')
             event.target.value = ''
           }} className="block max-w-full text-xs text-[#d9c7ae]" />
-        {audioReferences.map(item => <div key={item.id} className="flex items-center gap-2 text-sm">
+        {audioReferences.map((item, index) => <div key={item.id + ':' + index} className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1 truncate">{item.name}</span>
           <button type="button" className="text-[#f1c77a] underline"
-            onClick={() => { setAudioReferences(previous => previous.filter(x => x.id !== item.id)); idempotencyKey.current = '' }}>
+            onClick={() => { setAudioReferences(previous => previous.filter((x, position) => isHappyWan ? position !== index : x.id !== item.id)); idempotencyKey.current = '' }}>
             Убрать
           </button>
         </div>)}

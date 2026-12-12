@@ -720,15 +720,15 @@ async def quote_generation(request: web.Request) -> web.Response:
         if normalized["model"] == "gemini_omni":
             from bot.web_omni_assets import prepare_omni_video
             await prepare_omni_video(account, normalized)
-        await owned_reference_urls(account, normalized["reference_ids"], kind="image")
-        await owned_reference_urls(account, normalized["video_reference_ids"], kind="video")
-        await owned_reference_urls(account, normalized["audio_reference_ids"], kind="audio")
-        await owned_reference_urls(account, normalized["file_reference_ids"], kind="file")
-        await owned_reference_urls(account, normalized["link_reference_ids"], kind="link")
         if normalized["model"] == "happywan":
             from bot.web_happywan import prepare
             amount = await prepare(account, normalized)
         else:
+            await owned_reference_urls(account, normalized["reference_ids"], kind="image")
+            await owned_reference_urls(account, normalized["video_reference_ids"], kind="video")
+            await owned_reference_urls(account, normalized["audio_reference_ids"], kind="audio")
+            await owned_reference_urls(account, normalized["file_reference_ids"], kind="file")
+            await owned_reference_urls(account, normalized["link_reference_ids"], kind="link")
             amount = _price_for_request(normalized)
         return _json({
             "ok": True, "model": normalized["model"],
@@ -788,28 +788,29 @@ async def create_generation(request: web.Request) -> web.Response:
         logger.debug("web_task_input_rejected type=%s", type(exc).__name__)
         return _json({"ok": False, "error": "Проверьте модель, длительность и промпт."}, 400)
 
-    # Verify all references belong to the signed account before any wallet
-    # reservation. Client-supplied provider URLs are not accepted.
-    from bot.web_references import owned_reference_urls
+    # HappyWan already checked owner, checksum and materialized media in
+    # prepare(). Other adapters still need their existing URL lookups.
+    if normalized["model"] != "happywan":
+        from bot.web_references import owned_reference_urls
 
-    try:
-        normalized["reference_urls"] = await owned_reference_urls(
-            account, normalized["reference_ids"], kind="image",
-        )
-        normalized["reference_video_urls"] = await owned_reference_urls(
-            account, normalized["video_reference_ids"], kind="video",
-        )
-        normalized["reference_audio_urls"] = await owned_reference_urls(
-            account, normalized["audio_reference_ids"], kind="audio",
-        )
-        normalized["reference_file_urls"] = await owned_reference_urls(
-            account, normalized["file_reference_ids"], kind="file",
-        )
-        normalized["reference_link_urls"] = await owned_reference_urls(
-            account, normalized["link_reference_ids"], kind="link",
-        )
-    except (ValueError, PermissionError):
-        return _json({"ok": False, "error": "Недоступные или чужие референсы."}, 403)
+        try:
+            normalized["reference_urls"] = await owned_reference_urls(
+                account, normalized["reference_ids"], kind="image",
+            )
+            normalized["reference_video_urls"] = await owned_reference_urls(
+                account, normalized["video_reference_ids"], kind="video",
+            )
+            normalized["reference_audio_urls"] = await owned_reference_urls(
+                account, normalized["audio_reference_ids"], kind="audio",
+            )
+            normalized["reference_file_urls"] = await owned_reference_urls(
+                account, normalized["file_reference_ids"], kind="file",
+            )
+            normalized["reference_link_urls"] = await owned_reference_urls(
+                account, normalized["link_reference_ids"], kind="link",
+            )
+        except (ValueError, PermissionError):
+            return _json({"ok": False, "error": "Недоступные или чужие референсы."}, 403)
     if (normalized["expected_price"] is not None
             and amount_units(normalized["expected_price"]) != units):
         return _json({

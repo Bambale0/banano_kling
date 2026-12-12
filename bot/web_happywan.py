@@ -79,8 +79,8 @@ def normalize(body, request_key):
         values = body.get(field, [])
         if (not isinstance(values, list) or len(values) > entry[cap]
                 or any(not isinstance(value, str) or not re.fullmatch(r"wr_[a-f0-9]{32}", value)
-                       for value in values) or len(set(values)) != len(values)):
-            raise ValueError("Invalid or duplicate HappyWan reference IDs")
+                       for value in values)):
+            raise ValueError("Invalid HappyWan reference IDs")
         lists.append(values)
     images, videos, audios = lists
     if scenario in {"first_frame", "first_last"} and (
@@ -120,8 +120,13 @@ async def prepare(account, payload):
     urls = []
     for kind, field in (("image", "reference_ids"), ("video", "video_reference_ids"),
                         ("audio", "audio_reference_ids")):
-        items = await owned_reference_media(account, payload[field], kind=kind, include_path=True)
-        urls.append([item.url for item in items])
+        ids = payload[field]
+        unique = list(dict.fromkeys(ids))
+        items = await owned_reference_media(account, unique, kind=kind, include_path=True)
+        # Storage deduplicates identical files. Their positions in a recipe
+        # are independent: the same owned file may be both frame endpoints.
+        by_id = dict(zip(unique, items, strict=True))
+        urls.append([by_id[ident].url for ident in ids])
         media.update({(kind, item.url): item for item in items})
 
     class OwnedProbe:

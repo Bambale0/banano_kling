@@ -9,7 +9,7 @@ from bot.services.preset_manager import preset_manager
 
 
 @pytest.fixture
-def live_web(monkeypatch):
+def configured_happywan(monkeypatch):
     cfg = preset_manager.get_price_config()
     cfg.setdefault("costs_reference", {}).setdefault("video_models", {})["happywan"] = {
         "public_enabled": True, "billing_rates": {
@@ -18,11 +18,16 @@ def live_web(monkeypatch):
         },
     }
     monkeypatch.setattr(preset_manager, "get_price_config", lambda: cfg)
+    return cfg
+
+
+@pytest.fixture
+def live_web(monkeypatch, configured_happywan):
     monkeypatch.setattr(web_auth, "_session_account", AsyncMock(return_value="web-owner"))
     monkeypatch.setattr(web_auth, "_valid_browser_origin", lambda request: True)
     monkeypatch.setattr(store, "linked_platforms", AsyncMock(return_value=[]))
     monkeypatch.setattr(web_generation, "_enabled", lambda: True)
-    return cfg
+    return configured_happywan
 
 
 @pytest.mark.asyncio
@@ -147,3 +152,132 @@ async def test_worker_accepts_nested_provider_id_and_checks_status_binding(live_
     assert await web_generation._provider_check("web-fake", "provider-1", "happywan") == ("pending", None)
     get.return_value = {"taskId": "provider-1", "model": "happywan/video-prime", "state": "success"}
     assert await web_generation._provider_check("web-fake", "provider-1", "happywan") == ("pending", None)
+
+
+@pytest.mark.asyncio
+async def test_same_owned_file_can_fill_both_frame_positions(live_web, monkeypatch):
+    from types import SimpleNamespace
+
+    from bot import web_references
+    from bot.services import happywan_preview
+
+    asset = "wr_" + "e" * 32
+    url = "https://example.test/owned.png"
+    item = SimpleNamespace(kind="image", url=url, sha256="d" * 64, path="/test.png",
+                           extension=".png", size_bytes=512, width=480, height=640, has_alpha=False)
+
+    async def lookup(account, ids, *, kind, include_path=False):
+        assert account == "web-owner" and include_path
+        if not ids:
+            return []
+        assert ids == [asset] and kind == "image"
+        return [item]
+
+    monkeypatch.setattr(happywan_preview, "assert_public_url", AsyncMock())
+    monkeypatch.setattr(web_references, "owned_reference_media", AsyncMock(side_effect=lookup))
+    reserve = AsyncMock(return_value=web_auth._json({"ok": True}, 202))
+    monkeypatch.setattr(web_generation, "reserve_web_task", reserve)
+    body = _payload(wan_scenario="first_last", prompt="", reference_ids=[asset, asset], expected_price="12.5")
+    assert (await web_generation.create_generation(_request(body))).status == 202
+    reserve.assert_awaited_once()
+    wire = reserve.await_args.args[1]["happywan_input"]
+    assert wire["first_frame_url"] == wire["last_frame_url"] == url
+    assert "reference_image_urls" not in wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_outcome", ["success", "timeout"])
+async def test_real_web_wallet_worker_settles_or_releases_once(
+    configured_happywan, monkeypatch, provider_outcome,
+):
+    import json
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from bot import db as db_backend
+    from bot import web_media_delivery, web_wan3
+    from bot.services import happywan_transport
+    from bot.shared_accounts.wallet import WalletService
+
+    monkeypatch.setenv("WEB_AUTH_PUBLIC_ORIGIN", "https://neuromixbot.com")
+    monkeypatch.setattr(web_generation, "_enabled", lambda: True)
+    monkeypatch.setattr(web_generation.config, "KIE_AI_API_KEY", "synthetic-token")
+    monkeypatch.setattr(web_generation, "_callback_url", lambda key: None)
+    normalized_prompts = []
+
+    async def submit(model, frozen, *, callback_url, persist_input):
+        assert model == "happywan/video" and callback_url is None
+        await persist_input(frozen)
+        assert frozen["resolution"] == "720P" and frozen["duration"] == -1
+        normalized_prompts.append(frozen["prompt"])
+        if provider_outcome == "timeout":
+            raise TimeoutError("synthetic transport timeout")
+        return {"code": 200, "data": {"taskId": "kie-happywan-web-1"}}
+
+    transport = AsyncMock(side_effect=submit)
+    monkeypatch.setattr(happywan_transport, "submit_happywan", transport)
+    poll = AsyncMock(return_value={"taskId": "kie-happywan-web-1",
+                                  "model": "happywan/video", "state": "success",
+                                  "resultJson": json.dumps({"resultUrls": ["https://cdn.kie.ai/output.mp4"]})})
+    monkeypatch.setattr(web_generation.kie_market_service, "get_task_status", poll)
+    archive = AsyncMock(return_value="https://neuromixbot.com/uploads/web_results/test-output.mp4")
+    monkeypatch.setattr(web_media_delivery, "archive_web_result", archive)
+    inspector = AsyncMock(return_value=3.2)
+    monkeypatch.setattr(web_wan3, "inspect_web_wan_output", inspector)
+
+    identity = await web_auth._complete_identity(
+        SimpleNamespace(), "yandex", "happywan-worker-" + provider_outcome,
+        {"mode": "login", "source": None, "destination": "/login"},
+    )
+    cookie = identity.cookies["nm_web_session"].value
+    owner = await web_auth._session_account(SimpleNamespace(cookies={"nm_web_session": cookie}))
+    wallet = WalletService("live")
+    await wallet.apply(owner, "credit", "130", "happywan-worker-fixture-credit")
+    app = web.Application()
+    web_auth.setup_web_auth_routes(app, "/mini-app")
+    headers = {"Origin": "https://neuromixbot.com", "Cookie": "nm_web_session=" + cookie}
+    root = "/mini-app/api/web-auth/web-generation"
+    prompt = "Длинное описание " * 900
+    async with TestClient(TestServer(app)) as client:
+        body = _payload(duration=-1, prompt=prompt)
+        quote = await client.post(root + "/quote", json=body, headers=headers)
+        assert quote.status == 200 and (await quote.json())["price"] == "112.5000"
+        body["expected_price"] = "112.5000"
+        created = await client.post(root + "/create", json=body, headers=headers)
+        assert created.status == 202, await created.text()
+        task_id = (await created.json())["task_id"]
+        repeated = await client.post(root + "/create", json=body, headers=headers)
+        assert repeated.status == 200 and (await repeated.json())["task_id"] == task_id
+        assert (await wallet.snapshot(owner))["balance"]["reserved"] == "112.5000"
+
+        assert await web_generation.run_worker_tick() == [task_id]
+        async with db_backend.connect() as db:
+            await db.execute("UPDATE web_generation_tasks SET lease_until_epoch=0 WHERE task_id=?", (task_id,))
+            await db.commit()
+        assert await web_generation.run_worker_tick() == [task_id]
+        assert await web_generation.run_worker_tick() == []
+        transport.assert_awaited_once()
+        assert normalized_prompts == [prompt.strip()]
+        snapshot = await wallet.snapshot(owner)
+        assert snapshot["balance"]["reserved"] == "0.0000"
+        task_response = await client.get(root + "/task/" + task_id, headers=headers)
+        task = (await task_response.json())["task"]
+        history = await client.get(root + "/history", headers=headers)
+        assert (await history.json())["recent_tasks"][0]["task_id"] == task_id
+        if provider_outcome == "success":
+            poll.assert_awaited_once()
+            archive.assert_awaited_once()
+            inspector.assert_awaited_once()
+            assert task["status"] == "completed" and task["cost"] == "8.0000"
+            assert snapshot["balance"]["available"] == "122.0000"
+            assert sum(row["kind"] == "capture" for row in snapshot["entries"]) == 1
+        else:
+            poll.assert_not_awaited()
+            archive.assert_not_awaited()
+            inspector.assert_not_awaited()
+            assert task["status"] == "failed"
+            assert snapshot["balance"]["available"] == "130.0000"
+            assert not any(row["kind"] == "capture" for row in snapshot["entries"])
+        assert sum(row["kind"] == "release" for row in snapshot["entries"]) == 1
