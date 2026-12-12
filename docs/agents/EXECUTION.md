@@ -3839,6 +3839,10 @@ private references and browser-provided actor information fail closed.
 - RED actual bootstrap response succeeded but catalogue timing absent; GREEN 30 targeted tests passed (bootstrap query budget, creator tariff, task history), three pre-existing datetime.utcnow deprecation warnings. Test synthetic private URL and initData absent from timing logs. No real provider calls, payment or storage data changes. Full CI and production SHA/health/log verification required.
 - Skills refreshed: diagnosing-bugs, tdd, code-review; claw release guidance and anthropic skills current. No excluded project changes.
 
+## 2026-12-12 — FreeKassa #796
+
+On 2578842, both numeric attempts in the fresh four-order sample matched merchant, provider id, amount and currency, while two hosted checkouts had no matching provider rows. Keep the existing settlement conditions. Split empty responses by scan lane and actual lookup key, and include stable truncated order references for identity and verification exceptions requiring manual review. No raw order identifiers or provider responses are added to logs. Two cases failed before implementation. All 39 targeted tests passed. Verify counters after the protected release.
+
 ## 2026-12-02 — Start and Mini App critical-path latency (#534)
 
 - User reports slow `/start` and Mini App. Production #741 confirmed exact checkout and OCI SHA `53122da08710291abcd5d77a126834c6218292b1`, CI and deploy successful, healthy, 0 restarts, /health 200 in 114ms. Since 15:23:50 UTC: 121 slow bootstrap samples (median 4162.5ms, max 24505.1ms); 110 slow history samples (median total 2964.6ms, media 2400.6ms, DB 7.3ms); 386 all-update timing samples median 301.5ms/p95 18864ms, NOT specific to /start. Stage telemetry shows synchronous reference payloads max 3276ms and history dominant in 81 slow bootstrap samples. No proof all delay comes from these causes.
