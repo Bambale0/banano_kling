@@ -1,3 +1,8 @@
+## 2026-12-12 — Recover large image parser rejections (#817)
+
+- At 16:49:15 UTC a 21,387,890 byte image failed with missing_start_boundary above both JSON thresholds. Retain initial transport selection. Allow one JSON retry through 24 MiB for image_reference only on confirmed invalid_multipart 400.
+- Two red regressions, 55 Jest passes, TypeScript clean. Local aiohttp with synthetic 21,387,890 and 25,165,824 byte JPEG bodies verified 400 then 200 with a single save and unchanged bytes.
+
 ## 2026-12-12 — Keep trend cards available on S3 conflicts (#776)
 
 - One asset lookup per URL per response, fallback to original card when derivative storage fails. Privacy filtering stays downstream.
