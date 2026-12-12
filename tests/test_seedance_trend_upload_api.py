@@ -855,7 +855,8 @@ async def test_single_identity_sqlite_publication_and_repeat(
 
 
 @pytest.mark.asyncio
-async def test_upload_preserves_curated_clothes_at_replaceable_slot(uploaded_trend):
+@pytest.mark.parametrize("model", ["seedance_2", "seedance_2_5"])
+async def test_upload_preserves_curated_clothes_at_replaceable_slot(uploaded_trend, model):
     from bot.trend_visibility import public_trend_settings, sanitize_prompt_for_public
 
     body, request, create = uploaded_trend
@@ -864,7 +865,7 @@ async def test_upload_preserves_curated_clothes_at_replaceable_slot(uploaded_tre
     choice_path = Path("static/uploads/repeat-choices/" + "a" * 32 + ".jpg")
     choice_path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (640, 640), "blue").save(choice_path)
-    body.update(fixed_image_indices=[], replaceable_image_indices=[2],
+    body.update(model=model, fixed_image_indices=[], replaceable_image_indices=[2],
                 image_choice_fields=[{"key": "outfit", "label": "Одежда",
                                       "image_slot_index": 2, "image_choices": [choice],
                                       "allow_custom_image": True}])
@@ -875,8 +876,9 @@ async def test_upload_preserves_curated_clothes_at_replaceable_slot(uploaded_tre
         "media_type": "image", "position": 2, "label": "Одежда",
         "image_choices": [choice], "allow_custom_image": True,
     }
-    assert public_trend_settings({"model": "seedance_2", "generation_settings": settings})["reference_slots"][1] == settings["reference_slots"][1]
-    card = {"model": "seedance_2", "generation_settings": settings, "tags": ["trend"]}
+    assert settings["model"] == model
+    assert public_trend_settings({"model": model, "generation_settings": settings})["reference_slots"][1] == settings["reference_slots"][1]
+    card = {"model": model, "generation_settings": settings, "tags": ["trend"]}
     first = sanitize_prompt_for_public(card)
     assert sanitize_prompt_for_public(first)["generation_settings"]["reference_slots"] == first["generation_settings"]["reference_slots"]
 
