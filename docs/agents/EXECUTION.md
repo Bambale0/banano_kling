@@ -3889,3 +3889,7 @@ Add per-draft rich (inside post) or inline (full-width below post) layout to the
 ## 2026-12-12 — One-tap Telegram feed share
 
 Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct Telegram share URL using the current card, authenticated viewer attribution and standard caption. No additional bot message for newly rendered cards; existing callbacks retained for old keyboards. Native Telegram URL buttons do not emit bot callbacks, so the existing share-click counter cannot record this direct action; do not count card impressions as shares. Rename channel layout choices to «В посте» and «Кнопка под постом». Preserve all existing channel confirmation and permission checks. No schema, pricing or payment changes.
+
+## 2026-12-12 — Preserve repeat button on Telegram photo shares
+
+Base b53ff51f (#836). A t.me/share/url produces plain text only, not a media post with inline/rich button. Restore the channel publisher as the primary photo-feed share action, explicitly label separate URL sharing as without a button, and route existing bfshare callbacks for public images through the publisher. Keep publication access, permissions, caption, layout, referral attribution and confirmation checks. Already delivered native URL keyboards cannot be altered by this change; reopen the feed to receive new markup. No live client channel sends or payment changes.

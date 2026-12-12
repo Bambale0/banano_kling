@@ -317,7 +317,7 @@ async def offer_feed_photo_share(callback: types.CallbackQuery):
         await callback.answer()
         return
     message = callback.message
-    generation_id = str(callback.data).removeprefix("tpf_")
+    generation_id = str(callback.data).removeprefix("tpf_").removeprefix("bfshare:")
     card = await _public_photo(generation_id) if generation_id.isdecimal() else None
     if not card or not message.photo or message.media_group_id:
         await callback.answer("Откройте доступное фото в ленте.", show_alert=True)

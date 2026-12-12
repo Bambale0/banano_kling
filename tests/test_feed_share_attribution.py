@@ -188,7 +188,9 @@ async def test_bot_copy_button_uses_viewer_even_with_shared_card():
         copied = [button.copy_text.text for row in markup.inline_keyboard for button in row if button.copy_text]
         assert copied == [f"https://t.me/test_bot?start=feed_{card['id']}_ref_{viewer.referral_code}"]
         assert card["author_referral_code"] == author.referral_code
-        share = next(b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram")
+        share = next(b for row in markup.inline_keyboard for b in row if b.text == "Отправить ссылку (без кнопки)")
+        post = next(b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram")
+        assert post.callback_data == f"tpf_{card['id']}" and post.url is None
         assert share.callback_data is None
         parsed = urlparse(share.url)
         assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "t.me", "/share/url")
@@ -356,7 +358,7 @@ async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(m
 
     async def direct_buttons(item, viewer):
         markup = await common._build_feed_keyboard(card=item, viewer_telegram_id=viewer, **kwargs)
-        return [b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram"]
+        return [b for row in markup.inline_keyboard for b in row if b.text == "Отправить ссылку (без кнопки)"]
 
     buttons = await direct_buttons({**card, "publication_scope": "feed"}, 82002)
     assert len(buttons) == 1
