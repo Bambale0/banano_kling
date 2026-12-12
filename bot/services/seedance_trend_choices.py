@@ -14,7 +14,7 @@ def attach_image_choices(settings: dict[str, Any], recipe: Any, raw_fields: Any)
     if raw_fields in (None, []):
         return
     if not isinstance(raw_fields, list):
-        raise ValueError("Некорректные варианты фото")
+        raise TypeError("Некорректные варианты фото")
     fields = normalize_repeat_fields(raw_fields, prompt=recipe.prompt)
     by_source = {
         slot.source_position: slot.position
@@ -45,7 +45,7 @@ def catalog_choice_urls(settings: Mapping[str, Any], inputs: Sequence[Mapping[st
     all_urls: set[str] = set()
     for slot in settings.get("reference_slots") or []:
         if not isinstance(slot, Mapping):
-            raise ValueError("Некорректный слот референса")
+            raise ValueError("Некорректный слот референса")  # noqa: TRY004 - trend validation error contract
         options = public_slot_choices(slot)
         if options:
             urls = {option["image_url"] for option in options["image_choices"]}
