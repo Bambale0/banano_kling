@@ -85,7 +85,7 @@ async def owned_reference_urls(
 
 
 async def owned_reference_media(
-    account_id: str, reference_ids: list[str], *, kind: str,
+    account_id: str, reference_ids: list[str], *, kind: str, include_path: bool = False,
 ) -> list:
     """Inspect DB-owned S3 objects, never provider URLs supplied by a browser.
 
@@ -140,7 +140,7 @@ async def owned_reference_media(
         if await asyncio.to_thread(digest_file) != stored_digest:
             raise ValueError("Owned media SHA256 no longer matches S3 object")
         inspected: MediaInfo = await probe.probe_file(local, kind=kind)
-        result.append(replace(inspected, url=url, sha256=stored_digest, path=None))
+        result.append(replace(inspected, url=url, sha256=stored_digest, path=str(local) if include_path else None))
     return result
 
 

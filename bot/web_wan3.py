@@ -134,7 +134,8 @@ def settled_wan_cost(payload: dict, output_seconds: float, reserved: str) -> str
 
 
 async def inspect_web_wan_output(
-    task_id: str, asset_key: str, durable_url: str,
+    task_id: str, asset_key: str, durable_url: str, *,
+    min_seconds: float = 1, max_seconds: float = 30,
 ) -> float:
     """ffprobe only our own persisted task-specific S3 video; no remote URLs."""
     from bot.services.media_storage import materialize_upload
@@ -181,7 +182,7 @@ async def inspect_web_wan_output(
             seconds = float(fmt.get("duration"))
         except (TypeError, ValueError) as exc:
             raise ValueError("Wan3 result has no measurable duration") from exc
-        if not math.isfinite(seconds) or not 1 <= seconds <= 30:
+        if not math.isfinite(seconds) or not min_seconds <= seconds <= max_seconds:
             raise ValueError("Wan3 result duration exceeds validated bounds")
         return seconds
 
