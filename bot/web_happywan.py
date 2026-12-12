@@ -93,9 +93,8 @@ def normalize(body, request_key):
     if scenario in {"edit", "extend"} and len(videos) != 1:
         raise ValueError("HappyWan editing requires one source video")
     expected = body.get("expected_price")
-    if expected is not None:
-        if not isinstance(expected, str) or amount_units(expected) <= 0:
-            raise ValueError("Invalid expected HappyWan price")
+    if expected is not None and (not isinstance(expected, str) or amount_units(expected) <= 0):
+        raise ValueError("Invalid expected HappyWan price")
     normalized = {
         "model": MODEL, "media_type": "video", "request_key": request_key,
         "prompt": prompt.strip(),
