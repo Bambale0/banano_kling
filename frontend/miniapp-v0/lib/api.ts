@@ -759,6 +759,8 @@ function fileToBase64(file: File, signal?: AbortSignal): Promise<string> {
 }
 
 const TELEGRAM_JSON_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+// Only after a definitive parser rejection. Limit the base64 data to 32 MiB.
+const REJECTED_IMAGE_JSON_MAX_BYTES = 24 * 1024 * 1024
 const IOS_IMAGE_REFERENCE_JSON_MAX_BYTES = 20 * 1024 * 1024
 const IOS_TREND_PREVIEW_JSON_MAX_BYTES = 50 * 1024 * 1024
 
@@ -922,6 +924,10 @@ async function uploadFileAttempt(
     }
   }
 
+  const rejectedBodyLimit = fileKind === 'image_reference'
+    ? REJECTED_IMAGE_JSON_MAX_BYTES
+    : TELEGRAM_JSON_UPLOAD_MAX_BYTES
+
   // Remember only a confirmed multipart rejection followed by a successful JSON upload.
   async function recoverUpload(rejectedMultipart: boolean) {
     const data = await uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
@@ -946,7 +952,8 @@ async function uploadFileAttempt(
     try {
       data = await uploadFileWithXhr(formData, uploadLogPayload, startedAt)
     } catch (error) {
-      if (!(error instanceof UploadTransportError) || normalizedFile.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
+      const retryLimit = error instanceof MultipartRejectedError ? rejectedBodyLimit : TELEGRAM_JSON_UPLOAD_MAX_BYTES
+      if (!(error instanceof UploadTransportError) || normalizedFile.size > retryLimit) {
         throw error
       }
       data = await recoverUpload(error instanceof MultipartRejectedError)
@@ -1000,7 +1007,7 @@ async function uploadFileAttempt(
       response.status !== 400 ||
       !(error instanceof MiniAppApiError) ||
       error.code !== 'invalid_multipart' ||
-      normalizedFile.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES
+      normalizedFile.size > rejectedBodyLimit
     ) {
       throw error
     }
