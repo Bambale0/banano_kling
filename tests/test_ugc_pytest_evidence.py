@@ -36,4 +36,21 @@ def test_actual_pytest_session_evidence(tmp_path, body, expected, exit_code):
     )
     assert run.returncode == exit_code, run.stdout + run.stderr
     report = json.loads(destination.read_text())
-    assert report == {"sha": sha, "exit_code": exit_code, "results": [{"id": "test_case.py::test_case", "outcome": expected}]}
+    assert report == {"sha": sha, "exit_code": exit_code, "results": [{"id": "test_case.py::TestCases::test_case" if "class TestCases" in body else "test_case.py::test_case", "outcome": expected}]}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "exit_code"),
+    [
+        ("with self.subTest(case=1): self.assertTrue(True)\n        with self.subTest(case=2): self.assertTrue(True)", "passed", 0),
+        ("with self.subTest(case=1): self.assertTrue(False)", "not_passed", 1),
+        ("with self.subTest(case=1): self.skipTest('not executed')", "not_passed", 0),
+    ],
+)
+def test_unittest_subtests_evidence(tmp_path, body, expected, exit_code):
+    test_actual_pytest_session_evidence(
+        tmp_path,
+        "import unittest\nclass TestCases(unittest.TestCase):\n    def test_case(self):\n        " + body,
+        expected,
+        exit_code,
+    )
