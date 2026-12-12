@@ -277,7 +277,7 @@ export function TaskDetailPanel() {
     const target = publicationScope === 'profile' ? 'свой профиль' : 'ленту и свой профиль'
     if (!isPublished && !confirmPublication(target)) return
     const repeatFieldsForPublication = repeatUserFields.map((field) =>
-      field.image_choices?.length ? { ...field, original_value: '' } : field
+      field.image_choices?.length ? { ...field, original_value: '', choices: [] } : field
     )
     setPublishBusy(true)
     try {
