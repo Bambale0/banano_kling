@@ -1,4 +1,4 @@
-"""Share published photos and videos from the feed only, with an editable private draft."""
+"""Share published photos and videos from the feed or their owner’s profile, with an editable private draft."""
 
 import json
 import logging
@@ -15,7 +15,11 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 
-from bot.database import get_feed_generation_card, get_or_create_user
+from bot.database import (
+    get_feed_generation_card,
+    get_or_create_user,
+    get_profile_generation_card,
+)
 from bot.miniapp_links import remix_link
 from bot.services.feed_share_caption import (
     DEFAULT_CAPTION,
@@ -29,7 +33,7 @@ router = Router(name="telegram_photo_channel_share")
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
 CAPTION = DEFAULT_CAPTION
-EXPIRED = "Черновик истёк. Откройте публикацию в ленте и попробуйте ещё раз."
+EXPIRED = "Черновик истёк. Откройте публикацию в ленте или профиле и попробуйте ещё раз."
 NEED_RIGHTS = "Вы и бот должны иметь право публиковать в этом канале. Добавьте бота администратором с правом «Публикация сообщений» и выберите канал заново."
 
 
@@ -94,6 +98,7 @@ async def _publishable_channel(bot, owner_id: int, channel_id: int):
 
 async def offer_channel_picker(
     message, owner_id: int, generation_id: int, file_id: str, *, media_kind: str = "photo",
+    profile_owner_user_id: int | None = None,
 ) -> bool:
     request_id = 1 + secrets.randbelow(2**31 - 1)
     if not await redis_service.set(
@@ -101,6 +106,7 @@ async def offer_channel_picker(
         json.dumps({
             "generation_id": generation_id, "file_id": file_id, "feed": True,
             "caption": await get_share_caption(), "media_kind": media_kind,
+            "profile_owner_user_id": profile_owner_user_id,
         }),
         ttl_seconds=TTL_SECONDS,
     ):
@@ -201,7 +207,7 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         return
     card = await _live_draft_card(draft)
     if not card:
-        await callback.answer("Работа больше не доступна в ленте.", show_alert=True)
+        await callback.answer("Работа больше не доступна для публикации.", show_alert=True)
         return
     me = await callback.bot.get_me()
     sharer = await get_or_create_user(owner_id)
@@ -273,8 +279,26 @@ async def _public_shareable_media(generation_id):
     return None
 
 
+async def _own_profile_shareable_media(generation_id, owner_user_id):
+    card = await get_profile_generation_card(generation_id, viewer_user_id=owner_user_id)
+    if (
+        card and card.get("is_mine") and card.get("is_profile_visible")
+        and card.get("publication_scope") in {"profile", "feed"}
+        and card.get("gen_type") in {"image", "video"} and not card.get("feed_blurred")
+    ):
+        from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+        if not model_hidden_in_ui(card.get("model")):
+            return card
+    return None
+
+
 async def _live_draft_card(draft):
-    card = await _public_shareable_media(draft["generation_id"])
+    owner_id = draft.get("profile_owner_user_id")
+    card = (
+        await _own_profile_shareable_media(draft["generation_id"], owner_id)
+        if owner_id else await _public_shareable_media(draft["generation_id"])
+    )
     if not card:
         return None
     expected = "video" if draft.get("media_kind") == "video" else "image"
@@ -339,24 +363,33 @@ async def select_photo_layout(callback: types.CallbackQuery):
     await _preview(callback.message, draft, new_token)
 
 
-@router.callback_query(F.data.startswith("tpf_"))
+@router.callback_query(F.data.startswith("tpf_") | F.data.startswith("tpfp_"))
 async def offer_feed_photo_share(callback: types.CallbackQuery):
     if not _private_bot_callback(callback):
         await callback.answer()
         return
     message = callback.message
-    generation_id = str(callback.data).removeprefix("tpf_").removeprefix("bfshare:")
-    card = await _public_shareable_media(generation_id) if generation_id.isdecimal() else None
+    data = str(callback.data)
+    generation_id = data.removeprefix("tpfp_").removeprefix("tpf_").removeprefix("bfshare:")
+    card, profile_owner_user_id = None, None
+    if generation_id.isascii() and generation_id.isdecimal():
+        if data.startswith("tpfp_"):
+            owner = await get_or_create_user(callback.from_user.id)
+            profile_owner_user_id = owner.id
+            card = await _own_profile_shareable_media(generation_id, profile_owner_user_id)
+        else:
+            card = await _public_shareable_media(generation_id)
     if not card or message.media_group_id:
-        await callback.answer("Откройте доступное фото или видео в ленте.", show_alert=True)
+        await callback.answer("Откройте доступное фото или видео в ленте или своём профиле.", show_alert=True)
         return
     media_kind = "video" if card["gen_type"] == "video" else "photo"
     media = message.video if media_kind == "video" else (message.photo or [None])[-1]
     if media is None:
-        await callback.answer("Откройте сам файл в ленте. Предпросмотр без видео нельзя опубликовать как видео.", show_alert=True)
+        await callback.answer("Откройте сам файл. Предпросмотр без видео нельзя опубликовать как видео.", show_alert=True)
         return
     if not await offer_channel_picker(
         message, callback.from_user.id, card["id"], media.file_id, media_kind=media_kind,
+        profile_owner_user_id=profile_owner_user_id,
     ):
         await callback.answer("Не удалось подготовить публикацию.", show_alert=True)
         return

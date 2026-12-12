@@ -2625,7 +2625,20 @@ async def _build_feed_keyboard(
             ]
         )
 
-    if gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
+    if (
+        profile_code and gen_id and viewer_telegram_id and viewer_telegram_id > 0
+        and card.get("is_mine") and card.get("publication_scope") in {"profile", "feed"}
+        and gen_type in {"image", "video"} and not model_hidden_in_ui(card.get("model"))
+    ):
+        from bot.miniapp_links import telegram_repeat_share_url
+
+        if not card.get("feed_blurred"):
+            rows.append([types.InlineKeyboardButton(text="Поделиться постом с кнопкой", callback_data=f"tpfp_{gen_id}")])
+        if username:
+            url = telegram_repeat_share_url(username, gen_id, sharer_referral_code)
+            if url:
+                rows.append([types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url)])
+    elif gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
         # Native share URLs send only text. Media posts must go through the
         # channel publisher to retain the selected repeat-button layout.
         if gen_type in {"image", "video"} and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
@@ -2913,11 +2926,16 @@ async def _render_feed_carousel(
         return
     except Exception as e:
         logger.warning("Cannot send feed photo via remote URL, trying placeholder: %s", e)
+        # A placeholder must not be forwarded as the owner's actual profile photo.
+        placeholder_markup = types.InlineKeyboardMarkup(inline_keyboard=[
+            row for row in markup.inline_keyboard
+            if not any((button.callback_data or "").startswith("tpfp_") for button in row)
+        ])
         try:
             await message.answer_photo(
                 photo=_feed_placeholder_photo(),
                 caption=caption,
-                reply_markup=markup,
+                reply_markup=placeholder_markup,
                 parse_mode="HTML",
                 has_spoiler=is_blurred_photo,
             )
