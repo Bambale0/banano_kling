@@ -3877,3 +3877,11 @@ Production revision 085eb053 logged two terminal missing Russian prompt failures
 ## 2026-12-12 — #817, #798 and #795 acceptance
 
 Rebased onto 2578842. All 83 multipart parser failures in the 12-hour sample recovered via JSON under the original upload ID. Two red regression cases reproduced unnecessary repeated multipart attempts. Prefer JSON for subsequent eligible uploads of the same kind in that browser session only after confirmed parser rejection and successful fallback. Log bounded validation reasons on Wan completion and cover expired Telegram launch recovery. Local TypeScript, 64 Jest tests, API redaction fixtures and Qwen retry tests passed. Verify production SHA and upload outcomes after deployment.
+
+## 2026-12-12 — Public feed share captions
+
+Baseline 082251f0. Retire private result sharing and stale callbacks; use public feed access checks at draft creation, selection and send. Reuse public remix deep links and sharer attribution; no new private repeat tokens, no payment or schema changes. Runtime caption in bot_settings with admin audit; isolated per-user rich post drafts and Mini App text. TDD: four initial failures reproduced; protected CI and production SHA verification required.
+
+## 2026-12-12 — Channel repeat button layouts
+
+Add per-draft rich (inside post) or inline (full-width below post) layout to the public-feed sharing flow. Reuse identical repeat URL and caption; rotate confirmation token under the shared atomic claim when changing layouts. Telegram channel discussion configuration remains unchanged. Test both API methods, rights revocation, withdrawn publication and uncertain/rejected sends. No live client channel posts used.

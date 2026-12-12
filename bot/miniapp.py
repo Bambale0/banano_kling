@@ -5193,6 +5193,8 @@ async def miniapp_feed_share(request: web.Request) -> web.Response:
                 if me.username and is_image_feed_item
                 else post_link
             )
+        from bot.services.feed_share_caption import get_share_caption
+
         logger.info("Feed share link issued by %s for feed %s", telegram_id, card["id"])
         preferred_link = repeat_link if is_image_feed_item else post_link
         return await creator_tariff_display.priced_feed_response(
@@ -5200,6 +5202,7 @@ async def miniapp_feed_share(request: web.Request) -> web.Response:
                 "ok": True,
                 "feed_item": card,
                 "link": preferred_link,
+                "share_caption": await get_share_caption() if not allow_profile else "",
                 "bot_link": post_link,
                 "post_link": post_link,
                 "repeat_link": repeat_link,

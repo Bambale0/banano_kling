@@ -220,6 +220,8 @@ export function FeedTab() {
   useEffect(() => () => { repeatRequest.current += 1 }, [])
   const [error, setError] = useState<string | null>(null)
   const [shareLink, setShareLink] = useState<string | null>(null)
+  const [shareCaption, setShareCaption] = useState("")
+  const [defaultShareCaption, setDefaultShareCaption] = useState("")
   const [copyStatus, setCopyStatus] = useState<'ready' | 'copying' | 'copied' | 'manual' | null>(null)
   const shareInput = useRef<HTMLInputElement | null>(null)
   const shareRecovery = useRef<HTMLElement | null>(null)
@@ -441,11 +443,13 @@ export function FeedTab() {
     setCopyStatus(null)
     setBusyId(item.id)
     try {
-      const { item: updated, link } = await shareFeedItem(item.id)
+      const { item: updated, link, shareCaption: caption } = await shareFeedItem(item.id)
       if (request !== shareRequest.current) return
       if (!link?.trim()) throw new Error('Ссылка пока недоступна')
       setItems((prev) => prev.map((feedItem) => (feedItem.id === updated.id ? updated : feedItem)))
       // Keep the server-owned deep/referral URL unchanged for manual recovery.
+      setShareCaption(caption || "")
+      setDefaultShareCaption(caption || "")
       setShareLink(link)
       // A server request has already consumed the iOS WebView tap activation.
       // Offer a fresh, immediate button gesture instead of a doomed auto-copy.
@@ -693,6 +697,18 @@ export function FeedTab() {
             onFocus={(event) => event.currentTarget.select()}
             className="block w-full min-w-0 select-text rounded-lg border border-border bg-background p-2 text-base"
           />
+          {currentAccountPlatform() !== 'vk' && (
+            <div className="space-y-2">
+              <label htmlFor="feed-share-caption" className="text-sm">Текст публикации</label>
+              <textarea id="feed-share-caption" value={shareCaption} maxLength={500}
+                onChange={(event) => setShareCaption(event.target.value)} rows={4}
+                className="block w-full rounded-lg border border-border bg-background p-2 text-base" />
+              <Button type="button" variant="outline" onClick={() => setShareCaption(defaultShareCaption)}>Вернуть стандартный текст</Button>
+              <Button type="button" variant="outline" onClick={() => {
+                void copyTextToClipboard([shareCaption.trim(), shareLink].filter(Boolean).join('\n\n')).catch(() => setError('Не удалось скопировать текст.'))
+              }}>Скопировать текст и ссылку</Button>
+            </div>
+          )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {isNavigableShareLink(shareLink) && (
               <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto">
@@ -709,15 +725,15 @@ export function FeedTab() {
                 </a>
               </Button>
             )}
-            {platformForwardLink(shareLink, currentAccountPlatform()) && (
+            {platformForwardLink(shareLink, currentAccountPlatform(), shareCaption) && (
               <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto">
                 <a
-                  href={platformForwardLink(shareLink, currentAccountPlatform())!}
+                  href={platformForwardLink(shareLink, currentAccountPlatform(), shareCaption)!}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(event) => {
                     if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-                      && tryOpenTelegramShareLink(platformForwardLink(shareLink, currentAccountPlatform())!)) event.preventDefault()
+                      && tryOpenTelegramShareLink(platformForwardLink(shareLink, currentAccountPlatform(), shareCaption)!)) event.preventDefault()
                   }}
                 >
                   {currentAccountPlatform() === 'vk' ? 'Поделиться в ВК' : 'Поделиться в Telegram'}
@@ -745,7 +761,7 @@ export function FeedTab() {
                   // Invoke the native sheet directly in this click, not after
                   // an awaited clipboard rejection (which loses activation).
                   // A completed share is NOT proof of clipboard success.
-                  void navigator.share({ url: shareLink }).catch(() => {
+                  void navigator.share({ url: shareLink, ...(shareCaption ? { text: shareCaption } : {}) }).catch(() => {
                     setCopyStatus('manual')
                   })
                 }}

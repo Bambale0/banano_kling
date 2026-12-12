@@ -212,6 +212,7 @@ def get_admin_keyboard(subscription_required: bool | None = None):
     builder.button(text=subscription_label, callback_data="admin_required_subscription_toggle")
     builder.button(text="🎄 Новогоднее оформление", callback_data="admin_christmas")
     builder.button(text=f"🎞 Видео → prompt • {_video_prompt_price_label()}🍌", callback_data="video_to_prompt")
+    builder.button(text="✏️ Текст публикаций", callback_data="admin_share_caption")
     builder.button(text="⚙️ Рассылка", callback_data="admin_broadcast")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     if config.mini_app_url:
@@ -1033,11 +1034,6 @@ def get_image_result_keyboard(
         builder.button(text="🗑 Убрать из промптов" if is_prompt_library else "📚 В промпты", callback_data=f"promptrm_{task_id}" if is_prompt_library else f"promptsave_{task_id}")
         builder.button(text="🆕 Новый промпт", callback_data=f"retry_prompt_image_{task_id}")
         builder.button(text="🔁 Повторить", callback_data=f"repeat_result_{task_id}")
-        if telegram_photo_model and len(f"tps_{task_id}".encode()) <= 64:
-            from bot.services.telegram_photo_share import repeat_model
-
-            if repeat_model(telegram_photo_model):
-                builder.button(text="Поделиться в Telegram", callback_data=f"tps_{task_id}")
     builder.button(text="🏠 Главное меню", callback_data="back_main")
     builder.adjust(1, 2, 2, 2, 2, 1)
     return builder.as_markup()
