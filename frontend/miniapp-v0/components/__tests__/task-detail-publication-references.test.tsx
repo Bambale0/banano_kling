@@ -76,6 +76,31 @@ describe('TaskDetailPanel publication references', () => {
     } as unknown as ReturnType<typeof useApp>)
   })
 
+  it.each(['profile', 'feed'] as const)('offers link-only sharing after publication to %s', async (scope) => {
+    const context = mockedUseApp.getMockImplementation()!()
+    const deepLink = 'https://t.me/Neuromixx_bot?startapp=remix_55_ref_AUTHOR'
+    const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(deepLink)
+    const published = await mockedPublish.getMockImplementation()!('seedance-task')
+    mockedPublish.mockResolvedValue({
+      ...published,
+      publication_scope: scope,
+      publication_link: 'https://t.me/Neuromixx_bot?startapp=feed_55',
+      repeat_share_url: shareUrl,
+    })
+    function Harness() {
+      const [detail, setDetail] = useState<TaskDetail>(context.taskDetail!)
+      mockedUseApp.mockReturnValue({
+        ...context, taskDetail: detail, updateTask: (_id, patch) => setDetail(old => ({ ...old, ...patch })),
+      } as ReturnType<typeof useApp>)
+      return <TaskDetailPanel />
+    }
+    render(<Harness />)
+    expect(screen.queryByRole('link', { name: 'Отправить ссылку (без кнопки)' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
+    expect(await screen.findByRole('link', { name: 'Отправить ссылку (без кнопки)' })).toHaveAttribute('href', shareUrl)
+  })
+
   it('HappyWan publishes an expressly uploaded variant without opting the original photos in', async () => {
     const context = mockedUseApp.getMockImplementation()!()
     mockedUseApp.mockReturnValue({ ...context, taskDetail: {

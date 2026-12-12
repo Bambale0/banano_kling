@@ -39,6 +39,7 @@ async def sharing_client(monkeypatch):
         send_message=AsyncMock(),
     )
     app.router.add_post("/mini-app/api/feed/share", miniapp.miniapp_feed_share)
+    app.router.add_post("/mini-app/api/feed/item", miniapp.miniapp_feed_item)
     app.router.add_get("/api/v1/feed/{gen_id}/link", miniapp.miniapp_feed_share)
     async with TestClient(TestServer(app)) as client:
         yield client
@@ -369,3 +370,20 @@ async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(m
     assert not await direct_buttons({**card, "publication_scope": "profile"}, 82002)
     assert not await direct_buttons({**card, "publication_scope": "hidden"}, 82002)
     assert not await direct_buttons({**card, "publication_scope": "feed"}, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_profile_repeat_without_media_keeps_hidden_recipe_private(sharing_client, kind):
+    from bot.handlers.publication_scope_compat import share_to_profile
+
+    author, card = await published_card(kind)
+    await share_to_profile("shared-feed-fixture", author.id, prompt_visible=False, references_visible=False)
+    payload = {"init_data": signed_init_data(82002), "gen_id": card["id"], "repeat_only": True}
+    response = await sharing_client.post("/mini-app/api/feed/item", json=payload)
+    assert response.status == 200
+    output = (await response.json())["feed_item"]
+    assert (output["id"], output["gen_type"], output["publication_scope"]) == (card["id"], kind, "profile")
+    assert output["result_url"] == "" and output["preview_url"] is None and output["result_urls"] == []
+    assert output["prompt"] == "" and output["prompt_hidden"] is True
+    assert "Private source recipe" not in json.dumps(output)

@@ -1240,7 +1240,7 @@ export async function fetchFeed(payload: {
   return { feed: response.feed, models: response.models || [] }
 }
 
-export async function fetchFeedItem(genId: number): Promise<FeedItem> {
+export async function fetchFeedItem(genId: number, repeatOnly = false): Promise<FeedItem> {
   const initData = getInitData()
   if (!initData) {
     throw new Error('Откройте mini app из Telegram и попробуйте снова.')
@@ -1248,6 +1248,7 @@ export async function fetchFeedItem(genId: number): Promise<FeedItem> {
   const response = await postJson<{ ok: true; feed_item: FeedItem }>('feed/item', {
     init_data: initData,
     gen_id: genId,
+    ...(repeatOnly ? { repeat_only: true } : {}),
   })
   return response.feed_item
 }

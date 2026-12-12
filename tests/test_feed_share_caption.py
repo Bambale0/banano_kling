@@ -104,7 +104,7 @@ async def test_edit_caption_is_private_and_consumes_previous_confirmation(monkey
     monkeypatch.setattr(channel.redis_service, "get", AsyncMock(side_effect=entries.get))
     monkeypatch.setattr(channel.redis_service, "set", put)
     monkeypatch.setattr(channel.redis_service, "delete", delete)
-    monkeypatch.setattr(channel, "_public_photo", AsyncMock(return_value={"id": 42}))
+    monkeypatch.setattr(channel, "_public_shareable_media", AsyncMock(return_value={"id": 42, "gen_type": "image"}))
     claim = AsyncMock(return_value=True)
     monkeypatch.setattr(sharing, "claim_photo_share_action", claim)
     reply = SimpleNamespace(message_id=9, from_user=SimpleNamespace(id=1))

@@ -361,6 +361,7 @@ export interface FeedItem {
   preview_url?: string | null
   result_urls: string[]
   publication_link?: string | null
+  repeat_share_url?: string | null
   media_unavailable?: boolean
   prompt?: string | null
   likes_count: number
