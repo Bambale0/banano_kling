@@ -1,14 +1,18 @@
 """Publish an owner's result to a Telegram channel only after a private preview."""
 
 import json
+import logging
 import secrets
 from uuid import uuid4
 
 from aiogram import F, Router, types
 from aiogram.exceptions import (
+    ClientDecodeError,
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNotFound,
+    TelegramRetryAfter,
 )
 
 from bot.miniapp_links import bot_start_link
@@ -21,6 +25,7 @@ from bot.services.telegram_photo_repeat_links import (
 )
 
 router = Router(name="telegram_photo_channel_share")
+logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
 CAPTION = (
     "🔖 ПОВТОРИ\n\n"
@@ -31,6 +36,23 @@ CAPTION = (
 )
 EXPIRED = "Черновик истёк. Нажмите «Поделиться в Telegram» под готовым фото ещё раз."
 NEED_RIGHTS = "Вы и бот должны иметь право публиковать в этом канале. Добавьте бота администратором с правом «Публикация сообщений» и выберите канал заново."
+
+
+def _rich_photo_post(file_id: str, repeat_url: str) -> types.InputRichMessage:
+    headline, intro, instructions = CAPTION.split("\n\n")
+    return types.InputRichMessage(
+        blocks=[
+            types.InputRichBlockPhoto(photo=types.InputMediaPhoto(media=file_id)),
+            types.InputRichBlockParagraph(text=types.RichTextBold(text=headline)),
+            types.InputRichBlockParagraph(text=intro),
+            types.InputRichBlockParagraph(text=instructions),
+            types.InputRichBlockButtons(
+                align="center",
+                buttons=[types.RichMessageButton(text="💫 Повторить ↗", style="danger", url=repeat_url)],
+            ),
+        ],
+        skip_entity_detection=True,
+    )
 
 
 def _key(owner_id: int, step: str, token: int | str) -> str:
@@ -121,7 +143,7 @@ async def channel_selected(message: types.Message):
         await message.answer(EXPIRED, reply_markup=types.ReplyKeyboardRemove())
         return
     await message.answer(
-        f"Предпросмотр для канала «{channel.title}». Фото и кнопка уйдут одним постом только после подтверждения.",
+        f"Предпросмотр для канала «{channel.title}». В опубликованном посте кнопка «Повторить» будет внутри сообщения под подписью.",
         parse_mode=None,
         reply_markup=types.ReplyKeyboardRemove(),
     )
@@ -203,28 +225,34 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         return
     await callback.answer("Публикую фото")
     try:
-        await callback.bot.send_photo(
+        sent = await callback.bot.send_rich_message(
             chat_id=channel.id,
-            photo=draft["file_id"],
-            caption=CAPTION,
-            parse_mode=None,
-            reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-                types.InlineKeyboardButton(
-                    text="💫 Повторить ↗",
-                    style="danger",
-                    url=bot_start_link(me.username, START_PREFIX + repeat_token),
-                ),
-            ]]),
+            allow_paid_broadcast=False,
+            rich_message=_rich_photo_post(
+                draft["file_id"], bot_start_link(me.username, START_PREFIX + repeat_token),
+            ),
         )
-    except (TelegramBadRequest, TelegramForbiddenError):
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter) as exc:
+        logger.info("Rich photo publication rejected: %s", type(exc).__name__)
         await revoke_photo_repeat_link(repeat_token, owner_id)
-        await callback.message.answer("Telegram отклонил публикацию. Проверьте права бота и начните заново.")
+        if isinstance(exc, TelegramForbiddenError):
+            status = NEED_RIGHTS
+        elif isinstance(exc, TelegramRetryAfter):
+            status = "Telegram ограничил частоту публикаций. Подождите и начните заново."
+        else:
+            status = "Telegram отклонил пост. Кнопку вне поста вместо этого не отправляю."
+        await callback.message.answer(status)
         return
-    except (TelegramAPIError, OSError, TimeoutError):
+    except (TelegramAPIError, OSError, TimeoutError, ClientDecodeError) as exc:
         # A transport error may occur after Telegram accepted the post. Never retry.
+        logger.warning("Rich photo publication outcome unknown: %s", type(exc).__name__)
         status = "Telegram не подтвердил отправку. Сначала проверьте канал: пост мог появиться."
     else:
-        status = "Фото опубликовано. «Повторить» находится под подписью."
+        if sent.rich_message is None:
+            logger.warning("Telegram returned a channel post without rich content")
+            status = "Telegram принял пост, но не подтвердил формат кнопки. Проверьте канал."
+        else:
+            status = "Фото опубликовано. «Повторить» находится внутри поста под подписью."
     await callback.message.answer(
         status,
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
