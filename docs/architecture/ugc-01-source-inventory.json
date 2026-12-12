@@ -1,0 +1,368 @@
+{
+  "schema_version": 1,
+  "scope": "UGC-01 source inventory; incomplete; not runtime configuration and not a release gate",
+  "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+  "coverage_complete": false,
+  "source_inventory": {
+    "video_capability_keys": [
+      "v3_std",
+      "v3_pro",
+      "v3_4k",
+      "v26_pro",
+      "avatar_std",
+      "avatar_pro",
+      "motion_control_v26",
+      "motion_control_v30",
+      "glow",
+      "seedance_2",
+      "seedance_2_5",
+      "seedance_2_mini",
+      "seedance_2_fast",
+      "wan_3_prime",
+      "wan_3",
+      "grok_imagine",
+      "grok_imagine_v15",
+      "veo3",
+      "veo3_fast",
+      "veo3_lite",
+      "gemini_omni_video",
+      "gemini_omni_audio",
+      "gemini_omni_character"
+    ],
+    "video_aliases": {
+      "kling_v3": "v3_std",
+      "kling_3": "v3_pro",
+      "kling_3_pro": "v3_pro",
+      "kling_3_4k": "v3_4k",
+      "kling-3.0-4k": "v3_4k",
+      "motion_control": "motion_control_v26",
+      "kling-2.6/motion-control": "motion_control_v26",
+      "kling-3.0/motion-control": "motion_control_v30",
+      "seedance-2.0": "seedance_2",
+      "seedance_2.0": "seedance_2",
+      "bytedance/seedance-2": "seedance_2",
+      "seedance-2.5": "seedance_2_5",
+      "seedance_2.5": "seedance_2_5",
+      "bytedance/seedance-2-5": "seedance_2_5",
+      "seedance-2.0-mini": "seedance_2_mini",
+      "seedance_2.0_mini": "seedance_2_mini",
+      "seedance-2.0-fast": "seedance_2_fast",
+      "seedance_2.0_fast": "seedance_2_fast",
+      "gemini_omni": "gemini_omni_video",
+      "wan/3-0-video": "wan_3",
+      "wan3": "wan_3",
+      "wan/3-0-video-prime": "wan_3_prime",
+      "wan-3.0-video-prime": "wan_3_prime",
+      "wan_3.0_video_prime": "wan_3_prime",
+      "wan3_prime": "wan_3_prime",
+      "wan3-video-prime": "wan_3_prime"
+    },
+    "static_image_catalog_ids": [
+      "nano-banana-2-lite",
+      "seedream_55",
+      "seedream_55_layers",
+      "seedream_5_pro",
+      "banana_pro",
+      "banana_2",
+      "banana_2_classic",
+      "seedream_edit",
+      "flux_pro",
+      "wan_27",
+      "grok_imagine_i2i"
+    ],
+    "static_video_catalog_ids": [
+      "v3_pro",
+      "v3_std",
+      "v26_pro",
+      "grok_imagine",
+      "grok_imagine_v15",
+      "seedance_2",
+      "wan_3_prime",
+      "wan_3",
+      "gemini_omni",
+      "veo3_fast",
+      "motion_control_v26",
+      "motion_control_v30",
+      "avatar_std",
+      "avatar_pro"
+    ],
+    "happywan_provider_ids": {
+      "happywan": "happywan/video",
+      "happywan_prime": "happywan/video-prime"
+    },
+    "dynamic_catalog_sources": [
+      "bot/model_catalog_service.py::native_model_metadata",
+      "bot/model_catalog_service.py::public_browser_catalog",
+      "bot/miniapp.py::available_image_models",
+      "bot/services/happywan_preview.py::happywan_catalog_entries",
+      "bot/handlers/seedance_25_public_release.py",
+      "bot/kling4_api.py"
+    ],
+    "runtime_availability": "UNKNOWN"
+  },
+  "source_blobs": {
+    "bot/model_capabilities.py": "141d6d0fe7d41df40d5b481670a44664a927a7bc",
+    "bot/miniapp.py": "fb89ccd4424c99c3a32a4371c575a26c755bd417",
+    "bot/services/happywan_settings.py": "e24a0691272b71391ed39bdfe048a4cb2496a4ca",
+    "tests/test_wan3_happywan_telegram_photo_choices.py": "506af9542e297924a190ae4a262245d9ece4aed9",
+    "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx": "ce6860987a18ffcb6dcc9fdd3230197379c03d3d",
+    "tests/test_wan3_manual_trends.py": "c70decbf497f01616959911fbae41b476b5f2725",
+    "tests/test_happywan_private_choice_publication.py": "16eeb5ab592c2540ef8d53385646d85e4344a9ca",
+    "tests/test_seedance_trend_admin_api.py": "b7f06311405dd800b895509f2129d50a7442b2bb",
+    "frontend/miniapp-v0/components/__tests__/seedance-trend-publisher.test.tsx": "fc8db3e1a45e08c75bcfa35614e9a40c6b427a87",
+    "tests/test_seedance_25_fullstack.py": "d8ad818fcf9db48aae5ba5352e0aa763c53ebce0"
+  },
+  "pilot_expectations": [
+    {
+      "scenario": "published curated photo repeat",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture"
+      ],
+      "model": "happywan",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "published curated photo repeat",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture"
+      ],
+      "model": "happywan_prime",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "published curated photo repeat",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan viewer selects a named photo option before a fresh quote and explicit launch"
+      ],
+      "model": "happywan",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "published curated photo repeat",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan viewer selects a named photo option before a fresh quote and explicit launch"
+      ],
+      "model": "happywan_prime",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "manual trend",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.create.curated_photo_choice",
+      "candidates": [
+        "tests/test_wan3_manual_trends.py::test_manual_happywan_catalog_replaces_only_second_photo_and_revokes",
+        "tests/test_happywan_private_choice_publication.py::test_choice_draft_owner_publish_and_revoke"
+      ],
+      "model": "happywan",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "manual trend",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.create.curated_photo_choice",
+      "candidates": [
+        "tests/test_wan3_manual_trends.py::test_manual_happywan_catalog_replaces_only_second_photo_and_revokes",
+        "tests/test_happywan_private_choice_publication.py::test_choice_draft_owner_publish_and_revoke"
+      ],
+      "model": "happywan_prime",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "repeat",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "generation.submit.no_duplicate",
+      "candidates": [
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation",
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch"
+      ],
+      "model": "happywan",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "repeat",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "generation.submit.no_duplicate",
+      "candidates": [
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation",
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch"
+      ],
+      "model": "happywan_prime",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "published personalized trend",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [],
+      "known_gap": "PR #839 open at snapshot; must reconcile and execute both model journeys before verification",
+      "model": "seedance_2",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "published personalized trend",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "trend.repeat.curated_photo_choice",
+      "candidates": [],
+      "known_gap": "PR #839 open at snapshot; must reconcile and execute both model journeys before verification",
+      "model": "seedance_2_5",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "manual/result trend",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.create.recipe_privacy",
+      "candidates": [
+        "tests/test_seedance_trend_admin_api.py::test_publish_seedance_trend_persists_recipe_and_returns_only_public_metadata",
+        "frontend/miniapp-v0/components/__tests__/seedance-trend-publisher.test.tsx::keeps fixed refs private when replacement is not enabled"
+      ],
+      "model": "seedance_2",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "manual/result trend",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.create.recipe_privacy",
+      "candidates": [
+        "tests/test_seedance_trend_admin_api.py::test_publish_seedance_trend_persists_recipe_and_returns_only_public_metadata",
+        "frontend/miniapp-v0/components/__tests__/seedance-trend-publisher.test.tsx::keeps fixed refs private when replacement is not enabled"
+      ],
+      "model": "seedance_2_5",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "generation",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "generation.delivery.recovery",
+      "candidates": [
+        "tests/test_seedance_25_fullstack.py::test_seedance25_completed_undelivered_result_is_retried",
+        "tests/test_seedance_25_fullstack.py::test_success_callbacks_share_one_delivery_claim"
+      ],
+      "model": "seedance_2_5",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    },
+    {
+      "scenario": "generation",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "generation.refund.once",
+      "candidates": [
+        "tests/test_seedance_25_fullstack.py::test_refund_and_watchdog_credit_only_once"
+      ],
+      "model": "seedance_2_5",
+      "expected": "supported",
+      "status": "UNKNOWN",
+      "evidence": {
+        "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
+        "execution": null
+      },
+      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+    }
+  ],
+  "unresolved": [
+    "Complete all model/scenario/surface/role coverage including Telegram, Mini App, independent Web/VK; dynamic/admin extensions and actual availability.",
+    "Confirm candidate tests exercise each exact model and scenario, collect/run without skips, retain CI artifacts.",
+    "Reconcile #839 and refresh baseline; #837/#838 merged at this snapshot; #838 CI/deploy in progress.",
+    "Obtain running SHA and production smoke via authorized read-only access.",
+    "Record routes, adapters, pricing authority, settlement, reference ACL, storage, delivery, publication, share/referral and old recipes for each row.",
+    "UGC-02 must compare independently reviewed expectations against trusted base and executed evidence, not this incomplete snapshot or current capability flags."
+  ]
+}

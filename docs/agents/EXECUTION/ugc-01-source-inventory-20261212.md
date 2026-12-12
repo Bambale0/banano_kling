@@ -1,0 +1,19 @@
+# UGC-01 execution ledger — source inventory (partial)
+
+Baseline: `8db30a2f4376643c4160af88d4c8564fd36c4a19` on `tanyapi`. Parent architectural proposal: #840 (draft). No changes to runtime, DB, billing, CI, feature flags or production.
+
+## Evidence and risk
+- Existing model authority: `bot/model_capabilities.py`, `bot/model_catalog_service.py`, native static lists in `bot/miniapp.py`, HappyWan configuration in `bot/services/happywan_settings.py`. Do not add a competing runtime registry. JSON snapshot is audit evidence only.
+- Static inventory extracted from pinned source: 23 video capability keys, 26 video aliases, 11 image catalogue IDs, 14 video catalogue IDs, 2 HappyWan identities. Counts overlap; not a count of public or operational models. Dynamic extensions and runtime settings still need explicit inspection.
+- Browser catalogue is read-only and its availability metadata is not wallet authorization. Keep Web/VK actor boundaries.
+- #837 and #838 merged; #839 remains open. Push CI and production reliable deployment for baseline were in progress when inspected. SentinelX docker ps failed with snap home configuration error; no running SHA or production smoke verified.
+- Candidate test paths and names in the JSON were checked against pinned source; no tests executed. All pilot rows remain UNKNOWN, with expected support from the architecture/product requirements, not inferred capability flags. No unsupported classification used to hide a gap.
+
+## Next slices
+1. Finish model/scenario/surface/role inventory and trace all journeys, including legacy recipes, exact quote/submit and delivery/ACL. Reconcile #839 and dynamic availability.
+2. Execute characterized public-seam tests in isolated fixtures; collect precise node IDs/results and browser artifacts, separate production observation from CI. Missing or skipped required tests remain blocking.
+3. UGC-02: implement independent base/head expectation validation and fail-closed executed-result verification; negative fixtures for removed HappyWan launch and Seedance clothing choice. Integrate with existing protected regression context only after complete baseline and review; no weakening of existing gates.
+4. No schema/API/UI/FSM, provider/payment, rollout or config changes in this slice. Rollback: discard this unmerged documentation branch. Production deploy is not requested by this slice.
+
+## Skills and verification
+Read global .agents AGENTS.md/router, test-driven-development and verification-before-completion; project AGENTS.md/README; Bambale0/skills tdd; inspected claw release-hardening and anthropics webapp-testing for later execution. Public seams already specified by UGC backlog. Static checks: extract literal IDs and aliases, ensure alias targets exist, verify candidate test names in pinned files. Full CI, browser, runtime and financial tests not run for this documentation slice. Do not mark UGC-01 or UGC-02 complete.
