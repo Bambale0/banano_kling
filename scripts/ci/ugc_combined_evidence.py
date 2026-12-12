@@ -20,7 +20,7 @@ def combine_evidence(backend, browser, expected_sha, expected_commands):
     seen = set()
     for row in rows:
         if not isinstance(row, dict):
-            raise ValueError("Invalid backend result")
+            raise TypeError("Invalid backend result")
         node, outcome = row.get("id"), row.get("outcome")
         if not isinstance(node, str) or not node.strip() or node.startswith("browser:") or node in seen or outcome not in ("passed", "not_passed"):
             raise ValueError("Invalid or duplicate backend result")

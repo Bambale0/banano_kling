@@ -73,3 +73,10 @@ def test_rejects_untrustworthy_or_partial_evidence(mutation):
         browser.insert(1, copy.deepcopy(browser[0]))
     with pytest.raises(ValueError):
         combine_evidence(backend, browser, SHA, commands)
+
+
+def test_invalid_backend_record_type_has_explicit_type_error():
+    backend, browser = reports()
+    backend['results'][0] = 'not a record'
+    with pytest.raises(TypeError, match='Invalid backend result'):
+        combine_evidence(backend, browser, SHA, COMMANDS)

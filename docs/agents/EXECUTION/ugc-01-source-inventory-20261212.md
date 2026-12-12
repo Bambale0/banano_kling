@@ -72,3 +72,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - Exact previous #842 head 6aeda97e / merge checkout 3ca77c896a158f26c2d8a7d60dca09a4e30b6263 passed all four mandatory CI gates in run 48997170785. Downloaded both ZIPs (backend 16626508795 and browser 16627960082), verified exact checkout SHA, ordered 18 commands and completion record. Local execution of exact combiner blobs (17 tests passed) combined 7044 records: 6694 passed, 350 not_passed, exit 0. No skipped or conservative false-negative record promoted to passed. Structural verification, not proof of independently protected provenance or complete matrix coverage.
 - Synchronize with tanyapi f7dcfa30a06b6c695330c1c25fe49299768f4df4 and integrate follow-up combiner and typed subtest accounting. No overlapping changed files with base; fresh CI required. #842 remains draft pending complete reviewed matrix and protected gate.
+
+## UGC-02 — fix Ruff TRY004 and refresh baseline
+
+- Exact CI 49000613439 failed at changed-line Ruff gate: scripts/ci/ugc_combined_evidence.py:23:13 TRY004. Changed invalid backend record type to TypeError; still fails closed. Local RED 1 failed / 17 passed, GREEN 18 passed; exact blob hashes checked. Local Ruff unavailable, fresh full CI required.
+- Sync with tanyapi 33279c697e0410bad202d252cca62a9b23f06f67, no overlapping changed files. Previous production f7dcfa30 verified at deploy run 48997582000 (healthy, exact Docker SHA, Mini App and landing HTTP 200). #846 previous full CI passed but strict protection requires refreshed base; sync separately. No production changes or gate bypass.
