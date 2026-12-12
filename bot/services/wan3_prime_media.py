@@ -56,11 +56,13 @@ class Wan3PrimeValidationError(ValueError):
         status: int = 400,
         code: str = "validation_error",
         details: dict[str, Any] | None = None,
+        diagnostic_reason: str | None = None,
     ):
         super().__init__(message)
         self.status = status
         self.code = code
         self.details = details or {}
+        self.diagnostic_reason = diagnostic_reason or code
 
 
 class MediaProbe(Protocol):
@@ -311,10 +313,10 @@ def _check_dimensions(info: MediaInfo, *, min_px: int, max_px: int) -> None:
     if info.width is None or info.height is None:
         return
     if not min_px <= int(info.width) <= max_px or not min_px <= int(info.height) <= max_px:
-        raise Wan3PrimeValidationError(f"{info.kind} dimensions must be {min_px}-{max_px}px")
+        raise Wan3PrimeValidationError(f"{info.kind} dimensions must be {min_px}-{max_px}px", diagnostic_reason="dimensions")
     ratio = max(info.width, info.height) / max(1, min(info.width, info.height))
     if ratio > 8:
-        raise Wan3PrimeValidationError(f"{info.kind} aspect ratio must be <= 8:1")
+        raise Wan3PrimeValidationError(f"{info.kind} aspect ratio must be <= 8:1", diagnostic_reason="aspect_ratio")
 
 
 def _check_size(info: MediaInfo, *, max_bytes: int) -> None:
@@ -324,10 +326,10 @@ def _check_size(info: MediaInfo, *, max_bytes: int) -> None:
 
 def _check_duration(info: MediaInfo, *, kind: str) -> float:
     if info.duration_seconds is None:
-        raise Wan3PrimeValidationError(f"{kind} duration must be measured server-side before launch")
+        raise Wan3PrimeValidationError(f"{kind} duration must be measured server-side before launch", diagnostic_reason="duration_missing")
     duration = float(info.duration_seconds)
     if not math.isfinite(duration) or not 1 <= duration <= MAX_REFERENCE_MEDIA_SECONDS:
-        raise Wan3PrimeValidationError(f"{kind} duration must be 1-15 seconds")
+        raise Wan3PrimeValidationError(f"{kind} duration must be 1-15 seconds", diagnostic_reason="duration_range")
     return duration
 
 

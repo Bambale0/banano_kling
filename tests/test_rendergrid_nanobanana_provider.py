@@ -360,3 +360,18 @@ def test_rendergrid_compresses_oversized_local_reference_without_changing_origin
     with Image.open(io.BytesIO(payload)) as compressed:
         assert compressed.size == (160, 80)
     assert reference.read_bytes() == original
+
+
+def test_oversized_second_reference_skips_4k_retry_and_generation():
+    provider = _provider("nano-banana-pro")
+    provider.client._upload_local_reference = AsyncMock(side_effect=[
+        "ok-id", RenderGridProviderError("File exceeds the maximum allowed size", status=400),
+    ])
+    provider.client._request = AsyncMock()
+    result = asyncio.run(provider.generate_image(
+        "Portrait", "1:1", "4K", ["https://cdn.example/a.jpg", "https://cdn.example/b.jpg"],
+    ))
+    assert result["error_code"] == "reference_too_large"
+    assert result["reference_position"] == 2
+    assert provider.client._upload_local_reference.await_count == 2
+    provider.client._request.assert_not_awaited()

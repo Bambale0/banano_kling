@@ -226,6 +226,11 @@ class PromptAnalyzerV2Service:
             except RuntimeError as exc:
                 if attempt:
                     raise
+                user_instruction += (
+                    f"\n\nThe previous response failed validation ({exc}). "
+                    "Regenerate the complete JSON object from the original input. "
+                    "Include non-empty strings for both prompt_ru and prompt_en."
+                )
                 logger.warning(
                     "Qwen prompt analyzer returned invalid output; retrying once: %s",
                     str(exc),
