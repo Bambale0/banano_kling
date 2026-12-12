@@ -19,7 +19,7 @@ def test_no_hidden_model_or_unmatched_attribution():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry_callback", ["tpf_456", "bfshare:456"])
+@pytest.mark.parametrize("entry_callback", ["tpf_456", "bfshare:456", "tpfp_456"])
 @pytest.mark.parametrize("media_kind", ["photo", "video"])
 @pytest.mark.parametrize("layout,outcome", [("rich", "sent"), ("rich", "rejected"), ("rich", "timeout"), ("rich", "without_rich_content"), ("inline", "sent"), ("inline", "rejected"), ("inline", "timeout")])
 async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only_after_confirmation(
@@ -36,7 +36,10 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     public = AsyncMock(return_value={"id": 456, "gen_type": "video" if is_video else "image",
                                     "model": "happywan" if is_video else "banana_2"})
     monkeypatch.setattr(channel_share, "get_feed_generation_card", public)
-    monkeypatch.setattr(channel_share, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="SHARER")))
+    profile_card = dict(public.return_value, publication_scope="profile", is_mine=True, is_profile_visible=True)
+    profile = AsyncMock(return_value=profile_card)
+    monkeypatch.setattr(channel_share, "get_profile_generation_card", profile)
+    monkeypatch.setattr(channel_share, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(id=42, referral_code="SHARER")))
     monkeypatch.setattr(channel_share, "get_share_caption", AsyncMock(return_value=channel_share.CAPTION))
 
     entries = {}
@@ -85,6 +88,9 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     other_sender = bot.send_photo if is_video else bot.send_video
     callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data=entry_callback, answer=AsyncMock())
     await channel_share.offer_feed_photo_share(callback)
+    if entry_callback.startswith("tpfp_"):
+        public.assert_not_awaited()
+        profile.assert_awaited_once_with("456", viewer_user_id=42)
     request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
     assert request.chat_is_channel and request.bot_is_member
     native_sender.assert_not_awaited()
@@ -143,16 +149,17 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     bot.send_rich_message.assert_not_awaited()
 
     bot.get_chat_member.return_value.can_post_messages = True
-    # Public scope is revalidated at the actual send, not just at preview.
-    original_card = public.return_value
-    public.return_value = None
+    # Publication scope and media kind are revalidated at the actual send.
+    source = profile if entry_callback.startswith("tpfp_") else public
+    original_card = source.return_value
+    source.return_value = None
     await channel_share.publish_photo_channel_post(confirm)
     bot.send_rich_message.assert_not_awaited()
-    public.return_value = {**original_card, "gen_type": "image" if is_video else "video"}
+    source.return_value = {**original_card, "gen_type": "image" if is_video else "video"}
     await channel_share.publish_photo_channel_post(confirm)
     native_sender.assert_not_awaited()
     bot.send_rich_message.assert_not_awaited()
-    public.return_value = original_card
+    source.return_value = original_card
     sender = native_sender if layout == "inline" else bot.send_rich_message
     if outcome == "rejected":
         sender.side_effect = TelegramBadRequest(methods.GetMe(), "mock rejection")
@@ -392,3 +399,51 @@ async def test_unpublished_foreign_result_is_not_billable_from_the_legacy_confir
     callback.answer.assert_awaited_once_with("Не удалось открыть повтор.", show_alert=True)
     debit.assert_not_awaited()
     submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes", [
+    {"is_mine": False}, {"is_profile_visible": False}, {"publication_scope": "private"},
+    {"feed_blurred": True}, {"model": "banana_3"}, {"gen_type": "audio"},
+])
+async def test_profile_channel_draft_rechecks_owner_and_current_visibility(monkeypatch, changes):
+    from bot.handlers import telegram_photo_channel_share as channel_share
+
+    card = {
+        "id": 456, "publication_scope": "profile", "is_profile_visible": True,
+        "is_mine": True, "gen_type": "image", "model": "banana_2", **changes,
+    }
+    get_card = AsyncMock(return_value=card)
+    monkeypatch.setattr(channel_share, "get_profile_generation_card", get_card)
+    assert await channel_share._live_draft_card({
+        "generation_id": 456, "media_kind": "photo", "profile_owner_user_id": 42,
+    }) is None
+    get_card.assert_awaited_once_with(456, viewer_user_id=42)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize("is_mine", [True, False])
+async def test_profile_card_has_reusable_share_actions_only_for_its_owner(monkeypatch, kind, is_mine):
+    from urllib.parse import parse_qs, urlparse
+
+    from bot.handlers import common
+
+    monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="FixtureBot"))
+    monkeypatch.setattr(common, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="OWNER")))
+    markup = await common._build_feed_keyboard(
+        bot=object(),
+        card={"id": 456, "gen_type": kind, "model": "banana_2", "publication_scope": "profile", "is_mine": is_mine},
+        index=0, total=1, photo_index=0, photos_count=1,
+        source_code="m", profile_code="OWNER", viewer_telegram_id=123,
+    )
+    buttons = {button.text: button for row in markup.inline_keyboard for button in row}
+    name = "Поделиться постом с кнопкой"
+    bare = "Отправить ссылку (без кнопки)"
+    if is_mine:
+        assert buttons[name].callback_data == "tpfp_456"
+        assert parse_qs(urlparse(buttons[bare].url).query) == {
+            "url": ["https://t.me/FixtureBot?startapp=remix_456_ref_OWNER"],
+        }
+    else:
+        assert name not in buttons and bare not in buttons
