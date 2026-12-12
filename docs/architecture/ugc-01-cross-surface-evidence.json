@@ -1,0 +1,489 @@
+{
+  "schema_version": 1,
+  "scope": "UGC-01 reviewed cross-surface partial evidence; not the independent approved gate manifest",
+  "source_baseline_sha": "26e658dc0510e8586f4d71231b515a4e314a31de",
+  "coverage_complete": false,
+  "source_blobs": {
+    "tests/test_unified_public_model_catalog.py": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+    "tests/test_video_reference_seconds_billing.py": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+    "tests/test_web_happywan.py": "edfba8d21ba7eba798c241adae131c46625b61b6",
+    "tests/test_vk451_feed_repeat.py": "c07ca0ef2820381e5d6328b5fc1bad6c182e4f0b",
+    "tests/test_wan3_manual_trends.py": "c70decbf497f01616959911fbae41b476b5f2725"
+  },
+  "historical_evidence": [
+    {
+      "model": "happywan",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "catalog.configured_public_visibility",
+      "expectation": "supported",
+      "node_id": "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+      "source_blob": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+      "evidence_scope": "Metadata with synthetic complete configured rates; no launch.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "surface": "web_readonly_catalog",
+      "role": "user",
+      "feature": "catalog.configured_public_visibility",
+      "expectation": "supported",
+      "node_id": "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+      "source_blob": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+      "evidence_scope": "Shared native read-only catalog; not independent paid Web launch.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.persist_private_recipe",
+      "expectation": "supported",
+      "node_id": "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan]",
+      "source_blob": "c70decbf497f01616959911fbae41b476b5f2725",
+      "evidence_scope": "Service integration with test storage and DB, viewer projection; no real provider.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan_prime",
+      "surface": "miniapp",
+      "role": "user",
+      "feature": "catalog.configured_public_visibility",
+      "expectation": "supported",
+      "node_id": "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+      "source_blob": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+      "evidence_scope": "Metadata with synthetic complete configured rates; no launch.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan_prime",
+      "surface": "web_readonly_catalog",
+      "role": "user",
+      "feature": "catalog.configured_public_visibility",
+      "expectation": "supported",
+      "node_id": "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+      "source_blob": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+      "evidence_scope": "Shared native read-only catalog; not independent paid Web launch.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan_prime",
+      "surface": "miniapp",
+      "role": "admin",
+      "feature": "trend.persist_private_recipe",
+      "expectation": "supported",
+      "node_id": "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan_prime]",
+      "source_blob": "c70decbf497f01616959911fbae41b476b5f2725",
+      "evidence_scope": "Service integration with test storage and DB, viewer projection; no real provider.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2_5",
+      "surface": "web_readonly_catalog",
+      "role": "user",
+      "feature": "catalog.public_metadata_without_generation",
+      "expectation": "supported",
+      "node_id": "tests/test_unified_public_model_catalog.py::test_public_catalog_resolves_public_seedance25_extension_from_real_registration",
+      "source_blob": "b49179c45d2dd5032096434c8cf06c6ad22f4137",
+      "evidence_scope": "Runtime registration simulated; read-only projection disables web generation.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2_5",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_5]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2_mini",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_mini]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2_fast",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_fast]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni_video",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[gemini_omni_video]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "glow",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.video_reference_measured_seconds",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[glow]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Pricing calculation only; not a balance debit.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.reject_unmeasured_reference",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Rejects missing measurement in pricing policy.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "seedance_2_5",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.reject_unmeasured_reference",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2_5]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Rejects missing measurement in pricing policy.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni_video",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "quote.reject_unmeasured_reference",
+      "expectation": "supported",
+      "node_id": "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[gemini_omni_video]",
+      "source_blob": "61f14db23a72b46f14207dc31eed96c59d2da10a",
+      "evidence_scope": "Rejects missing measurement in pricing policy.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "wan_3",
+      "surface": "shared_service",
+      "role": "admin",
+      "feature": "trend.private_recipe_and_replacement",
+      "expectation": "supported",
+      "node_id": "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3]",
+      "source_blob": "c70decbf497f01616959911fbae41b476b5f2725",
+      "evidence_scope": "Persisted private recipe, replacement, idempotency, retention and withdrawal with synthetic assets.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "wan_3_prime",
+      "surface": "shared_service",
+      "role": "admin",
+      "feature": "trend.private_recipe_and_replacement",
+      "expectation": "supported",
+      "node_id": "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3_prime]",
+      "source_blob": "c70decbf497f01616959911fbae41b476b5f2725",
+      "evidence_scope": "Persisted private recipe, replacement, idempotency, retention and withdrawal with synthetic assets.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "catalog.generation_enabled",
+      "expectation": "supported",
+      "node_id": "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
+      "source_blob": "edfba8d21ba7eba798c241adae131c46625b61b6",
+      "evidence_scope": "Separate web generation catalog with enabled test flag.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan_prime",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "catalog.excluded_from_generation",
+      "expectation": "unsupported",
+      "node_id": "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
+      "source_blob": "edfba8d21ba7eba798c241adae131c46625b61b6",
+      "evidence_scope": "Explicit negative expectation; does not assert live configuration.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "wallet.settle_once",
+      "expectation": "supported",
+      "node_id": "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[success]",
+      "source_blob": "edfba8d21ba7eba798c241adae131c46625b61b6",
+      "evidence_scope": "Test wallet/worker integration with mocked provider; no real charge.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "wallet.release_once",
+      "expectation": "supported",
+      "node_id": "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[timeout]",
+      "source_blob": "edfba8d21ba7eba798c241adae131c46625b61b6",
+      "evidence_scope": "Test wallet/worker integration with mocked provider; no real charge.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "nano_banana_pro",
+      "surface": "vk_native",
+      "role": "user",
+      "feature": "repeat.public_recipe_only",
+      "expectation": "supported",
+      "node_id": "tests/test_vk451_feed_repeat.py::test_only_explicitly_public_image_recipe_can_be_repeated",
+      "source_blob": "c07ca0ef2820381e5d6328b5fc1bad6c182e4f0b",
+      "evidence_scope": "VK model namespace, no inferred alias to Mini App banana_pro.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "nano_banana_pro",
+      "surface": "vk_native",
+      "role": "user",
+      "feature": "repeat.owned_refs",
+      "expectation": "supported",
+      "node_id": "tests/test_vk451_feed_repeat.py::test_signed_native_vk_repeat_uses_only_owner_verified_refs",
+      "source_blob": "c07ca0ef2820381e5d6328b5fc1bad6c182e4f0b",
+      "evidence_scope": "Signed handler with mocked native worker.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "nano_banana_pro",
+      "surface": "vk_native",
+      "role": "user",
+      "feature": "repeat.quote_no_charge",
+      "expectation": "supported",
+      "node_id": "tests/test_vk451_feed_repeat.py::test_vk_feed_repeat_quote_cannot_charge_and_uses_live_worker_price",
+      "source_blob": "c07ca0ef2820381e5d6328b5fc1bad6c182e4f0b",
+      "evidence_scope": "Quote-only payload, mocked native worker.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "nano_banana_pro",
+      "surface": "vk_native",
+      "role": "user",
+      "feature": "repeat.reject_private_recipe",
+      "expectation": "supported",
+      "node_id": "tests/test_vk451_feed_repeat.py::test_private_feed_recipe_rejected_before_provider_or_catalog",
+      "source_blob": "c07ca0ef2820381e5d6328b5fc1bad6c182e4f0b",
+      "evidence_scope": "Private source rejected before worker.",
+      "execution": {
+        "checkout_sha": "5121920f1b9cd4cf06a00a882f3e6b721fac7633",
+        "pr_head": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+        "run_id": 48992083820,
+        "job_id": 150688914720,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    }
+  ],
+  "notes": [
+    "All exact listed node IDs observed as PASSED in CI job 150688914720; source test blobs match current baseline. Runtime source/CI checkout are not interchangeable. No current-baseline execution claim.",
+    "Read-only browser catalog and independently billed Web are distinct; native VK identifiers are a separate namespace.",
+    "Negative expectations must be retained by future manifest design; current validator accepts supported rows only.",
+    "Shared service checks are not complete surface/role or end-to-end proofs; all other model/scenario combinations remain unresolved."
+  ]
+}
