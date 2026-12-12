@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -96,15 +97,11 @@ async def test_delivery_enters_editable_owner_draft(monkeypatch, tmp_path, model
     assert draft["prompt_locked"] and not runtime.quotes and not runtime.launches
     actions = buttons(reply)
     assert all(not action.endswith(":launch") for action in actions)
-    price = next(action for action in actions if action.endswith(":quote"))
-    await wan.happywan_preview_action(private_callback(price), state)
-    assert runtime.quotes[0]["recipe"] == saved and not runtime.launches
-
-    # A previous quote callback cannot launch the new draft; only the new confirm can.
-    quoted = (await state.get_data())["happywan_preview"]
-    assert quoted["quote_hash"] and quoted["revision"] != draft["revision"]
+    assert all(not action.endswith(":quote") for action in actions)
+    # A previous confirmation or quote never launches the restored draft.
     await wan.happywan_preview_action(private_callback(f'hw:{draft["revision"]}:launch'), state)
-    assert not runtime.launches
+    await wan.happywan_preview_action(private_callback(f'hw:{draft["revision"]}:quote'), state)
+    assert not runtime.quotes and not runtime.launches
 
 
 @pytest.mark.asyncio
@@ -199,16 +196,30 @@ async def test_trend_result_reuses_only_current_consented_slots(monkeypatch, pla
         assert rejected.answers[-1][1]["show_alert"]
     ratio = private_callback("wan3_set:ratio:21:9")
     await wan.router.callback_query.trigger(ratio, state=state, raw_state=await state.get_state())
-    prompt = private_callback("wan3_prompt")
-    await wan.router.callback_query.trigger(prompt, state=state, raw_state=await state.get_state())
-    await wan.router.message.trigger(FakeMessage(text="Новая правка"), state=state, raw_state=await state.get_state())
     slot = private_callback("wan3_repeat_slot:image:1")
     await wan.router.callback_query.trigger(slot, state=state, raw_state=await state.get_state())
     await wan.router.message.trigger(FakeMessage(text="https://owned.test/edit.png"),
                                      state=state, raw_state=await state.get_state())
     assert len(runtime.imported) == 1
-    quote = private_callback("wan3_quote")
-    await wan.quote_wan3_prime(quote, state)
+    assert not runtime.quotes and not runtime.launches
+    from bot.services.telegram_draft_prompt_fragments import (
+        TelegramDraftPromptFragments,
+    )
+    from tests.test_happywan_telegram_prompt_fragments import message
+
+    async def offer(*args, **kwargs):
+        return {"cap": 42, "label": "Стоимость: 42 🍌"}
+
+    monkeypatch.setattr(wan, "_happywan_price_offer", offer)
+    monkeypatch.setattr(wan, "_HAPPY_PROMPT_FRAGMENTS", TelegramDraftPromptFragments(limit=20000, quiet=0.005))
+    prompt = private_callback("wan3_prompt")
+    await wan.router.callback_query.trigger(prompt, state=state, raw_state=await state.get_state())
+    item = message("Новая правка", 200)
+    await wan.router.message.trigger(item, state=state, raw_state=await state.get_state())
+    for _ in range(100):
+        if runtime.launches:
+            break
+        await asyncio.sleep(0.005)
     submitted = runtime.quotes[0]["recipe"]
     assert submitted["repeat_plan_hash"] == "original" and submitted["prompt"] == "Новая правка"
     assert submitted["repeat_replacements"] == {"image:1": "https://owned.test/imported/image/1"}
@@ -223,17 +234,9 @@ async def test_trend_result_reuses_only_current_consented_slots(monkeypatch, pla
                             aspect_ratio=submitted["aspect_ratio"], resolution=submitted["resolution"],
                             images=list(submitted["repeat_replacements"].values()))
     assert request["input"]["aspect_ratio"] == "21:9" and request["input"]["duration"] == 35
-    current_buttons = buttons(quote.message.edits[-1][1]["reply_markup"])
-    current = next(key for key in current_buttons if key.startswith("hw_result_confirm:"))
-    next_quote = private_callback("wan3_quote")
-    await wan.quote_wan3_prime(next_quote, state)
-    newer_buttons = buttons(next_quote.message.edits[-1][1]["reply_markup"])
-    newer = next(key for key in newer_buttons if key.startswith("hw_result_confirm:"))
-    assert newer != current
-    for stale in ("wan3_confirm", current):
+    assert len(runtime.launches) == 1
+    for stale in ("wan3_confirm", "hw_result_confirm:old"):
         await wan.confirm_wan3_prime(private_callback(stale), state)
-    assert not runtime.launches
-    await wan.confirm_wan3_prime(private_callback(newer), state)
     assert len(runtime.launches) == 1
 
 
