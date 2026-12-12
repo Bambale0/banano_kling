@@ -2004,6 +2004,12 @@ def _happywan_can_submit_empty(draft):
     )
 
 
+def _happywan_can_submit_prompt(draft):
+    return bool(draft["recipe"]["prompt"].strip()) and not any(
+        draft.get(key) for key in ("attempted", "input_kind", "prompt_invalid", "prompt_pending")
+    )
+
+
 def _happywan_actions(draft):
     recipe = draft["recipe"]
     mode = recipe["scenario"]
@@ -2043,7 +2049,9 @@ def _happywan_actions(draft):
         rows.extend(row(*[(ratio, "ratio:" + ratio) for ratio in ratios[i:i+3]])
                     for i in range(0, len(ratios), 3))
     rows.append(row(("⚙️ Свернуть дополнительные настройки" if draft["pro"] else "⚙️ Дополнительные настройки · PRO", "pro")))
-    if _happywan_can_submit_empty(draft):
+    if _happywan_can_submit_prompt(draft):
+        rows.append(row(("▶️ Создать видео", "submit")))
+    elif _happywan_can_submit_empty(draft):
         rows.append(row(("Создать без описания", "submit_empty")))
     rows.append([("🔙 К моделям", "video_change_model")])
     return _keyboard(rows)
@@ -2065,7 +2073,7 @@ def _happywan_text(draft):
         lines.extend([
             "1. Отправьте одно или несколько фото прямо в чат.",
             "2. Отправьте описание отдельным сообщением — видео запустится.",
-            "Загрузка фото и подпись сами по себе не запускают задачу.",
+            "Если описание уже сохранено, нажмите «Создать видео».",
             "",
         ])
     elif mode == "frames":
@@ -2082,6 +2090,8 @@ def _happywan_text(draft):
         lines.append(f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}")
     if mode != "reference":
         lines.append("Отправьте промпт — видео запустится.")
+    if _happywan_can_submit_prompt(draft):
+        lines.append("Описание сохранено. Нажмите «Создать видео», чтобы запустить задачу.")
     offer = draft.get("price_offer")
     lines.append(offer["label"] if offer else "Стоимость пока недоступна")
     if draft.get("launch_notice"):
@@ -2189,10 +2199,10 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
         if pending and action != "prompt":
             await callback.answer("Дождитесь, пока соберу части промпта.", show_alert=True)
             return
-        if draft.get("input_kind") == "prompt" and action in {"quote", "launch"}:
+        if draft.get("input_kind") == "prompt" and action in {"quote", "launch", "submit"}:
             await callback.answer("Сначала отправьте новый промпт.", show_alert=True)
             return
-        if draft.get("prompt_invalid") and action in {"quote", "launch", "submit_empty"}:
+        if draft.get("prompt_invalid") and action in {"quote", "launch", "submit", "submit_empty"}:
             await callback.answer("Сначала замените слишком длинный промпт.", show_alert=True)
             return
         try:
@@ -2208,6 +2218,12 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                 draft["task_id"] = outcome.get("task_id")
                 if outcome["status"] == "rejected":
                     draft.update(attempted=False, quote_hash=None, prompt_locked=False, launch_notice=outcome["notice"])
+            elif action == "submit":
+                if not _happywan_can_submit_prompt(draft):
+                    raise ValueError("Проверьте материалы и описание.")
+                await callback.answer()
+                await _happywan_submit_prompt(callback.message, state, draft, callback.from_user.id)
+                return
             elif action == "submit_empty":
                 if not _happywan_can_submit_empty(draft):
                     raise ValueError("Проверьте материалы и описание.")

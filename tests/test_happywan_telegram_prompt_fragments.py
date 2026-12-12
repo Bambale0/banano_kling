@@ -251,3 +251,32 @@ async def test_displayed_cost_uses_existing_creator_policy_and_video_bound(monke
     assert await wan._happywan_price_offer(recipe, 101, repeat_slots=[{"kind": "video"}]) == {
         "cap": 100, "label": "До 100 🍌",
     }
+
+
+@pytest.mark.asyncio
+async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 110, photo=[FakeFile("image-one")], caption="Оживи фото"))
+    draft = await snapshot(state)
+    assert draft["recipe"]["prompt"] == "Оживи фото"
+    assert not runtime.quotes and not runtime.launches
+    keyboard = wan._happywan_actions(draft)
+    start = next(button for row in keyboard.inline_keyboard for button in row
+                 if button.text == "▶️ Создать видео")
+    first = FakeCallback(start.callback_data)
+    second = FakeCallback(start.callback_data)
+    await asyncio.gather(wan.happywan_preview_action(first, state),
+                         wan.happywan_preview_action(second, state))
+    assert len(runtime.quotes) == len(runtime.launches) == 1
+    assert runtime.launches[0]["recipe"]["prompt"] == "Оживи фото"
+
+
+@pytest.mark.asyncio
+async def test_manual_start_not_available_while_new_prompt_is_pending(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 120, photo=[FakeFile("image-one")], caption="Старый текст"))
+    await callback(state, "prompt")
+    draft = await snapshot(state)
+    assert not any(b.callback_data.endswith(":submit") for row in wan._happywan_actions(draft).inline_keyboard for b in row)
+    await callback(state, "submit")
+    assert not runtime.quotes and not runtime.launches
