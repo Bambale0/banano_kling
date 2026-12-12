@@ -904,11 +904,16 @@ async def _run_image_trend(
                 debited = False
                 await add_credits(telegram_id, cost)
             if launch_result.get("error_code") == "reference_too_large":
+                position = launch_result.get("reference_position")
+                if not isinstance(position, int) or isinstance(position, bool) or not 1 <= position <= len(references):
+                    position = None
+                label = f"Референс №{position}" if position else "Один из референсов"
                 return web.json_response(
                     {
                         "ok": False,
                         "code": "reference_too_large",
-                        "error": "Один из референсов слишком большой. Попробуйте загрузить фото меньшего размера.",
+                        "reference_position": position,
+                        "error": f"{label} слишком большой. Попробуйте загрузить фото меньшего размера.",
                     },
                     status=422,
                 )

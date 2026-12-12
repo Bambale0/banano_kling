@@ -1264,7 +1264,7 @@ async def test_image_trend_oversized_reference_refunds_once(monkeypatch):
     monkeypatch.setattr(trend_api, "get_actor_tariff", AsyncMock())
     monkeypatch.setattr(trend_api, "estimate_trend_repeat_cost", lambda *_, **__: 5)
     monkeypatch.setattr(trend_api, "_debit_for_generation", AsyncMock(return_value=(True, None)))
-    launch = AsyncMock(return_value={"status": "failed", "error_code": "reference_too_large"})
+    launch = AsyncMock(return_value={"status": "failed", "error_code": "reference_too_large", "reference_position": 1})
     monkeypatch.setattr(miniapp, "_start_image_generation_task_lazy", launch)
     refund = AsyncMock()
     monkeypatch.setattr(trend_api, "add_credits", refund)
@@ -1275,5 +1275,7 @@ async def test_image_trend_oversized_reference_refunds_once(monkeypatch):
 
     assert response.status == 422
     assert json.loads(response.text)["code"] == "reference_too_large"
+    assert json.loads(response.text)["reference_position"] == 1
+    assert "№1" in json.loads(response.text)["error"]
     launch.assert_awaited_once()
     refund.assert_awaited_once_with(123, 5)

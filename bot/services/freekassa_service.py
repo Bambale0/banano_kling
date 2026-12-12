@@ -87,6 +87,13 @@ def build_api_signature(payload: dict[str, Any], api_key: str) -> str:
     return hmac.new(api_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+def _exact_attempt_id(value: str | None) -> str | None:
+    bound_id = str(value or "").strip()
+    if bound_id.isascii() and bound_id.isdigit() and int(bound_id) > 0:
+        return bound_id
+    return None
+
+
 def normalize_order_status(value: Any) -> dict[str, Any]:
     try:
         status = int(value)
@@ -420,9 +427,8 @@ class FreeKassaService:
         # the immutable provider attempt ID saved at checkout creation; querying
         # only by paymentId can return several attempts or an empty result and
         # makes an otherwise known attempt unnecessarily ambiguous.
-        bound_id = str(provider_order_id or "").strip()
-        exact_provider_lookup = bound_id.isascii() and bound_id.isdigit() and int(bound_id) > 0
-        lookup_payload = {"orderId": int(bound_id)} if exact_provider_lookup else {"paymentId": lookup_id}
+        bound_id = _exact_attempt_id(provider_order_id)
+        lookup_payload = {"orderId": int(bound_id)} if bound_id else {"paymentId": lookup_id}
         response = await self._api_post("orders", lookup_payload)
         orders = (response or {}).get("orders")
         if response is None:
@@ -437,7 +443,7 @@ class FreeKassaService:
             _lookup_reason.set("empty_orders")
             return None
 
-        if exact_provider_lookup:
+        if bound_id:
             # Never trust orderId alone: bind the result to both the exact
             # provider attempt and the locally owned merchant transaction.
             matches = [
@@ -487,7 +493,7 @@ class FreeKassaService:
         if status["failed"]:
             result["other_attempts_open"] = (
                 await self._other_attempts_open(lookup_id, selected_provider_id)
-                if exact_provider_lookup
+                if bound_id
                 else False
             )
         return result
@@ -589,6 +595,7 @@ class FreeKassaService:
             item: dict[str, Any] = {"order_id": order_id}
             if rotate_history:
                 item["scan_lane"] = "fresh" if index < fresh_count else "history"
+                item["lookup_key"] = "orderId" if _exact_attempt_id(row["payment_id"]) else "paymentId"
             token = _lookup_reason.set("unknown")
             try:
                 payment = await self.get_payment(
