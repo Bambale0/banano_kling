@@ -484,6 +484,7 @@
     "All exact listed node IDs observed as PASSED in CI job 150688914720; source test blobs match current baseline. Runtime source/CI checkout are not interchangeable. No current-baseline execution claim.",
     "Read-only browser catalog and independently billed Web are distinct; native VK identifiers are a separate namespace.",
     "Negative expectations must be retained by future manifest design; current validator accepts supported rows only.",
-    "Shared service checks are not complete surface/role or end-to-end proofs; all other model/scenario combinations remain unresolved."
+    "Shared service checks are not complete surface/role or end-to-end proofs; all other model/scenario combinations remain unresolved.",
+    "Follow-up validator now supports explicit unsupported expectations with mandatory passing denial tests and rejects polarity changes. Historical inventory remains incomplete and is not an approved gate manifest."
   ]
 }

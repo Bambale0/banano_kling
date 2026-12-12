@@ -44,3 +44,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - #839 merged at 26e658dc; all four required PR gates green. Production deploy was in progress at checkpoint. #846 opened from released code for exact model-specific Seedance 2.0/2.5 tests, test-only diff.
 - Recorded actual historical CI job logs (6696/6672 passed, 317 skipped each) and three successful Seedance 2.5 viewport runs at exact checkout SHAs. Artifact metadata verified, not bytes. No skipped tests promoted to verified.
 - Browser CI wrapper preserves all 18 original commands, order, native flag and nonzero exit; adds command-level JSONL artifact with actual git SHA. Local bash syntax and two synthetic process tests passed (all commands succeed / failure stops subsequent commands). Browser script-level evidence cannot certify each scenario or protect against tampered PR code. Mandatory parity gate stays disabled until complete reviewed manifest and trusted execution exist.
+
+## UGC-02 — negative expectations
+
+- Extend pure validator to preserve both supported and unsupported expectation polarity. Require the exact denial tests to execute and pass; unknown is not a valid expectation in a complete manifest. No automatic authorization for capability expansion; future explicit changes require independently reviewed policy evolution.
+- Local behavioral RED: 3 failed, 6 passed on new tests against prior validator. GREEN: 31 passed (22 existing + 9 new). Synthetic validator tests only, not a real Web/ACL runtime proof. Code/test blob hashes verified against locally tested bytes. Keep follow-up isolated from running #842 CI; no runtime or protected gate activation.
