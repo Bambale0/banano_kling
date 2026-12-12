@@ -2,6 +2,7 @@
 
 - One asset lookup per URL per response, fallback to original card when derivative storage fails. Privacy filtering stays downstream.
 - Reproduced S3UploadFailedError before fix. 101 preview, storage, privacy, auth and trend tests passed.
+- #798: distinguish image dimensions, ratio, transparency, unsupported format and decode errors in internal diagnostics. Five failing cases reproduced before fix. 125 tests passed on the combined branch.
 
 ## 2026-12-12 — HappyWAN reference upload (#798)
 

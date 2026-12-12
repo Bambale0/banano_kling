@@ -129,8 +129,10 @@ def _sha256_file(path: Path) -> str:
 
 
 def _validate_wan_image_dimensions(width: int, height: int) -> None:
-    if not 240 <= width <= 8000 or not 240 <= height <= 8000 or max(width, height) / min(width, height) > 8:
-        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported")
+    if not 240 <= width <= 8000 or not 240 <= height <= 8000:
+        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported", diagnostic_reason="dimensions")
+    if max(width, height) / min(width, height) > 8:
+        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported", diagnostic_reason="aspect_ratio")
 
 
 def _convert_wan_png(path: Path, destination: Path) -> int | None:
@@ -155,7 +157,7 @@ def _convert_wan_png(path: Path, destination: Path) -> int | None:
                     matte.save(output, format="JPEG", quality=88, optimize=True)
             return input_size
     except (OSError, Image.DecompressionBombError) as exc:
-        raise Wan3PrimeValidationError("Invalid or unsafe image") from exc
+        raise Wan3PrimeValidationError("Invalid or unsafe image", diagnostic_reason="image_decode") from exc
 
 
 def _sqlite_path() -> str:
@@ -767,17 +769,17 @@ class ActualWan3PrimeProbe:
                     has_alpha = image.mode in {"RGBA", "LA"} or ("transparency" in image.info)
                     actual_extension = {"JPEG": ".jpg", "PNG": ".png", "BMP": ".bmp", "WEBP": ".webp"}.get(image.format or "")
                     if not actual_extension:
-                        raise Wan3PrimeValidationError("Unsupported image format")
+                        raise Wan3PrimeValidationError("Unsupported image format", diagnostic_reason="image_format")
                     width, height = image.size
                     _validate_wan_image_dimensions(width, height)
                     if has_alpha:
-                        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported")
+                        raise Wan3PrimeValidationError("Image dimensions or transparency are unsupported", diagnostic_reason="image_alpha")
                     image.verify()
                     return MediaInfo(kind=kind, path=str(file_path), size_bytes=size, width=width, height=height, extension=actual_extension, has_alpha=has_alpha)
             try:
                 return await asyncio.to_thread(inspect_image)
             except (OSError, Image.DecompressionBombError) as exc:
-                raise Wan3PrimeValidationError("Invalid or unsafe image") from exc
+                raise Wan3PrimeValidationError("Invalid or unsafe image", diagnostic_reason="image_decode") from exc
         if kind in {"video", "audio"}:
             return await self._ffprobe(file_path, kind=kind, size=size, ext=ext)
         pages = await asyncio.to_thread(self._document_pages, file_path)
