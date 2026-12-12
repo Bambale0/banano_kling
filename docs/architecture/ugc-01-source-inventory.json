@@ -363,6 +363,69 @@
     "Reconcile #839 and refresh baseline; #837/#838 merged at this snapshot; #838 CI/deploy in progress.",
     "Obtain running SHA and production smoke via authorized read-only access.",
     "Record routes, adapters, pricing authority, settlement, reference ACL, storage, delivery, publication, share/referral and old recipes for each row.",
-    "UGC-02 must compare independently reviewed expectations against trusted base and executed evidence, not this incomplete snapshot or current capability flags."
+    "UGC-02 must compare independently reviewed expectations against trusted base and executed evidence, not this incomplete snapshot or current capability flags.",
+    "Follow-up candidates at newer base/PR SHA are not baseline VERIFIED evidence; Seedance 2.5 and HappyWan Prime need independent exact model tests. Do not copy model-family coverage between variants."
+  ],
+  "followup_candidate_evidence": [
+    {
+      "model": "happywan",
+      "feature": "generation.saved_prompt.explicit_launch",
+      "surface": "telegram",
+      "role": "user",
+      "source_sha": "3098672a32adbabfc4234ccf2774c0362aa2d3d2",
+      "test_id": "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch",
+      "scope": "Real FSM callback with synthetic provider capture; verifies one launch under concurrent callbacks; fixture opens HappyWan only.",
+      "source_blob": "5e309ab7d1d973aa606aaef32d2b2224950c927d",
+      "status": "UNKNOWN",
+      "execution": null
+    },
+    {
+      "model": "seedance_2",
+      "feature": "trend.repeat.curated_photo_choice",
+      "surface": "miniapp",
+      "role": "user",
+      "source_sha": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+      "test_id": "tests/test_trend_api.py::test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_order",
+      "scope": "Service seam; fixture explicitly uses Seedance 2.0; checks exact provider order and rejects swapped slot; not full HTTP or browser journey.",
+      "source_blob": "6d453dddd26e90764c668c385595d3ef34e00caf",
+      "status": "UNKNOWN",
+      "execution": null
+    },
+    {
+      "model": "seedance_2",
+      "feature": "trend.create.curated_photo_choice",
+      "surface": "miniapp",
+      "role": "admin",
+      "source_sha": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+      "test_id": "tests/test_seedance_trend_upload_api.py::test_upload_preserves_curated_clothes_at_replaceable_slot",
+      "scope": "Admin HTTP handler with mocked persistence; verifies public metadata and choice slot; not proof for Seedance 2.5.",
+      "source_blob": "4348113cf645337296d0f334ef8aa870b8cdb8b7",
+      "status": "UNKNOWN",
+      "execution": null
+    },
+    {
+      "model": "seedance_2",
+      "feature": "trend.create.curated_photo_choice.reject_invalid_slot",
+      "surface": "miniapp",
+      "role": "admin",
+      "source_sha": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+      "test_id": "tests/test_seedance_trend_upload_api.py::test_upload_rejects_catalog_for_identity_fixed_or_missing_slot",
+      "scope": "Parametrized source test for 1, 2, 99; exact collected node IDs and outcomes still needed.",
+      "source_blob": "4348113cf645337296d0f334ef8aa870b8cdb8b7",
+      "status": "UNKNOWN",
+      "execution": null
+    },
+    {
+      "model": "seedance_family_unresolved",
+      "feature": "trend.repeat.curated_photo_choice",
+      "surface": "miniapp",
+      "role": "user",
+      "source_sha": "214508867f5ab6dbc69aefb2fadd7679f6a3c537",
+      "test_id": "frontend/miniapp-v0/components/__tests__/trend-runner-user-fields.test.tsx::chooses a published outfit and sends it in the exact reference slot without uploading it",
+      "scope": "React component test with mocked quote/run calls; not a browser or model-specific proof.",
+      "source_blob": "f7d41e7d5c0113b8d51a868e66b74ff6dc235359",
+      "status": "UNKNOWN",
+      "execution": null
+    }
   ]
 }
