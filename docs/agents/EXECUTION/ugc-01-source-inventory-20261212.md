@@ -31,3 +31,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - Local isolated integration tests on Python 3.13/pytest 9.0.2: 6 passed in 6.72s; compileall passed. Initial red run: 6 failures because plugin absent, not a behavioral red run. Full project tests still require GitHub CI.
 
 - Reviewed exact fixtures for #838/#839 and recorded five additional candidate checks with source SHAs and limitations. HappyWan saved-prompt test opens only happywan; Seedance provider-order test is seedance_2, not 2.5. Component tests are not full browser journeys. All follow-up evidence remains UNKNOWN until execution on reviewed baseline.
+
+## UGC-02 — CI lint correction and variant coverage
+
+- CI run 48992418366 failed Ruff PLW1510 on subprocess.run; added explicit check=False because the integration test asserts the expected return code (including failure cases). No lint suppression. Previous dependent regression/E2E/Docker jobs skipped, not passed.
+- Parametrized the existing HappyWan saved-caption FSM regression for HappyWan and HappyWan Prime; assert quote and launch retain exact model identity. Added validator rejection for nonzero/missing/noninteger session exit code. This closes a validation gap, not proof of actual model execution. Fresh CI required; no production changes.

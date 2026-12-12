@@ -32,7 +32,7 @@ def test_actual_pytest_session_evidence(tmp_path, body, expected, exit_code):
     env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "scripts.ci.ugc_pytest_evidence", "--ugc-evidence", str(destination)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert run.returncode == exit_code, run.stdout + run.stderr
     report = json.loads(destination.read_text())

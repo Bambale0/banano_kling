@@ -45,6 +45,8 @@ def validate_parity(base, head, report, expected_sha):
             errors.append(f"removed required test: {key}")
     if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_sha) or not isinstance(report, dict) or report.get("sha") != expected_sha:
         return errors + ["missing or mismatched execution SHA"]
+    if type(report.get("exit_code")) is not int or report["exit_code"] != 0:
+        return errors + ["execution session did not finish successfully"]
     results = report.get("results")
     if not isinstance(results, list):
         return errors + ["missing execution results"]

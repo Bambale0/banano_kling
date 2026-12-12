@@ -14,7 +14,7 @@ def fixture():
     ]
     base = {"schema_version": 1, "coverage_complete": True, "expectations": rows}
     head = copy.deepcopy(base)
-    report = {"sha": SHA, "results": [{"id": test, "outcome": "passed"} for test in ("happywan.launch", "seedance.choice")]}
+    report = {"sha": SHA, "exit_code": 0, "results": [{"id": test, "outcome": "passed"} for test in ("happywan.launch", "seedance.choice")]}
     return base, head, report
 
 
@@ -66,3 +66,10 @@ def test_new_supported_journey_also_needs_executed_evidence():
     assert validate_parity(base, head, report, SHA)
     report["results"].append({"id": "prime.launch", "outcome": "passed"})
     assert validate_parity(base, head, report, SHA) == []
+
+
+@pytest.mark.parametrize("exit_code", [1, 2, 5, None, False])
+def test_non_success_or_missing_session_exit_code_blocks(exit_code):
+    base, head, report = fixture()
+    report["exit_code"] = exit_code
+    assert validate_parity(base, head, report, SHA)
