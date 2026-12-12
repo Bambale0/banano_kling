@@ -1,5 +1,5 @@
 # Telegram Bot Framework
-aiogram>=3.0.0
+aiogram>=3.34.0,<4
 
 # Async HTTP Client
 aiohttp>=3.8.0
