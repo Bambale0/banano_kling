@@ -180,6 +180,11 @@ async def test_same_owned_file_can_fill_both_frame_positions(live_web, monkeypat
     reserve = AsyncMock(return_value=web_auth._json({"ok": True}, 202))
     monkeypatch.setattr(web_generation, "reserve_web_task", reserve)
     body = _payload(wan_scenario="first_last", prompt="", reference_ids=[asset, asset], expected_price="12.5")
+    # Do not mock the legacy owner-URL boundary: it rejects duplicates.
+    # HappyWan quote and create both use the same verified ordered recipe.
+    quote = await web_generation.quote_generation(_request(body))
+    assert quote.status == 200 and '"price": "12.5000"' in quote.text
+    reserve.assert_not_awaited()
     assert (await web_generation.create_generation(_request(body))).status == 202
     reserve.assert_awaited_once()
     wire = reserve.await_args.args[1]["happywan_input"]
