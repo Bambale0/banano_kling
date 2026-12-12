@@ -2716,7 +2716,12 @@ async def admin_share_caption(callback: types.CallbackQuery):
 
 @router.message(Command("share_caption"))
 async def cmd_share_caption(message: types.Message):
-    from bot.services.feed_share_caption import DEFAULT_CAPTION, get_share_caption, save_share_caption
+    from bot.services.feed_share_caption import (
+        DEFAULT_CAPTION,
+        get_share_caption,
+        save_share_caption,
+    )
+
     if not message.from_user or not is_admin(message.from_user.id) or message.chat.type != "private":
         return
     parts = (message.text or "").split(maxsplit=2)

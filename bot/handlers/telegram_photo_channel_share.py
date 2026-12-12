@@ -17,7 +17,11 @@ from aiogram.exceptions import (
 
 from bot.database import get_feed_generation_card, get_or_create_user
 from bot.miniapp_links import remix_bot_link
-from bot.services.feed_share_caption import DEFAULT_CAPTION, get_share_caption, validate_share_caption
+from bot.services.feed_share_caption import (
+    DEFAULT_CAPTION,
+    get_share_caption,
+    validate_share_caption,
+)
 from bot.services.redis_service import redis_service
 from bot.services.telegram_photo_repeat_links import TOKEN_RE
 

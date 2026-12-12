@@ -3619,6 +3619,7 @@ async def like_profile_feed_card(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("bfshare:"))
 async def share_feed_with_caption(callback: types.CallbackQuery):
     from urllib.parse import urlencode
+
     from bot.miniapp_links import remix_bot_link
     from bot.services.feed_share_caption import get_share_caption
 

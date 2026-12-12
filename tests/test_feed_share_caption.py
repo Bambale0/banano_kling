@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import database
-from bot.handlers import generation, telegram_photo_channel_share as channel
+from bot.handlers import generation
+from bot.handlers import telegram_photo_channel_share as channel
 from bot.keyboards import get_image_result_keyboard
 
 
@@ -44,6 +45,7 @@ def test_rich_post_arbitrary_text():
 @pytest.mark.asyncio
 async def test_public_share_referral_and_private_rejection(monkeypatch):
     from urllib.parse import parse_qs, urlparse
+
     from bot.handlers import common
     from bot.services import feed_share_caption as captions
     monkeypatch.setattr(common, "increment_feed_share", AsyncMock(return_value={"id": 42, "gen_type": "image"}))
