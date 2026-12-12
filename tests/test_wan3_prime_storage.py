@@ -135,3 +135,24 @@ async def test_trend_preview_chunks_are_admin_only_idempotent_and_saved_as_trend
     assert calls[0][0:2] == (admin.telegram_id, raw)
     assert calls[0][2]["source"] == "miniapp_trend"
     assert not (tmp_path / "chunks" / upload_id).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fmt", "mode", "size", "reason"), [
+    ("JPEG", "RGB", (239, 320), "dimensions"),
+    ("JPEG", "RGB", (1921, 240), "aspect_ratio"),
+    ("GIF", "RGB", (320, 240), "image_format"),
+    ("PNG", "RGBA", (320, 240), "image_alpha"),
+    (None, "RGB", (320, 240), "image_decode"),
+])
+async def test_image_rejection_reason(tmp_path, fmt, mode, size, reason):
+    path = tmp_path / "private.jpg"
+    if fmt:
+        Image.new(mode, size).save(path, format=fmt)
+    else:
+        path.write_bytes(b"not an image")
+    with pytest.raises(Wan3PrimeValidationError) as rejected:
+        await wan3_prime_probe.probe_file(str(path), kind="image")
+    assert rejected.value.status == 400
+    assert rejected.value.code == "validation_error"
+    assert rejected.value.diagnostic_reason == reason
