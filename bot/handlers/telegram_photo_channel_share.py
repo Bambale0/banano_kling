@@ -138,7 +138,7 @@ async def channel_selected(message: types.Message):
         await message.answer(EXPIRED, reply_markup=types.ReplyKeyboardRemove())
         return
     await message.answer(
-        f"Предпросмотр для канала «{channel.title}». Выберите расположение кнопки «Повторить»: внутри поста или широкая кнопка снизу. Комментарии зависят от настроек канала.",
+        f"Предпросмотр для канала «{channel.title}». Выберите расположение кнопки «Повторить»: «В посте» или «Кнопка под постом». Комментарии зависят от настроек канала.",
         parse_mode=None,
         reply_markup=types.ReplyKeyboardRemove(),
     )
@@ -266,11 +266,11 @@ async def _preview(message, draft, token):
             [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
              types.InlineKeyboardButton(text="Отмена", callback_data=f"tpcancel_{token}")],
             [types.InlineKeyboardButton(
-                text=("✅ " if layout == "rich" else "") + "Кнопка внутри поста",
+                text=("✅ " if layout == "rich" else "") + "В посте",
                 callback_data=f"tplayout_rich_{token}",
             )],
             [types.InlineKeyboardButton(
-                text=("✅ " if layout == "inline" else "") + "Широкая кнопка снизу",
+                text=("✅ " if layout == "inline" else "") + "Кнопка под постом",
                 callback_data=f"tplayout_inline_{token}",
             )],
         ]),

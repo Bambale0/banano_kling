@@ -175,6 +175,8 @@ async def test_bot_share_callback_uses_clicking_user_not_author():
 
 @pytest.mark.asyncio
 async def test_bot_copy_button_uses_viewer_even_with_shared_card():
+    from urllib.parse import parse_qs, urlparse
+
     author, card = await published_card()
     bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="test_bot")))
     for telegram_id in (82002, 82003, author.telegram_id):
@@ -186,6 +188,13 @@ async def test_bot_copy_button_uses_viewer_even_with_shared_card():
         copied = [button.copy_text.text for row in markup.inline_keyboard for button in row if button.copy_text]
         assert copied == [f"https://t.me/test_bot?start=feed_{card['id']}_ref_{viewer.referral_code}"]
         assert card["author_referral_code"] == author.referral_code
+        share = next(b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram")
+        assert share.callback_data is None
+        parsed = urlparse(share.url)
+        assert (parsed.scheme, parsed.netloc, parsed.path) == ("https", "t.me", "/share/url")
+        params = parse_qs(parsed.query)
+        assert params["url"] == [f"https://t.me/test_bot?start=remix_{card['id']}_ref_{viewer.referral_code}"]
+        assert params["text"][0]
 
 
 @pytest.mark.asyncio
@@ -331,3 +340,30 @@ async def test_vk_feed_share_keeps_every_url_variant_inside_vk(
         "miniapp_post_link": post,
         "miniapp_repeat_link": repeat,
     }
+
+
+@pytest.mark.asyncio
+async def test_direct_share_only_on_public_feed_and_never_uses_author_referral(monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    from bot.services import feed_share_caption as captions
+
+    monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="test_bot"))
+    monkeypatch.setattr(common, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="VIEWER")))
+    monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Моя подпись & <3"))
+    card = {"id": 123, "gen_type": "video", "author_referral_code": "AUTHOR"}
+    kwargs = {"bot": SimpleNamespace(), "index": 0, "total": 1, "photo_index": 0, "photos_count": 1, "source_code": "r"}
+
+    async def direct_buttons(item, viewer):
+        markup = await common._build_feed_keyboard(card=item, viewer_telegram_id=viewer, **kwargs)
+        return [b for row in markup.inline_keyboard for b in row if b.text == "Поделиться в Telegram"]
+
+    buttons = await direct_buttons({**card, "publication_scope": "feed"}, 82002)
+    assert len(buttons) == 1
+    assert parse_qs(urlparse(buttons[0].url).query) == {
+        "url": ["https://t.me/test_bot?start=feed_123_ref_VIEWER"],
+        "text": ["Моя подпись & <3"],
+    }
+    assert not await direct_buttons({**card, "publication_scope": "profile"}, 82002)
+    assert not await direct_buttons({**card, "publication_scope": "hidden"}, 82002)
+    assert not await direct_buttons({**card, "publication_scope": "feed"}, None)

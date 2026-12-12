@@ -3885,3 +3885,7 @@ Baseline 082251f0. Retire private result sharing and stale callbacks; use public
 ## 2026-12-12 — Channel repeat button layouts
 
 Add per-draft rich (inside post) or inline (full-width below post) layout to the public-feed sharing flow. Reuse identical repeat URL and caption; rotate confirmation token under the shared atomic claim when changing layouts. Telegram channel discussion configuration remains unchanged. Test both API methods, rights revocation, withdrawn publication and uncertain/rejected sends. No live client channel posts used.
+
+## 2026-12-12 — One-tap Telegram feed share
+
+Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct Telegram share URL using the current card, authenticated viewer attribution and standard caption. No additional bot message for newly rendered cards; existing callbacks retained for old keyboards. Native Telegram URL buttons do not emit bot callbacks, so the existing share-click counter cannot record this direct action; do not count card impressions as shares. Rename channel layout choices to «В посте» and «Кнопка под постом». Preserve all existing channel confirmation and permission checks. No schema, pricing or payment changes.
