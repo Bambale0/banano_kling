@@ -349,12 +349,13 @@ describe('TrendRunnerDialog user fields', () => {
     ))
   })
 
-  it('chooses a published outfit and sends it in the exact reference slot without uploading it', async () => {
+  it.each(['seedance_2', 'seedance_2_5'])('%s chooses a published outfit and sends it in the exact reference slot without uploading it', async (model) => {
     const outfit = 'https://example.test/dress.jpg'
     const typedTrend: PromptItem = {
       ...trend,
+      model,
       generation_settings: {
-        ...trend.generation_settings!, reference_count: 2, user_fields: [],
+        ...trend.generation_settings!, model, reference_count: 2, user_fields: [],
         reference_slots: [
           { media_type: 'image', position: 1, label: 'ВАШЕ ЛИЦО' },
           { media_type: 'image', position: 2, label: 'Одежда', allow_custom_image: false,
