@@ -93,7 +93,7 @@ async def test_three_out_of_order_fragments_deduplicate_and_quote_once(runtime):
     assert (await snapshot(state))["quote_hash"] is None
     blocked = await callback(state, "quote")
     assert "части" in blocked.answers[-1][0]
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == 1 and not runtime.launches  # Empty-description offer predates fragments.
     result = await wait_for_prompt(state)
     full = "\n".join(parts)
     assert result["recipe"]["prompt"] == full
@@ -101,7 +101,9 @@ async def test_three_out_of_order_fragments_deduplicate_and_quote_once(runtime):
     await dispatch(state, message(parts[1], 12))
     assert (await snapshot(state))["recipe"]["prompt"] == full
 
-    assert [q["recipe"]["prompt"] for q in runtime.quotes] == [full]
+    assert [q["recipe"]["prompt"] for q in runtime.quotes] == ["", full]
+    assert not runtime.launches
+    await callback(state, "submit")
     assert [q["recipe"]["prompt"] for q in runtime.launches] == [full]
     await callback(state, "launch")
     assert len(runtime.launches) == 1
@@ -119,7 +121,7 @@ async def test_explicit_new_edit_never_merges_old_or_foreign_input(runtime):
     await dispatch(state, message("вторая часть", 25, thread=10))
     result = await wait_for_prompt(state)
     assert result["recipe"]["prompt"] == "новый " + "y" * 4000 + "\nвторая часть"
-    assert len(runtime.quotes) == len(runtime.launches) == 1
+    assert len(runtime.quotes) == 1 and not runtime.launches
 
 
 @pytest.mark.asyncio
@@ -159,13 +161,13 @@ async def test_caption_is_separate_and_cannot_overwrite_assembled_long_prompt(ru
     await dispatch(state, message("x" * 4090, 40))
     first = message(None, 41, photo=[FakeFile("image-one")], caption="не часть промпта")
     await dispatch(state, first)
-    assert not runtime.stored
-    assert "Дождитесь" in first.answers[-1][0]
+    assert len(runtime.stored) == 1
+    assert not runtime.quotes and not runtime.launches
     await dispatch(state, message("завершение", 42))
     await wait_for_prompt(state)
     second = message(None, 43, photo=[FakeFile("image-one")], caption="подпись")
     await dispatch(state, second)
-    assert len(runtime.stored) == 1
+    assert len(runtime.stored) == 2
     assert (await snapshot(state))["recipe"]["prompt"].endswith("\nзавершение")
     assert not runtime.quotes and not runtime.launches
 
@@ -175,6 +177,8 @@ async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(runtime
     state = await open_draft()
     await dispatch(state, message("первая часть", 60))
     await wait_for_prompt(state)
+    assert not runtime.launches
+    await callback(state, "submit")
     assert len(runtime.quotes) == len(runtime.launches) == 1
     late = message("поздняя часть", 61)
     await dispatch(state, late)
@@ -186,7 +190,7 @@ async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(runtime
 
 
 @pytest.mark.asyncio
-async def test_increased_price_requires_new_prompt_and_same_launch_is_recoverable(runtime):
+async def test_price_appears_before_click_and_same_launch_is_recoverable(runtime):
     state = await open_draft()
     original_quote = runtime.quote_telegram_wan3_prime
 
@@ -197,12 +201,14 @@ async def test_increased_price_requires_new_prompt_and_same_launch_is_recoverabl
     await dispatch(state, message("на старой цене", 70))
     await wait_for_prompt(state)
     assert not runtime.launches
-    assert "Стоимость изменилась: 50" in (await snapshot(state))["launch_notice"]
+    assert (await snapshot(state))["quoted_price"] == "Стоимость: 50 🍌"
     runtime.quote_telegram_wan3_prime = original_quote
     runtime.launch_status = "unknown"
     await callback(state, "prompt")
     await dispatch(state, message("проверить на ясной цене", 71))
     await wait_for_prompt(state)
+    assert not runtime.launches
+    await callback(state, "submit")
     assert len(runtime.launches) == 1
     frozen = runtime.launches[0]
     runtime.launch_status = "accepted"
@@ -224,7 +230,10 @@ async def test_failed_balance_preserves_draft_without_a_second_automatic_attempt
     runtime.launch_telegram_wan3_prime = insufficient
     item = message("Промпт без баланса", 97)
     await dispatch(state, item)
-    pending = await wait_for_prompt(state)
+    await wait_for_prompt(state)
+    assert not attempts
+    await callback(state, "submit")
+    pending = await snapshot(state)
     assert "Недостаточно бананов" in pending["launch_notice"] and not pending["attempted"]
     assert pending["recipe"]["prompt"] == item.text
     await dispatch(state, item)
@@ -259,7 +268,8 @@ async def test_saved_photo_caption_has_explicit_start_and_only_one_launch(runtim
     await dispatch(state, message(None, 110, photo=[FakeFile("image-one")], caption="Оживи фото"))
     draft = await snapshot(state)
     assert draft["recipe"]["prompt"] == "Оживи фото"
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == 1 and not runtime.launches
+    assert draft["quoted_price"] == "Стоимость: 42 🍌"
     keyboard = wan._happywan_actions(draft)
     start = next(button for row in keyboard.inline_keyboard for button in row
                  if button.text == "▶️ Создать видео")
@@ -279,4 +289,52 @@ async def test_manual_start_not_available_while_new_prompt_is_pending(runtime):
     draft = await snapshot(state)
     assert not any(b.callback_data.endswith(":submit") for row in wan._happywan_actions(draft).inline_keyboard for b in row)
     await callback(state, "submit")
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == 1 and not runtime.launches
+
+
+@pytest.mark.asyncio
+async def test_material_after_prompt_requires_latest_price_screen_before_launch(runtime):
+    state = await open_draft()
+    await dispatch(state, message("Исходное описание", 150))
+    before = await wait_for_prompt(state)
+    stale = FakeCallback(f'hw:{before["revision"]}:submit')
+    await dispatch(state, message(None, 151, photo=[FakeFile("new-image")]))
+    fresh = await snapshot(state)
+    assert fresh["recipe"]["prompt"] == "Исходное описание"
+    assert fresh["recipe"]["reference_image_urls"] == ["https://owned.test/image/new-image"]
+    assert before["quote_hash"] != fresh["quote_hash"]
+    await wan.happywan_preview_action(stale, state)
+    assert not runtime.launches
+    await callback(state, "submit")
+    assert len(runtime.launches) == 1
+    assert runtime.launches[0]["quote_hash"] == fresh["quote_hash"]
+
+
+@pytest.mark.asyncio
+async def test_stale_price_refreshes_without_automatic_second_attempt(runtime, monkeypatch):
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
+
+    state = await open_draft()
+    await dispatch(state, message("Описание", 160))
+    first = await wait_for_prompt(state)
+    original_quote, original_launch = runtime.quote_telegram_wan3_prime, runtime.launch_telegram_wan3_prime
+    attempts = []
+
+    async def higher(**kwargs):
+        return {**await original_quote(**kwargs), "reserve_cost": 50}
+
+    async def stale_once(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise Wan3PrimeLifecycleError("test stale price", status=409, code="stale_quote")
+        return await original_launch(**kwargs)
+
+    monkeypatch.setattr(runtime, "quote_telegram_wan3_prime", higher)
+    monkeypatch.setattr(runtime, "launch_telegram_wan3_prime", stale_once)
+    await callback(state, "submit")
+    new = await snapshot(state)
+    assert new["quoted_price"] == "Стоимость: 50 🍌" and not new["attempted"]
+    assert new["quote_hash"] != first["quote_hash"]
+    assert not runtime.launches and len(attempts) == 1
+    await callback(state, "submit")
+    assert len(runtime.launches) == 1 and len(attempts) == 2

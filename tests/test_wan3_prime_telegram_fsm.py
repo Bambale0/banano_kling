@@ -457,8 +457,9 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
     monkeypatch.setattr(runtime, "quote_telegram_wan3_prime", free_quote)
     draft = state.data["happywan_preview"]
     draft["price_offer"] = {"cap": 0, "label": "Стоимость: 42 🍌"}
+    count = len(runtime.quotes)
     await action("quote", user_id=999)
-    assert not runtime.quotes
+    assert len(runtime.quotes) == count and not runtime.launches
     runtime.launch_status = "unknown"
     from bot.services.telegram_draft_prompt_fragments import (
         TelegramDraftPromptFragments,
@@ -468,6 +469,9 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
     monkeypatch.setattr(wan3_prime, "_HAPPY_PROMPT_FRAGMENTS", TelegramDraftPromptFragments(limit=20000, quiet=0.005))
     await wan3_prime.receive_happywan_preview(message("Animate Image1", 88), state)
     await wait_for_prompt(state)
+    assert not runtime.launches
+    assert state.data["happywan_preview"]["quoted_price"] == "К списанию: 0 🍌"
+    await action("submit")
     runtime.launch_status = "accepted"
     await action("launch")
     assert len(runtime.launches) == 2
@@ -536,7 +540,7 @@ async def test_happywan_photo_first_and_advanced_reference_controls(runtime, mon
     assert "⚙️ Дополнительные настройки · PRO" in labels()
     assert "💰 Рассчитать стоимость" not in labels()
     assert not {"video", "audio"} & {button.callback_data.rsplit("media:", 1)[-1] for row in wan3_prime._happywan_actions(draft()).inline_keyboard for button in row if ":media:" in button.callback_data}
-    assert "Отправьте одно или несколько фото прямо в чат" in wan3_prime._happywan_text(draft())
+    assert "Отправьте описание и материалы в любом порядке" in wan3_prime._happywan_text(draft())
     assert "Кадры:" not in wan3_prime._happywan_text(draft())
     await wan3_prime.receive_happywan_preview(FakeMessage(photo=[FakeFile("photo1")]), state)
     await wan3_prime.receive_happywan_preview(FakeMessage(text="https://example.test/photo.jpg"), state)
