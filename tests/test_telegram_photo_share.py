@@ -103,7 +103,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     options = {b.callback_data.split("_")[1]: b for row in preview_markup.inline_keyboard for b in row
                if (b.callback_data or "").startswith("tplayout_")}
     assert set(options) == {"rich", "inline"}
-    assert "✅" in options["rich"].text
+    assert options["rich"].text == "✅ В посте"
+    assert options["inline"].text == "Кнопка под постом"
     if layout == "inline":
         switch = SimpleNamespace(message=message.model_copy(update={"reply_markup": preview_markup}),
                                  from_user=owner, bot=bot, data=options["inline"].callback_data, answer=AsyncMock())
@@ -118,7 +119,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         assert channel_share._key(owner.id, "send", old_token) not in entries
         preview_markup = selection.answer_photo.await_args.kwargs["reply_markup"]
         assert selection.answer_photo.await_args.kwargs["caption"] == channel_share.CAPTION
-        assert any("✅" in b.text and "снизу" in b.text.lower() for row in preview_markup.inline_keyboard for b in row)
+        assert any(b.text == "✅ Кнопка под постом" for row in preview_markup.inline_keyboard for b in row)
         button = preview_markup.inline_keyboard[1][0]
 
     preview = message.model_copy(update={"reply_markup": preview_markup})

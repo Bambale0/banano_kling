@@ -2625,8 +2625,12 @@ async def _build_feed_keyboard(
             ]
         )
 
-    if gen_id and viewer_telegram_id and card.get("publication_scope", "feed") == "feed":
-        rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", callback_data=f"bfshare:{gen_id}")])
+    if gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
+        if username:
+            from bot.services.feed_share_caption import get_share_caption
+
+            url = _feed_telegram_share_url(username, gen_id, gen_type, sharer_referral_code, await get_share_caption())
+            rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", url=url)])
         if gen_type == "image" and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
             rows.append([types.InlineKeyboardButton(text="Фото в канал", callback_data=f"tpf_{gen_id}")])
 
@@ -3616,11 +3620,21 @@ async def like_profile_feed_card(callback: types.CallbackQuery):
     await _safe_callback_answer(callback, "❤️ Готово")
 
 
-@router.callback_query(F.data.startswith("bfshare:"))
-async def share_feed_with_caption(callback: types.CallbackQuery):
+def _feed_telegram_share_url(username, gen_id, gen_type, referral_code, caption):
     from urllib.parse import urlencode
 
     from bot.miniapp_links import remix_bot_link
+
+    link = (remix_bot_link if gen_type == "image" else build_feed_bot_link)(
+        username, gen_id, referral_code,
+    )
+    return "https://t.me/share/url?" + urlencode({"url": link, "text": caption})
+
+
+@router.callback_query(F.data.startswith("bfshare:"))
+async def share_feed_with_caption(callback: types.CallbackQuery):
+    # Compatibility for already delivered keyboards. New cards use a URL
+    # directly, so Telegram opens the share composer in one tap.
     from bot.services.feed_share_caption import get_share_caption
 
     if callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
@@ -3636,11 +3650,9 @@ async def share_feed_with_caption(callback: types.CallbackQuery):
     if not username:
         await _safe_callback_answer(callback, "Ссылка пока недоступна", show_alert=True)
         return
-    link = (remix_bot_link if card.get("gen_type") == "image" else build_feed_bot_link)(
-        username, card["id"], sharer.referral_code,
+    url = _feed_telegram_share_url(
+        username, card["id"], card.get("gen_type"), sharer.referral_code, await get_share_caption(),
     )
-    caption = await get_share_caption()
-    url = "https://t.me/share/url?" + urlencode({"url": link, "text": caption})
     await callback.message.answer(
         "Отправьте ссылку на работу — текст можно изменить перед отправкой в Telegram.",
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
