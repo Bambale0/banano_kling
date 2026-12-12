@@ -646,7 +646,7 @@ function parseUploadJson(text: string, status: number): {
     reference?: SavedReference | null
   }
   if (status === 400 && payload.code === 'invalid_multipart') {
-    throw new UploadTransportError(payload.error || 'Загрузка была прервана. Повторите попытку.')
+    throw new MultipartRejectedError(payload.error || 'Загрузка была прервана. Повторите попытку.')
   }
   if (status < 200 || status >= 300 || payload.ok === false) {
     if (status >= 400 && status < 500 && typeof payload.error === 'string' && payload.error) {
@@ -668,6 +668,7 @@ function parseUploadJson(text: string, status: number): {
 }
 
 class UploadTransportError extends MediaUploadError {}
+class MultipartRejectedError extends UploadTransportError {}
 
 function uploadFileWithXhr(
   formData: FormData,
@@ -765,6 +766,10 @@ export type MediaUploadKind = 'image_reference' | 'video_reference' | 'audio_ref
   | 'assistant_audio' | 'trend_video_preview' | 'seedance25_image_reference'
   | 'seedance25_video_reference' | 'seedance25_video_chunk'
 
+function jsonUploadPreference(kind: MediaUploadKind) {
+  return 'banano:json-upload:' + kind
+}
+
 function shouldPreferJsonUpload(
   fileKind: MediaUploadKind,
   file: File,
@@ -792,7 +797,12 @@ function shouldPreferJsonUpload(
   if (file.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
     return false
   }
-  return /iPhone|iPad|iPod|Telegram-Android/i.test(userAgent)
+  if (/iPhone|iPad|iPod|Telegram-Android/i.test(userAgent)) return true
+  try {
+    return window.sessionStorage.getItem(jsonUploadPreference(fileKind)) === '1'
+  } catch {
+    return false
+  }
 }
 
 async function uploadFileAsJson(
@@ -912,6 +922,19 @@ async function uploadFileAttempt(
     }
   }
 
+  // Remember only a confirmed multipart rejection followed by a successful JSON upload.
+  async function recoverUpload(rejectedMultipart: boolean) {
+    const data = await uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+    if (rejectedMultipart) {
+      try {
+        window.sessionStorage.setItem(jsonUploadPreference(fileKind), '1')
+      } catch {
+        // Private WebViews may disable storage.
+      }
+    }
+    return data
+  }
+
   const formData = new FormData()
   formData.append('init_data', initData)
   formData.append('file_kind', fileKind)
@@ -926,7 +949,7 @@ async function uploadFileAttempt(
       if (!(error instanceof UploadTransportError) || normalizedFile.size > TELEGRAM_JSON_UPLOAD_MAX_BYTES) {
         throw error
       }
-      data = await uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+      data = await recoverUpload(error instanceof MultipartRejectedError)
     }
     return {
       id: `file_${Date.now()}_${Math.random().toString(36).slice(2)}`,
@@ -981,7 +1004,7 @@ async function uploadFileAttempt(
     ) {
       throw error
     }
-    return uploadFileAsJson(fileKind, normalizedFile, initData, uploadLogPayload, startedAt, categoryId)
+    return recoverUpload(true)
   })
 
   return {
