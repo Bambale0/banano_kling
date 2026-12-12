@@ -48,7 +48,8 @@ async def test_public_share_referral_and_private_rejection(monkeypatch):
 
     from bot.handlers import common
     from bot.services import feed_share_caption as captions
-    monkeypatch.setattr(common, "increment_feed_share", AsyncMock(return_value={"id": 42, "gen_type": "image"}))
+    monkeypatch.setattr(common, "get_feed_generation_card", AsyncMock(return_value={"id": 42, "gen_type": "video"}))
+    monkeypatch.setattr(common, "increment_feed_share", AsyncMock(return_value={"id": 42, "gen_type": "video"}))
     monkeypatch.setattr(common, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(referral_code="SHARER")))
     monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="TestBot"))
     monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Привет & <мир>"))
@@ -57,7 +58,7 @@ async def test_public_share_referral_and_private_rejection(monkeypatch):
         bot=SimpleNamespace(), answer=AsyncMock())
     await common.share_feed_with_caption(cb)
     url = cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
-    assert parse_qs(urlparse(url).query) == {"url": ["https://t.me/TestBot?start=remix_42_ref_SHARER"], "text": ["Привет & <мир>"]}
+    assert parse_qs(urlparse(url).query) == {"url": ["https://t.me/TestBot?start=feed_42_ref_SHARER"], "text": ["Привет & <мир>"]}
     cb.message.answer.reset_mock()
     common.increment_feed_share.return_value = None
     await common.share_feed_with_caption(cb)
@@ -118,3 +119,20 @@ async def test_edit_caption_is_private_and_consumes_previous_confirmation(monkey
     updated = json.loads(entries[channel._key(123, "send", new_token)])
     assert updated == {**draft, "caption": "Мой текст <3"}
     assert channel._key(124, "send", new_token) not in entries
+
+@pytest.mark.asyncio
+async def test_old_photo_share_callback_opens_post_workflow_not_plain_link(monkeypatch):
+    from bot.handlers import common
+
+    monkeypatch.setattr(common, "get_feed_generation_card", AsyncMock(return_value={"id": 42, "gen_type": "image"}))
+    picker = AsyncMock()
+    monkeypatch.setattr(channel, "offer_feed_photo_share", picker)
+    counter = AsyncMock()
+    monkeypatch.setattr(common, "increment_feed_share", counter)
+    cb = SimpleNamespace(data="bfshare:42", from_user=SimpleNamespace(id=123),
+        message=SimpleNamespace(chat=SimpleNamespace(type="private", id=123), answer=AsyncMock()),
+        bot=SimpleNamespace(), answer=AsyncMock())
+    await common.share_feed_with_caption(cb)
+    picker.assert_awaited_once_with(cb)
+    counter.assert_not_awaited()
+    cb.message.answer.assert_not_awaited()

@@ -19,9 +19,10 @@ def test_no_hidden_model_or_unmatched_attribution():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry_callback", ["tpf_456", "bfshare:456"])
 @pytest.mark.parametrize("layout,outcome", [("rich", "sent"), ("rich", "rejected"), ("rich", "timeout"), ("rich", "without_rich_content"), ("inline", "sent"), ("inline", "rejected"), ("inline", "timeout")])
 async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only_after_confirmation(
-    monkeypatch, layout, outcome,
+    monkeypatch, layout, outcome, entry_callback,
 ):
     from aiogram import Bot, methods, types
     from aiogram.exceptions import TelegramBadRequest
@@ -64,7 +65,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         photo=[types.PhotoSize(file_id="small", file_unique_id="s", width=128, height=128),
                types.PhotoSize(file_id="original-post-image", file_unique_id="p", width=768, height=768)],
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Поделиться", callback_data="tpf_456")
+            types.InlineKeyboardButton(text="Поделиться", callback_data=entry_callback)
         ]]),
     )
     bot = SimpleNamespace(
@@ -73,7 +74,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         get_chat=AsyncMock(return_value=SimpleNamespace(id=channel_id, title="Test channel", type="channel")),
         send_photo=AsyncMock(), send_rich_message=AsyncMock(),
     )
-    callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data="tpf_456", answer=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data=entry_callback, answer=AsyncMock())
     await channel_share.offer_feed_photo_share(callback)
     request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
     assert request.chat_is_channel and request.bot_is_member
@@ -83,7 +84,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     other = types.User(id=321, is_bot=False, first_name="Other")
     answer.reset_mock()
     await channel_share.offer_feed_photo_share(SimpleNamespace(
-        message=message, from_user=other, bot=bot, data="tpf_456", answer=AsyncMock(),
+        message=message, from_user=other, bot=bot, data=entry_callback, answer=AsyncMock(),
     ))
     answer.assert_not_awaited()
 

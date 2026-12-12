@@ -2626,13 +2626,15 @@ async def _build_feed_keyboard(
         )
 
     if gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
+        # Native share URLs send only text. Photo posts must go through the
+        # channel publisher to retain the selected repeat-button layout.
+        if gen_type == "image" and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
+            rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", callback_data=f"tpf_{gen_id}")])
         if username:
             from bot.services.feed_share_caption import get_share_caption
 
             url = _feed_telegram_share_url(username, gen_id, gen_type, sharer_referral_code, await get_share_caption())
-            rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", url=url)])
-        if gen_type == "image" and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
-            rows.append([types.InlineKeyboardButton(text="Фото в канал", callback_data=f"tpf_{gen_id}")])
+            rows.append([types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url)])
 
     rows.extend(
         [
@@ -3633,14 +3635,23 @@ def _feed_telegram_share_url(username, gen_id, gen_type, referral_code, caption)
 
 @router.callback_query(F.data.startswith("bfshare:"))
 async def share_feed_with_caption(callback: types.CallbackQuery):
-    # Compatibility for already delivered keyboards. New cards use a URL
-    # directly, so Telegram opens the share composer in one tap.
+    # Compatibility for already delivered callback keyboards. Photo cards
+    # must enter the real post workflow, not a text-only Telegram share.
     from bot.services.feed_share_caption import get_share_caption
 
     if callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
         await _safe_callback_answer(callback, "Откройте ленту в личном чате с ботом", show_alert=True)
         return
     gen_id = _parse_int((callback.data or "").removeprefix("bfshare:"), 0)
+    current_card = await get_feed_generation_card(gen_id)
+    if not current_card:
+        await _safe_callback_answer(callback, "Пост не найден", show_alert=True)
+        return
+    if current_card.get("gen_type") == "image":
+        from bot.handlers.telegram_photo_channel_share import offer_feed_photo_share
+
+        await offer_feed_photo_share(callback)
+        return
     card = await increment_feed_share(gen_id)
     if not card:
         await _safe_callback_answer(callback, "Пост не найден", show_alert=True)
@@ -3654,9 +3665,9 @@ async def share_feed_with_caption(callback: types.CallbackQuery):
         username, card["id"], card.get("gen_type"), sharer.referral_code, await get_share_caption(),
     )
     await callback.message.answer(
-        "Отправьте ссылку на работу — текст можно изменить перед отправкой в Telegram.",
+        "Это отправка ссылки без фотографии и кнопки. Текст можно изменить перед отправкой.",
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Поделиться с текстом", url=url),
+            types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url),
         ]]), parse_mode=None,
     )
     await _safe_callback_answer(callback)
