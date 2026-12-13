@@ -1,8 +1,10 @@
 """Share published photos and videos from the feed or their owner’s profile, with an editable private draft."""
 
+import asyncio
 import json
 import logging
 import secrets
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from aiogram import F, Router, types
@@ -14,6 +16,7 @@ from aiogram.exceptions import (
     TelegramNotFound,
     TelegramRetryAfter,
 )
+from botocore.exceptions import BotoCoreError, ClientError
 
 from bot.database import (
     get_feed_generation_card,
@@ -21,19 +24,25 @@ from bot.database import (
     get_profile_generation_card,
 )
 from bot.miniapp_links import profile_photo_repeat_bot_link, remix_link
+from bot.services import media_storage
 from bot.services.feed_share_caption import (
     DEFAULT_CAPTION,
     get_share_caption,
     validate_share_caption,
 )
+from bot.services.media_input_utils import reference_source_identity
 from bot.services.redis_service import redis_service
 from bot.services.telegram_photo_repeat_links import TOKEN_RE
+from bot.services.wan3_prime_delivery import delivery_timeout, max_inline_video_bytes
 
 router = Router(name="telegram_photo_channel_share")
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 600
 CAPTION = DEFAULT_CAPTION
 EXPIRED = "Черновик истёк. Откройте публикацию в ленте или профиле и попробуйте ещё раз."
+PREVIEW_FAILED = "Не удалось показать файл. В канал ничего не отправлено. Откройте работу и нажмите «Поделиться» заново."
+PREVIEW_TOO_LARGE = "Файл слишком большой для поста в Telegram. В канал ничего не отправлено."
+TELEGRAM_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 NEED_RIGHTS = "Вы и бот должны иметь право публиковать в этом канале. Добавьте бота администратором с правом «Публикация сообщений» и выберите канал заново."
 
 
@@ -241,6 +250,9 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
     if not draft or not draft.get("feed"):
         await callback.answer(EXPIRED, show_alert=True)
         return
+    if _preview_source_kind(draft["file_id"]):
+        await callback.answer("Подготовьте предпросмотр заново. В канал ничего не отправлено.", show_alert=True)
+        return
     channel = await _publishable_channel(callback.bot, owner_id, draft["channel_id"])
     if not channel:
         await callback.answer(NEED_RIGHTS, show_alert=True)
@@ -371,12 +383,48 @@ def _caption_repeat_link(caption: str, url: str) -> dict:
     }
 
 
+def _preview_source_kind(source: str) -> str | None:
+    scheme = urlsplit(source).scheme.lower()
+    if scheme in {"http", "https"} or source.startswith(("/uploads/", "static/uploads/")):
+        return reference_source_identity(source)[0]
+    return None
+
+
+class _PreviewTooLarge(ValueError):
+    pass
+
+
+def _stage_managed_preview(source: str, media_kind: str) -> types.FSInputFile:
+    # Source is the exact current published result; only the project's managed
+    # storage is read here. External URLs are never fetched by this backend.
+    kind, identity = reference_source_identity(source)
+    if kind != "local":
+        raise ValueError("Unmanaged publication media")
+    relative = identity.removeprefix("static/uploads/")
+    limit = min(50_000_000, max_inline_video_bytes()) if media_kind == "video" else TELEGRAM_PHOTO_MAX_BYTES
+    destination = media_storage.local_upload_path(relative)
+    size = (
+        destination.stat().st_size if destination.is_file() and not destination.is_symlink()
+        else media_storage.remote_upload_size(relative)
+    )
+    if size is None or size <= 0:
+        raise FileNotFoundError("Publication media unavailable")
+    if size > limit:
+        raise _PreviewTooLarge
+    path = media_storage.materialize_upload(relative)
+    if not path or not destination.is_file() or destination.is_symlink():
+        raise FileNotFoundError("Publication media unavailable")
+    if not 0 < destination.stat().st_size <= limit:
+        raise _PreviewTooLarge
+    return types.FSInputFile(path)
+
+
 async def _preview(message, draft, token):
     layout = draft.get("layout", "rich")
-    if draft.get("media_kind") == "video":
-        sender, media = message.answer_video, {"video": draft["file_id"], "supports_streaming": True}
-    else:
-        sender, media = message.answer_photo, {"photo": draft["file_id"]}
+    media_kind = draft.get("media_kind", "photo")
+    sender = message.answer_video if media_kind == "video" else message.answer_photo
+    source = draft["file_id"]
+    source_kind = _preview_source_kind(source)
     surface = draft.get("repeat_surface", "app")
     destinations = [[
         types.InlineKeyboardButton(text=("✅ " if surface == option else "") + label,
@@ -393,18 +441,43 @@ async def _preview(message, draft, token):
     layouts = (("rich", "В посте"), ("inline", "Кнопка под постом")) if layout == "rich" else (
         ("inline", "С кнопкой"), ("caption", "Без кнопки"),
     )
-    await sender(
-        **media, **formatting, parse_mode=None,
-        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
-            [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
-            [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
-             types.InlineKeyboardButton(text="Отмена", callback_data=f"tpcancel_{token}")],
-            [types.InlineKeyboardButton(text=("✅ " if layout == option else "") + label,
-                                        callback_data=f"tplayout_{option}_{token}")
-             for option, label in layouts],
-            *destinations,
-        ]),
-    )
+    markup = types.InlineKeyboardMarkup(inline_keyboard=[
+        [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
+        [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
+         types.InlineKeyboardButton(text="Отмена", callback_data=f"tpcancel_{token}")],
+        [types.InlineKeyboardButton(text=("✅ " if layout == option else "") + label,
+                                    callback_data=f"tplayout_{option}_{token}")
+         for option, label in layouts],
+        *destinations,
+    ])
+    owner = message.chat.id
+    try:
+        if source_kind == "local":
+            source = await asyncio.wait_for(asyncio.to_thread(_stage_managed_preview, source, media_kind), timeout=30)
+        media = {"video": source, "supports_streaming": True} if media_kind == "video" else {"photo": source}
+        sent = await asyncio.wait_for(
+            sender(**media, **formatting, parse_mode=None, reply_markup=None if source_kind else markup),
+            timeout=delivery_timeout(),
+        )
+        if source_kind:
+            # Do not expose a publish button until Telegram's file ID is stored.
+            result = sent.video if media_kind == "video" else (sent.photo or [None])[-1]
+            if not result or not result.file_id:
+                raise ValueError("Preview response did not contain the expected media")
+            draft["file_id"] = result.file_id
+            if not await redis_service.set(_key(owner, "send", token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
+                raise OSError("Preview draft could not be saved")
+            await sent.edit_reply_markup(reply_markup=markup)
+    except _PreviewTooLarge:
+        await redis_service.delete(_key(owner, "send", token))
+        await message.answer(PREVIEW_TOO_LARGE)
+    except (TelegramAPIError, OSError, TimeoutError, ClientDecodeError, BotoCoreError, ClientError, ValueError) as exc:
+        logger.warning(
+            "Feed post preview failed: generation_id=%s media=%s source=%s error=%s",
+            draft["generation_id"], media_kind, source_kind or "telegram", type(exc).__name__,
+        )
+        await redis_service.delete(_key(owner, "send", token))
+        await message.answer(PREVIEW_FAILED)
 
 
 @router.callback_query(F.data.startswith("tplayout_"))
