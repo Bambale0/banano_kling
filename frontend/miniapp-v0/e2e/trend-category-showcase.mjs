@@ -55,6 +55,11 @@ const reels = {
   id: 102, title:'Липсинги', emoji:'🎵', sort_order:1,revision:1,
   is_visible:true,total:1,items:[video]
 }
+const recent = {
+  id: 'recent', title:'Сначала новые', emoji:'', sort_order:-1,revision:0,
+  is_visible:true,total:3,items:[legacyVideo,video,photo]
+}
+
 try {
   let ready = false
   for (let i=0;i<50;i++){
@@ -120,7 +125,8 @@ try {
         catalogRequests += 1
         if (catalogRequests === 1) return route.abort('failed')
         if (catalogRequests === 2) await catalogRetry
-        body={ok:true,categories:[category,reels]}
+        assert.equal(route.request().postDataJSON().include_recent,true)
+        body={ok:true,categories:[recent,category,reels]}
       }else if(url.pathname.endsWith('/trends/category')){
         const p=route.request().postDataJSON()
         body={ok:true, category:{...category,items:undefined},page:p.page,total:4,has_more:p.page===1,
@@ -233,6 +239,13 @@ try {
   await page.getByRole('status',{name:'Загружаем тренды'}).waitFor()
   assert.equal(await page.getByText('Трендов пока нет',{exact:true}).count(),0)
   releaseCatalogRetry()
+  const freshSection = page.getByRole('region',{name:'Сначала новые'})
+  await freshSection.waitFor()
+  assert.equal(await page.getByRole('button',{name:'Сначала новые',exact:true}).getAttribute('aria-pressed'),'true')
+  assert.equal(await freshSection.getByRole('button',{name:/Открыть тренд/}).first().getAttribute('aria-label'),
+    'Открыть тренд Видео без расширения')
+  await page.getByRole('button',{name:'Актуальные',exact:true}).click()
+  assert.equal(await page.getByRole('button',{name:'Актуальные',exact:true}).getAttribute('aria-pressed'),'true')
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
   assert.equal(catalogRequests,2)
   assert.equal(legacyPromptRequests, 0, 'A successful catalog must not download and convert legacy grids')
@@ -427,13 +440,14 @@ try {
   await manager.getByText(/День рождения/).first().waitFor()
   assert.equal(legacyPromptRequests, 0, 'Admin catalog must not trigger hidden legacy prompt reads')
   await manager.getByRole('button',{name:'Close'}).click()
+  await page.getByRole('button',{name:'Актуальные',exact:true}).click()
   await page.getByRole('button',{name:'Все тренды категории День рождения'}).click()
   await page.getByRole('button',{name:'Показать ещё'}).click()
   assert.match(await page.getByRole('button',{name:'Открыть тренд Другой праздник'}).innerText(),/328 повторов/)
   const contentReadsBeforeViewer = privateContentRequests
   adminMode = false
   await page.reload({waitUntil:'networkidle'})
-  await page.getByRole('button',{name:'Все тренды категории День рождения'}).waitFor()
+  await page.getByRole('button',{name:'Все новые тренды'}).waitFor()
   assert.equal(await page.getByLabel(/Успешных повторов/).count(),0, 'Role change must hide cached statistics')
   assert.equal(privateContentRequests,contentReadsBeforeViewer)
   const idleRequests = bootstrapRequests

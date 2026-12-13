@@ -242,7 +242,8 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
   removingId?: number | null
 }) {
   const [selected, setSelected] = useState<ShowcaseTrend | null>(null)
-  const [categoryId, setCategoryId] = useState<number | 'unassigned' | null>(null)
+  const [categoryId, setCategoryId] = useState<ShowcaseCategory['id'] | null>(null)
+  const [sortMode, setSortMode] = useState<'recent' | 'editorial'>('recent')
   const [pageItems, setPageItems] = useState<ShowcaseTrend[]>([])
   const [page, setPage] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -250,8 +251,11 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
   const [pageError, setPageError] = useState('')
   const requestId = useRef(0)
   const category = categories.find((row) => row.id === categoryId)
+  const recent = categories.find((row) => row.id === 'recent')
+  const showRecent = Boolean(recent && sortMode === 'recent')
+  const shownCategories = showRecent && recent ? [recent] : categories.filter(row => row.id !== 'recent')
 
-  const loadPage = useCallback(async (id: number | 'unassigned', nextPage: number) => {
+  const loadPage = useCallback(async (id: ShowcaseCategory['id'], nextPage: number) => {
     const activeRequest = ++requestId.current
     setPageLoading(true)
     setPageError('')
@@ -282,11 +286,12 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
     if (categoryId === null) return
     setPageItems([])
     setPage(0)
+    setHasMore(false)
     void loadPage(categoryId, 1)
     return () => { requestId.current += 1 }
   }, [categoryId, loadPage, refreshVersion])
 
-  const openCategory = (id: number | 'unassigned') => {
+  const openCategory = (id: ShowcaseCategory['id']) => {
     setCategoryId(id)
   }
 
@@ -297,18 +302,34 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
 
   return (
     <div className="space-y-7">
-      {categoryId === null ? categories.filter((row) => row.is_visible && row.total > 0).map((row) => (
+      {categoryId === null && recent ? (
+        <div className="space-y-2">
+          <div role="group" aria-label="Порядок трендов" className="grid grid-cols-2 gap-2">
+            {([['recent', 'Сначала новые'], ['editorial', 'Актуальные']] as const).map(([mode, label]) => (
+              <Button key={mode} type="button" aria-pressed={sortMode === mode}
+                variant={sortMode === mode ? 'default' : 'secondary'}
+                className="min-h-11 whitespace-normal px-2"
+                onClick={() => setSortMode(mode)}>
+                {label}
+              </Button>
+            ))}
+          </div>
+          {showRecent && !recent.total ? <p className="py-5 text-center text-sm text-muted-foreground">Трендов пока нет</p> : null}
+          {!showRecent ? <p className="text-sm text-muted-foreground">Подборки команды NEUROMIX</p> : null}
+        </div>
+      ) : null}
+      {categoryId === null ? shownCategories.filter((row) => row.is_visible && row.total > 0).map((row) => (
         <section key={row.id} aria-label={row.title} className="space-y-3">
           <div className="flex min-w-0 items-center justify-between gap-3">
             <h3 className="christmas-heading min-w-0 truncate font-serif text-lg font-semibold text-gold">
-              {row.emoji ? row.emoji + ' ' : ''}{row.title}
+              {row.id === 'recent' ? 'Новые тренды' : `${row.emoji ? row.emoji + ' ' : ''}${row.title}`}
             </h3>
             <Button
               variant="secondary"
               size="sm"
               className="christmas-frost christmas-control relative h-9 shrink-0 border border-border/60 px-3 text-muted-foreground"
               onClick={() => openCategory(row.id)}
-              aria-label={'Все тренды категории ' + row.title}
+              aria-label={row.id === 'recent' ? 'Все новые тренды' : 'Все тренды категории ' + row.title}
             >
               Все
             </Button>
@@ -328,7 +349,7 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
       )) : (
         <section className="space-y-4">
           <Button type="button" variant="ghost" className="gap-2" onClick={closeCategory}>
-            <ArrowLeft className="h-4 w-4" /> К категориям
+            <ArrowLeft className="h-4 w-4" /> {categoryId === 'recent' ? 'К трендам' : 'К категориям'}
           </Button>
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-serif text-xl font-semibold text-gold">
@@ -336,14 +357,18 @@ export function TrendShowcase({ categories, onRepeat, onShare, onEdit, onRemove,
             </h3>
             <span className="text-xs text-muted-foreground">{category?.total || 0}</span>
           </div>
-          {pageError ? <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{pageError}</p> : null}
+          {pageError ? <div role="alert" className="space-y-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+            <p>{pageError}</p>
+            <Button type="button" variant="secondary" disabled={pageLoading}
+              onClick={() => void loadPage(categoryId, page + 1)}>Повторить загрузку</Button>
+          </div> : null}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {pageItems.map((trend) => (
               <LiveTile key={trend.id} trend={trend} isAdmin={isAdmin} onPreview={setSelected} className="w-full" />
             ))}
           </div>
           {pageLoading ? <div role="status" className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin" /></div> : null}
-          {hasMore && !pageLoading ? (
+          {hasMore && !pageLoading && !pageError ? (
             <Button type="button" variant="secondary" className="w-full" onClick={() => void loadPage(categoryId, page + 1)}>
               Показать ещё
             </Button>
