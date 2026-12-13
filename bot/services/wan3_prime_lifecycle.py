@@ -123,7 +123,7 @@ class LazyWan3PrimeTransport:
         return self._service
 
     async def create_task(
-        self, recipe: Wan3PrimeRecipe, *, callback_url: str | None, persist_input=None,
+        self, recipe: Wan3PrimeRecipe, *, callback_url: str | None, persist_input=None, local_task_id=None,
     ) -> dict[str, Any]:
         from bot.services.happywan_preview import is_happywan_model
 
@@ -134,6 +134,7 @@ class LazyWan3PrimeTransport:
                 raise Wan3PrimeValidationError("Provider input was not validated")
             return await submit_happywan(
                 recipe.provider_model, recipe.prepared_input, callback_url=callback_url, persist_input=persist_input,
+                local_task_id=local_task_id,
             )
         if recipe.model == WAN3_MODEL_KEY:
             service = self._get_service()
@@ -146,6 +147,9 @@ class LazyWan3PrimeTransport:
         return await service.submit_prepared(recipe.prepared_input, callback_url=callback_url)
 
     async def get_task_status(self, provider_task_id: str) -> dict[str, Any] | None:
+        from bot.services import happywan_neironych as native
+        if native.is_native_id(provider_task_id):
+            return await native.get_task_status(provider_task_id)
         from bot.services.kie_market_service import kie_market_service
 
         return await kie_market_service.get_task_status(provider_task_id)
@@ -338,6 +342,12 @@ class Wan3PrimeLifecycle:
         from bot.services.wan3_prime_result_repair import init_result_repair_schema
         await init_result_repair_schema()
 
+        from bot.services.happywan_neironych import (
+            init_schema as init_happywan_native_schema,
+        )
+
+        await init_happywan_native_schema()
+
     async def startup(self) -> None:
         await self.init_schema()
         async with db_backend.connect(_database_path()) as db:
@@ -363,7 +373,7 @@ class Wan3PrimeLifecycle:
                 raise
             except Exception as exc:  # noqa: BLE001 - isolate transport/storage failures with durable outcome state
                 logger.error('Wan3 recovery iteration failed: error_type=%s', type(exc).__name__)
-            await asyncio.sleep(30)
+            await asyncio.sleep(12)
 
     async def cleanup(self) -> None:
         if self._runner is not None:
@@ -768,7 +778,7 @@ class Wan3PrimeLifecycle:
 
         callback_url = self._callback_url(internal_task_id, nonce)
         logger.info('Wan3 submit: task_id=%s model=%s scenario=%s reserve=%s', internal_task_id, recipe.model, recipe.scenario, server_quote.reserve_credits)
-        async def persist_input(wire: dict[str, Any]) -> None:
+        async def persist_input(wire: dict[str, Any]):
             summary = {**server_quote.safe_request, "prepared_input": wire}
             async with db_backend.connect(_database_path()) as db:
                 updated = await db.execute(
@@ -779,10 +789,12 @@ class Wan3PrimeLifecycle:
                 if updated.rowcount != 1:
                     raise RuntimeError("Submission lease expired before the provider request")
                 await db.commit()
+            return ("wan", submission_lease_until)
 
         try:
             if type(self.transport) is LazyWan3PrimeTransport:
-                result = await self.transport.create_task(recipe, callback_url=callback_url, persist_input=persist_input)
+                result = await self.transport.create_task(recipe, callback_url=callback_url, persist_input=persist_input,
+                                                          local_task_id=internal_task_id)
             else:
                 result = await self.transport.create_task(recipe, callback_url=callback_url)
         except asyncio.CancelledError:
@@ -810,6 +822,10 @@ class Wan3PrimeLifecycle:
             await self._terminal_failure(internal_task_id, "api_error", error_message or "Provider rejected request")
         else:
             await self._mark_unknown(internal_task_id, classification, error_message or "Provider acceptance unknown")
+            if recipe.provider_model == "happywan/video" and type(self.transport) is LazyWan3PrimeTransport:
+                from bot.services import happywan_neironych as native
+                if await native.find_operation(internal_task_id):
+                    await self._mark_checked(internal_task_id, retry_seconds=12)
         return await self.status(actor, internal_task_id)
 
     def _classify_create_result(self, result: Any) -> tuple[str, str | None, str | None]:
@@ -847,6 +863,10 @@ class Wan3PrimeLifecycle:
             await db.commit()
 
     async def _bind_provider_id(self, internal_task_id: str, provider_task_id: str) -> None:
+        from bot.services import happywan_neironych as native
+        native_receipt = await native.receipt_for(provider_task_id) if native.is_native_id(provider_task_id) else None
+        if native.is_native_id(provider_task_id) and not native_receipt:
+            raise RuntimeError("Native provider receipt not persisted")
         async with db_backend.connect(_database_path()) as db:
             db.row_factory = db_backend.Row
             cursor = await db.execute(
@@ -864,6 +884,9 @@ class Wan3PrimeLifecycle:
 
             request_data = generation_partner_snapshot(request_data, accepted=True, previous=request_data)
             request_data["provider_task_id"] = provider_task_id
+            if native_receipt:
+                request_data.update(provider="neironych", provider_model=native_receipt[1],
+                                    provider_request_id=native_receipt[0])
             request_data["delivery_status"] = "pending"
             updated = await db.execute(
                 "UPDATE wan3_prime_intents SET provider_task_id = ?, status = 'submitted', provider_state = 'waiting', lease_until = NULL, updated_at = CURRENT_TIMESTAMP WHERE internal_task_id = ? AND provider_task_id IS NULL AND settled = 0 AND status IN ('submitting', 'unknown', 'submitted')",
@@ -955,6 +978,8 @@ class Wan3PrimeLifecycle:
 
             await recover_expired_submissions()
             await recover_candidates(self, limit=limit)
+            if type(self.transport) is LazyWan3PrimeTransport:
+                await self._recover_native_happywan(limit=limit)
         async with db_backend.connect(_database_path()) as db:
             db.row_factory = db_backend.Row
             if provider_task_id:
@@ -1015,6 +1040,30 @@ class Wan3PrimeLifecycle:
             await self.deliver_ready_once(self.telegram_bot, limit=limit)
         return processed
 
+    async def _recover_native_happywan(self, *, limit):
+        from bot.services import happywan_neironych as native
+        async with db_backend.connect(_database_path()) as db:
+            rows = await (await db.execute("""SELECT i.internal_task_id,n.operation_id
+                FROM wan3_prime_intents i JOIN happywan_native_operations n
+                ON i.internal_task_id=n.local_task_id
+                WHERE i.status='unknown' AND i.settled=0 AND i.provider_task_id IS NULL
+                AND (i.next_attempt_at IS NULL OR i.next_attempt_at<=CURRENT_TIMESTAMP)
+                AND (i.lease_until IS NULL OR i.lease_until<=CURRENT_TIMESTAMP)
+                ORDER BY i.updated_at LIMIT ?""", (limit,))).fetchall()
+        for task_id, operation in rows:
+            if not await self._claim_reconcile_lease(task_id, respect_backoff=True):
+                continue
+            try:
+                outcome = await native.advance(operation)
+                if outcome == "accepted":
+                    await self._bind_provider_id(task_id, operation)
+                elif outcome == "rejected":
+                    await self._terminal_failure(task_id, "api_error", "Neironych rejected HappyWan request")
+            except Exception as exc:  # noqa: BLE001 - preserve ambiguous payment state
+                logger.warning("happywan_native_recovery_deferred task=%s error_type=%s", task_id, type(exc).__name__)
+            finally:
+                await self._mark_checked(task_id, retry_seconds=12)
+
     async def _defer_provider(self, row, *, state: str = 'unconfirmed') -> None:
         from bot.services.wan3_prime_storage_policy import positive_setting
 
@@ -1056,7 +1105,7 @@ class Wan3PrimeLifecycle:
                     logger.warning('Wan3 provider waiting escalated: task_id=%s provider_task_id=%s state=%s',
                                    row['internal_task_id'], row['provider_task_id'], provider_state)
             else:
-                retry_at = (datetime.now(UTC) + timedelta(seconds=30 if state in PENDING_STATES else 60)).replace(tzinfo=None).isoformat(sep=' ')
+                retry_at = (datetime.now(UTC) + timedelta(seconds=12 if str(row['provider_task_id']).startswith('hwn:') else (30 if state in PENDING_STATES else 60))).replace(tzinfo=None).isoformat(sep=' ')
                 await db.execute('UPDATE wan3_prime_intents SET provider_state = ?, lease_until = NULL, '
                     'last_checked_at = CURRENT_TIMESTAMP, next_attempt_at = ?, updated_at = CURRENT_TIMESTAMP '
                     'WHERE internal_task_id = ? AND settled = 0', (provider_state, retry_at, row['internal_task_id']))
@@ -1244,10 +1293,19 @@ class Wan3PrimeLifecycle:
             downloader = LocalResultDownloader()
         try:
             stored_path = dict(row).get('result_path')
-            local_path = stored_path if stored_path and os.path.isfile(stored_path) else await downloader.download(urls[0], task_id=row["internal_task_id"])
+            from bot.services import happywan_neironych as native
+            if stored_path and os.path.isfile(stored_path):
+                local_path = stored_path
+            elif native.is_native_id(row["provider_task_id"]):
+                local_path = await native.download_content(row["provider_task_id"],
+                    Path("static/uploads/wan3_prime/results") / (row["internal_task_id"] + ".mp4"),
+                    maximum=int(os.getenv("WAN3_RESULT_MAX_BYTES", str(250 * 1024 * 1024))))
+            else:
+                local_path = await downloader.download(urls[0], task_id=row["internal_task_id"])
         except Exception as exc:  # noqa: BLE001 - isolate transport/storage failures with durable outcome state
             logger.warning("Wan3 result download failed: task=%s reason=%s", row["internal_task_id"], type(exc).__name__)
-            await reject_invalid_result(row["internal_task_id"])
+            if not native.is_native_id(row["provider_task_id"]) or isinstance(exc, ValueError):
+                await reject_invalid_result(row["internal_task_id"])
             return False
         if not local_path or not os.path.exists(local_path):
             await reject_invalid_result(row["internal_task_id"])
@@ -1341,8 +1399,8 @@ class Wan3PrimeLifecycle:
                 return False
             request_data = json.loads(task['request_data'] or '{}')
             request_data.update({
-                "provider": "kie",
-                "provider_model": row["provider_model"],
+                "provider": request_data.get("provider", "kie"),
+                "provider_model": request_data.get("provider_model", row["provider_model"]),
                 "provider_task_id": row["provider_task_id"],
                 "model": wan3_model_spec(row["provider_model"]).key,
                 "wan3_prime": True,

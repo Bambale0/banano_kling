@@ -1196,24 +1196,33 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
                 resolution=quality or "720p", callBackUrl=callback or None,
             ))
         if model == "happywan":
+            from bot.services import happywan_neironych as native
             from bot.services.happywan_settings import MODEL_KEYS
             from bot.services.happywan_transport import submit_happywan
             from bot.services.wan3_prime_lifecycle import _extract_provider_task_id
 
+            initial = await _task_row(task_id)
+            expected_lease = int(initial[11] or 0) if initial else 0
+
             async def check_submission_lease(_wire):
                 current = await _task_row(task_id)
                 if (not current or current[4] != "pending" or current[5] != "submitting"
-                        or int(current[11] or 0) <= int(time.time())):
+                        or int(current[11] or 0) != expected_lease or expected_lease <= int(time.time())):
                     raise RuntimeError("HappyWan web submission lease expired")
+                return ("web", expected_lease)
 
             result = await submit_happywan(
                 MODEL_KEYS[model], payload["happywan_input"], callback_url=callback or None,
                 persist_input=check_submission_lease,
+                local_task_id=task_id,
             )
             if isinstance(result, dict):
                 identifier = _extract_provider_task_id(result)
                 if identifier:
                     return identifier, False
+            if (isinstance(result, dict) and result.get("error") == "api_error"
+                    and await native.find_operation(task_id)):
+                return None, True
             return identifier_from(result)
         if model in ("wan_3", "wan_3_prime"):
             from bot.services.wan3_models import wan3_service_for_model
@@ -1335,14 +1344,18 @@ async def _submit_to_provider(task_id: str, payload: dict) -> tuple[str | None, 
 
 async def _provider_check(task_id: str, provider_task_id: str, model: str) -> tuple[str, str | list[str] | None]:
     if model == "happywan":
+        from bot.services import happywan_neironych as native
         from bot.services.happywan_settings import MODEL_KEYS
         from bot.services.wan3_prime_lifecycle import _extract_result_urls
 
-        data = await kie_market_service.get_task_status(provider_task_id)
+        data = (await native.get_task_status(provider_task_id) if native.is_native_id(provider_task_id)
+                else await kie_market_service.get_task_status(provider_task_id))
         if (not isinstance(data, dict) or data.get("taskId") != provider_task_id
                 or (data.get("model") and data["model"] != MODEL_KEYS[model])):
             return "pending", None
         state = str(data.get("state") or data.get("status") or "pending").lower()
+        if native.is_native_id(provider_task_id):
+            return state, provider_task_id if state == "success" else None
         return state, _provider_result_url(_extract_result_urls(data))
     if model == "banana_3":
         from bot.services.neironych_nano_banana_provider import nano_banana_3_provider
@@ -1573,10 +1586,30 @@ async def _process_task(row, *, claimed_from: str) -> None:
     if phase == "settling":
         await _capture_completed(row)
         return
-    if now > int(row[10] or now + 1):
+    native_operation = None
+    if str(row[3]) == "happywan":
+        from bot.services import happywan_neironych as native
+        if native.is_native_id(str(row[6] or "")):
+            native_operation = str(row[6])
+        elif phase == "submitting" and claimed_from != "queued":
+            native_operation = await native.find_operation(task_id)
+    if now > int(row[10] or now + 1) and not native_operation:
         await _release_failed(row, "deadline_exceeded")
         return
     if phase == "submitting" and claimed_from != "queued":
+        if native_operation:
+            outcome = await native.advance(native_operation)
+            if outcome == "rejected":
+                await _release_failed(row, "provider_rejected")
+            elif outcome == "accepted":
+                async with db_backend.connect() as db:
+                    await db.execute("""UPDATE web_generation_tasks SET provider_task_id=?,phase='provider',
+                        lease_until_epoch=?,updated_at_epoch=? WHERE task_id=? AND status='pending' AND phase='submitting'""",
+                        (native_operation, now + 12, now, task_id))
+                    await db.commit()
+            else:
+                await _task_update(task_id, "submitting", until=now + 12, error_code="native_ack_unconfirmed")
+            return
         from bot.services.neironych_nano_banana_provider import (
             nano_banana_3_provider,
             native_client_id,
@@ -1635,7 +1668,9 @@ async def _process_task(row, *, claimed_from: str) -> None:
         elif explicit_rejection:
             await _release_failed(row, "provider_rejected")
         else:
-            # The current lease remains in effect and expires after timeout.
+            # An ambiguous native intent is recoverable without a second paid operation.
+            if str(row[3]) == "happywan" and await native.find_operation(task_id):
+                await _task_update(task_id, "submitting", until=int(time.time()) + 12, error_code="native_ack_unconfirmed")
             logger.warning("web_provider_submission_waiting task=%s", task_id)
         return
     if phase not in ("provider", "checking"):
@@ -1681,9 +1716,10 @@ async def _process_task(row, *, claimed_from: str) -> None:
         from bot.web_media_delivery import archive_web_result
 
         try:
-            durable_url = await archive_web_result(
-                result_url, task_id, str(row[12]), str(row[2]),
-            )
+            if native_operation:
+                durable_url = await native.archive_web_content(native_operation, task_id, str(row[12]))
+            else:
+                durable_url = await archive_web_result(result_url, task_id, str(row[12]), str(row[2]))
         except Exception:
             logger.exception("web_result_delivery_retry task=%s", task_id)
             await _task_update(task_id, "provider", until=now + _seconds(
@@ -1727,7 +1763,7 @@ async def _process_task(row, *, claimed_from: str) -> None:
             await db.commit()
         await _capture_completed(await _task_row(task_id))
         return
-    await _task_update(task_id, "provider", until=int(time.time()) + _POLL_INTERVAL_SECONDS)
+    await _task_update(task_id, "provider", until=int(time.time()) + (12 if native_operation else _POLL_INTERVAL_SECONDS))
 
 
 async def _pending_web_tasks_exist() -> bool:
