@@ -104,3 +104,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - #858 released at 676ace01 in deploy 49101445947. New base b9479f12 includes #859 and #857, deployed in run 49107827700 with matching container and Mini App revisions, healthy and HTTP 200.
 - Reconcile historical test IDs with the current pytest evidence only. Distinguish missing from non-passing results and count shared IDs once. Coverage stays incomplete even if every indexed test passes. No changes to branch protection.
 - RED missing reconciliation module. GREEN four new unittest cases and two index checks. Actual pre-sync artifact 16669499001 from CI 49099205113 on a1a92e74 reproduced 106/110 passed with exactly the four #858 nodes missing. New checkout requires fresh CI.
+
+## UGC-02 — first complete run of the indexed subset
+
+- All four checks passed on #842 head 75f6cfd1, run 49112644188. Verified artifacts 16675079617 and 16676666963 against checkout 6d4000c222dad9ef290b6e7412dd58709127daf0. All 110 indexed node IDs passed, none missing or not_passed, covering the 116 historical rows across 40 literal IDs. Backend artifact totals 6810 passed and 316 not_passed. Combined report contains 7144 records including 18 ordered browser commands, successful completion and matching SHA.
+- #840 merged at 34a33a29b1d9e27190d52f361f930ff7f1816505. Sync both architecture documents unchanged. New CI needed. Historical subset verification does not resolve unknown role, surface, provider and lifecycle combinations. No protected gate activation or migration.
