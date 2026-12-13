@@ -20,6 +20,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
     let cancelled = false
     setOriginal(null)
     setError('')
+    setSaved(false)
     trendContent(trendId).then((content) => {
       if (cancelled) return
       setOriginal(content)
@@ -65,10 +66,10 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       {original.prompt_editable ? <label className="block text-sm">Промпт тренда — виден только администраторам
         <Textarea aria-label="Промпт тренда" value={prompt} disabled={saving} rows={8} maxLength={original.prompt_max_length ?? 30000}
           onChange={(event) => { setPrompt(event.target.value); setSaved(false) }} />
-      </label> : <p className="text-xs text-muted-foreground">Промпт этого тренда хранится в отдельном рецепте. Откройте его в студии модели.</p>}
+      </label> : <p className="text-xs text-muted-foreground">Для этого тренда здесь можно изменить только название.</p>}
       <p className="text-xs text-muted-foreground">Изменения применяются к новым повторам. Сохраните ссылки на референсы и переменные шаблона.</p>
       <Button type="button" disabled={disabled || saving || !title.trim() || (original.prompt_editable && !prompt.trim())}
-        onClick={() => void save()}>{saving ? 'Сохраняю…' : 'Сохранить название и промпт'}</Button>
+        onClick={() => void save()}>{saving ? 'Сохраняю…' : original.prompt_editable ? 'Сохранить название и промпт' : 'Сохранить название'}</Button>
       {saved ? <p role="status" className="text-sm">Изменения сохранены</p> : null}
     </> : null}
   </div>

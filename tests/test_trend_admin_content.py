@@ -46,9 +46,9 @@ async def editor(monkeypatch, tmp_path):
     from bot import trend_preview_admin as api
     path = tmp_path / 'editor.db'
     async with aiosqlite.connect(path) as db:
-        await db.execute('CREATE TABLE user_prompts (id INTEGER PRIMARY KEY, title TEXT, prompt_text TEXT, generation_settings TEXT, updated_at TEXT, preview_url TEXT, uses_count INTEGER)')
-        await db.execute('INSERT INTO user_prompts VALUES (42, ?, ?, ?, NULL, ?, 9)',
-                         ('Old title', 'Use @Image1 in a garden', '{}', '/uploads/preview.mp4'))
+        await db.execute('CREATE TABLE user_prompts (id INTEGER PRIMARY KEY, title TEXT, prompt_text TEXT, generation_settings TEXT, updated_at TEXT, preview_url TEXT, uses_count INTEGER, model TEXT)')
+        await db.execute('INSERT INTO user_prompts VALUES (42, ?, ?, ?, NULL, ?, 9, ?)',
+                         ('Old title', 'Use @Image1 in a garden', '{}', '/uploads/preview.mp4', 'seedance_2_5'))
         await db.commit()
     async def read(prompt_id):
         async with aiosqlite.connect(path) as db:
@@ -57,7 +57,7 @@ async def editor(monkeypatch, tmp_path):
             if not row:
                 return None
             result = dict(row)
-            result.update(tags=['trend'], model='seedance_2_5')
+            result.update(tags=['trend'])
             result['generation_settings'] = json.loads(result['generation_settings'])
             return result
     monkeypatch.setattr(api, 'get_prompt_by_id', read)
@@ -157,3 +157,73 @@ async def test_audit_failure_rolls_back_content_change(editor, monkeypatch):
     status, _ = await call(op='update', revision=payload['content']['revision'], title='Must rollback')
     assert status == 500
     assert (await read(42))['title'] == 'Old title'
+
+
+@pytest.fixture
+async def happywan_editor(editor):
+    import json
+
+    from bot import trend_preview_admin as api
+    recipe = {"model": "happywan", "scenario": "reference", "prompt": "Run with @Image1 in {{place}}",
+              "images": ["https://private.example/reference.png"], "_published_photo_options": True}
+    async with api.db_backend.connect() as db:
+        await db.execute("UPDATE user_prompts SET model=?, prompt_text=?, generation_settings=? WHERE id=42",
+                         ("happywan", "Wan 3.0 curated recipe", '{"wan3_recipe_version":1}'))
+        await db.execute("CREATE TABLE wan3_prime_trend_recipes (trend_id INTEGER PRIMARY KEY, recipe_json TEXT, "
+                         "slots_json TEXT, publication_key TEXT, updated_at TEXT)")
+        await db.execute("INSERT INTO wan3_prime_trend_recipes VALUES (42, ?, ?, 'same-key', NULL)",
+                         (json.dumps(recipe), '[{"key":"Image1","binding":"upload"}]'))
+        await db.commit()
+    return editor
+
+
+async def test_happywan_edit_changes_private_recipe_only(happywan_editor):
+    import json
+
+    from bot import trend_preview_admin as api
+    from bot.trend_visibility import sanitize_prompt_for_public
+    call, read = happywan_editor
+    _, response = await call()
+    content = response["content"]
+    assert content["prompt_text"] == "Run with @Image1 in {{place}}"
+    assert content["prompt_editable"] and content["prompt_max_length"] == 20000
+    assert "private.example" not in str(response)
+    change = "Walk with @Image1 in {{place}}"
+    status, saved = await call(op="update", revision=content["revision"], title="Updated", prompt_text=change)
+    assert status == 200 and saved["content"]["prompt_text"] == change
+    assert saved["content"]["revision"] != content["revision"]
+    assert (await call())[1]["content"]["prompt_text"] == change
+    row = await read(42)
+    assert row["prompt_text"] == "Wan 3.0 curated recipe"
+    assert sanitize_prompt_for_public(row)["prompt_text"] == ""
+    assert row["preview_url"] == "/uploads/preview.mp4" and row["uses_count"] == 9
+    async with api.db_backend.connect() as db:
+        recipe, slots, key = await (await db.execute(
+            "SELECT recipe_json,slots_json,publication_key FROM wan3_prime_trend_recipes WHERE trend_id=42"
+        )).fetchone()
+        assert json.loads(recipe) == {"model": "happywan", "scenario": "reference", "prompt": change,
+                                     "images": ["https://private.example/reference.png"], "_published_photo_options": True}
+        assert json.loads(slots) == [{"key": "Image1", "binding": "upload"}] and key == "same-key"
+        before, after = await (await db.execute("SELECT before_state,after_state FROM trend_catalog_audit")).fetchone()
+        assert "Run with" not in before and "Walk with" not in after and "private.example" not in after
+    assert (await call(op="update", revision=content["revision"], title="Old", prompt_text=change))[0] == 409
+
+
+@pytest.mark.parametrize("text", ["No slot in {{place}}", "Run with @Image2 in {{place}}",
+                                  "Run with @Image1 in {{where}}", "x" * 20001])
+async def test_happywan_invalid_editor_input_keeps_original(happywan_editor, text):
+    call, read = happywan_editor
+    content = (await call())[1]["content"]
+    assert (await call(op="update", revision=content["revision"], title="Must not change", prompt_text=text))[0] == 400
+    assert (await read(42))["title"] == "Old title"
+
+
+async def test_happywan_private_and_public_roll_back_together(happywan_editor, monkeypatch):
+    from bot import trend_catalog_audit
+
+    call, _ = happywan_editor
+    content = (await call())[1]["content"]
+    monkeypatch.setattr(trend_catalog_audit, "append", AsyncMock(side_effect=RuntimeError("test rollback")))
+    assert (await call(op="update", revision=content["revision"], title="Must not change",
+                       prompt_text="Walk with @Image1 in {{place}}"))[0] == 500
+    assert (await call())[1]["content"] == content
