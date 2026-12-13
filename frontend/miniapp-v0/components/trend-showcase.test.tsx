@@ -237,3 +237,23 @@ describe('Trend showcase S3 preview performance', () => {
     expect(card.querySelector('img')?.getAttribute('src')).toContain(imageOriginal)
   })
 })
+
+it('opens on globally fresh trends and separately restores the curated category order', () => {
+  const unrelated = trend(1, imageOriginal)
+  const fresh = trend(5, original)
+  const row = { emoji: '', sort_order: 0, revision: 1, is_visible: true, total: 1 }
+  render(<TrendShowcase categories={[
+    { ...row, id: 1, title: 'Подборка', items: [unrelated] },
+    { ...row, id: 'recent', title: 'Сначала новые', items: [fresh] },
+  ]} onRepeat={jest.fn()} onShare={jest.fn()} />)
+  const recent = screen.getByRole('button', { name: 'Сначала новые' })
+  const editorial = screen.getByRole('button', { name: 'Актуальные' })
+  expect(recent).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 5' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Открыть тренд Тестовый тренд 1' })).toBeNull()
+  fireEvent.click(editorial)
+  expect(editorial).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Открыть тренд Тестовый тренд 1' })).toBeVisible()
+  fireEvent.click(recent)
+  expect(screen.getByRole('button', { name: 'Все новые тренды' })).toBeVisible()
+})

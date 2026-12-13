@@ -55,6 +55,23 @@ _MEMBER_FROM = (
     + _PUBLIC_TREND_WHERE
 )
 
+_VISIBLE_CATEGORY_OR_UNASSIGNED = """
+    NOT EXISTS (SELECT 1 FROM trend_category_items ti WHERE ti.prompt_id = p.id)
+    OR EXISTS (
+        SELECT 1 FROM trend_category_items ti
+        JOIN trend_categories tc ON tc.id = ti.category_id
+        WHERE ti.prompt_id = p.id AND tc.is_visible = 1
+    )
+"""
+_RECENT_FROM = "FROM user_prompts p WHERE " + _PUBLIC_TREND_WHERE + " AND (" + _VISIBLE_CATEGORY_OR_UNASSIGNED + ")"
+
+
+def _recent_meta() -> dict[str, Any]:
+    return {
+        "id": "recent", "title": "Сначала новые", "emoji": "",
+        "sort_order": -1, "is_visible": True, "revision": 0,
+    }
+
 
 def _title(value: Any) -> str:
     result = " ".join(str(value or "").split())
@@ -180,17 +197,7 @@ async def public_trend_by_id(trend_id: int, *, tariff: str = "standard") -> dict
             FROM user_prompts p
             WHERE p.id = ?
               AND """ + _PUBLIC_TREND_WHERE + """
-              AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM trend_category_items ti
-                      WHERE ti.prompt_id = p.id
-                  )
-                  OR EXISTS (
-                      SELECT 1 FROM trend_category_items ti
-                      JOIN trend_categories tc ON tc.id = ti.category_id
-                      WHERE ti.prompt_id = p.id AND tc.is_visible = 1
-                  )
-              )
+              AND (""" + _VISIBLE_CATEGORY_OR_UNASSIGNED + """)
             LIMIT 1
             """,
             (trend_id,),
@@ -223,14 +230,15 @@ async def _attach_successful_repeat_counts(items: list[dict[str, Any]]) -> None:
 async def _list_page(
     db: Any,
     *,
-    category_id: int | None,
+    category_id: int | str | None,
     limit: int,
     offset: int,
     tariff: str,
     is_admin: bool = False,
 ) -> tuple[int, list[dict[str, Any]]]:
-    clause = _UNASSIGNED_FROM if category_id is None else _MEMBER_FROM
-    args: tuple[Any, ...] = () if category_id is None else (category_id,)
+    recent = category_id == "recent"
+    clause = _RECENT_FROM if recent else (_UNASSIGNED_FROM if category_id is None else _MEMBER_FROM)
+    args: tuple[Any, ...] = () if recent or category_id is None else (category_id,)
     cursor = await db.execute("SELECT COUNT(*) " + clause, args)
     row = await cursor.fetchone()
     total = int(row[0] or 0)
@@ -239,12 +247,12 @@ async def _list_page(
 
     sort = (
         "p.created_at DESC, p.id DESC"
-        if category_id is None
+        if recent or category_id is None
         else "ti.sort_order ASC, p.id ASC"
     )
     badge_cols = (
         "'' AS showcase_badge, '' AS showcase_badge_until"
-        if category_id is None
+        if recent or category_id is None
         else "ti.badge AS showcase_badge, ti.badge_until AS showcase_badge_until"
     )
     cursor = await db.execute(
@@ -262,7 +270,7 @@ async def _list_page(
 
 
 async def list_catalog(
-    *, is_admin: bool = False, per_category: int = 6, tariff: str = "standard"
+    *, is_admin: bool = False, per_category: int = 6, tariff: str = "standard", include_recent: bool = False
 ) -> list[dict[str, Any]]:
     limit = min(12, max(1, int(per_category)))
     async with db_backend.connect(database.DATABASE_PATH) as db:
@@ -277,6 +285,11 @@ async def list_catalog(
             )
         categories = await cursor.fetchall()
         result = []
+        if include_recent:
+            total, items = await _list_page(
+                db, category_id="recent", limit=limit, offset=0, tariff=tariff, is_admin=is_admin,
+            )
+            result.append({**_recent_meta(), "total": total, "items": items})
         for row in categories:
             total, items = await _list_page(
                 db,
@@ -329,7 +342,10 @@ async def category_page(
     safe_limit = min(100, max(1, int(limit)))
     async with db_backend.connect(database.DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
-        if category_id == "unassigned":
+        if category_id == "recent":
+            meta = _recent_meta()
+            key: int | str | None = "recent"
+        elif category_id == "unassigned":
             meta = {
                 "id": "unassigned",
                 "title": "Без категории" if is_admin else "Другие тренды",
@@ -337,7 +353,7 @@ async def category_page(
                 "is_visible": True,
                 "revision": 0,
             }
-            key: int | None = None
+            key = None
         else:
             row = await _category_row(db, _positive_id(category_id))
             if not is_admin and not row["is_visible"]:
