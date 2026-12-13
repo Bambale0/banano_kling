@@ -13,7 +13,7 @@ export interface ShowcaseTrend extends PromptItem {
 }
 
 export interface ShowcaseCategory {
-  id: number | 'unassigned' | 'recent'
+  id: number | 'unassigned'
   title: string
   emoji: string
   sort_order: number
@@ -94,8 +94,8 @@ async function call<T>(
   }
 }
 
-export async function fetchTrendCatalog(limit = 6, forceRefresh = false, includeRecent = false): Promise<ShowcaseCategory[]> {
-  const payload = { limit, ...(forceRefresh ? { force_refresh: true } : {}), ...(includeRecent ? { include_recent: true } : {}) }
+export async function fetchTrendCatalog(limit = 6, forceRefresh = false): Promise<ShowcaseCategory[]> {
+  const payload = { limit, ...(forceRefresh ? { force_refresh: true } : {}) }
   const result = await call<{ ok: true; categories: ShowcaseCategory[] }>('/trends/catalog', payload, TREND_CATALOG_READ_TIMEOUT_MS)
   if (!Array.isArray(result.categories) || result.categories.some((category) =>
     !category || typeof category.title !== 'string' || !Array.isArray(category.items)
@@ -106,7 +106,7 @@ export async function fetchTrendCatalog(limit = 6, forceRefresh = false, include
 }
 
 export async function fetchTrendCategory(
-  categoryId: number | 'unassigned' | 'recent',
+  categoryId: number | 'unassigned',
   page = 1,
   limit = 24,
 ): Promise<ShowcasePage> {

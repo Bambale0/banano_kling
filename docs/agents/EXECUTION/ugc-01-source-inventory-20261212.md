@@ -98,3 +98,9 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - #858 checkout 021bd0675182b8c2ba8ee1639a1e040fe5d3fb40, run 49098200463, job 151030168403 finished successfully with 6744 passed. Verified four explicit PASSED lines for Banana 2 Classic, Kling 4K and Veo Lite. These tests are on a separate PR. The combined index has 116 rows and 110 distinct nodes across different executions, with at least one scoped check per literal ID. No claim of one full baseline run or complete feature coverage.
 - Preserve all #856 files from tanyapi 1a838145b63ddbfd539e0ba4c3dafa383c5dfa57. Fresh CI required. Gate remains inactive.
+
+## UGC-02 — single-checkout reconciliation after #858
+
+- #858 released at 676ace01 in deploy 49101445947. New base b9479f12 includes #859 and #857, deployed in run 49107827700 with matching container and Mini App revisions, healthy and HTTP 200.
+- Reconcile historical test IDs with the current pytest evidence only. Distinguish missing from non-passing results and count shared IDs once. Coverage stays incomplete even if every indexed test passes. No changes to branch protection.
+- RED missing reconciliation module. GREEN four new unittest cases and two index checks. Actual pre-sync artifact 16669499001 from CI 49099205113 on a1a92e74 reproduced 106/110 passed with exactly the four #858 nodes missing. New checkout requires fresh CI.

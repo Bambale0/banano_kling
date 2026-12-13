@@ -3,14 +3,9 @@
 import re
 
 
-def combine_evidence(backend, browser, expected_sha, expected_commands):
-    """Use a trusted caller's SHA and ordered command list, not report claims."""
+def backend_results(backend, expected_sha):
     if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_sha):
         raise ValueError("Invalid expected SHA")
-    if not isinstance(expected_commands, (list, tuple)) or not expected_commands or not all(
-        isinstance(name, str) and re.fullmatch(r"[a-z0-9._-]+", name) for name in expected_commands
-    ) or len(expected_commands) != len(set(expected_commands)):
-        raise ValueError("Invalid trusted command list")
     if not isinstance(backend, dict) or backend.get("sha") != expected_sha or type(backend.get("exit_code")) is not int or backend["exit_code"] != 0:
         raise ValueError("Backend session failed or SHA mismatched")
     rows = backend.get("results")
@@ -26,6 +21,16 @@ def combine_evidence(backend, browser, expected_sha, expected_commands):
             raise ValueError("Invalid or duplicate backend result")
         seen.add(node)
         results.append({"id": node, "outcome": outcome})
+    return results
+
+
+def combine_evidence(backend, browser, expected_sha, expected_commands):
+    """Use a trusted caller's SHA and ordered command list, not report claims."""
+    results = backend_results(backend, expected_sha)
+    if not isinstance(expected_commands, (list, tuple)) or not expected_commands or not all(
+        isinstance(name, str) and re.fullmatch(r"[a-z0-9._-]+", name) for name in expected_commands
+    ) or len(expected_commands) != len(set(expected_commands)):
+        raise ValueError("Invalid trusted command list")
     if not isinstance(browser, list) or len(browser) != len(expected_commands) + 2 or not all(isinstance(row, dict) for row in browser):
         raise ValueError("Incomplete browser session")
     if browser[0] != {"type": "session", "sha": expected_sha}:
