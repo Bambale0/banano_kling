@@ -37,3 +37,13 @@ test('a denied read never reveals text fields', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Нет доступа')
   expect(screen.queryByLabelText('Промпт тренда')).not.toBeInTheDocument()
 })
+
+test('a locked editor describes and saves only title', async () => {
+  const locked = { ...content, prompt_text: '', prompt_editable: false }
+  api.mockResolvedValue(locked)
+  render(<TrendContentEditor trendId={42} disabled={false} onSaved={jest.fn().mockResolvedValue(undefined)} />)
+  const button = await screen.findByRole('button', { name: /^Сохранить название$/ })
+  expect(screen.queryByLabelText('Промпт тренда')).not.toBeInTheDocument()
+  fireEvent.click(button)
+  await waitFor(() => expect(api).toHaveBeenLastCalledWith(42, { title: locked.title, revision: locked.revision }))
+})
