@@ -134,6 +134,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     if not is_video:
         assert destinations[0].text == "✅ Повтор в Mini App"
     button = preview_markup.inline_keyboard[1][0]
+    if is_video:
+        assert (preview_sender.await_args.kwargs["width"], preview_sender.await_args.kwargs["height"]) == (720, 1280)
     assert button.text == "Опубликовать" and button.url is None
     native_sender.assert_not_awaited()
     bot.send_rich_message.assert_not_awaited()
@@ -230,6 +232,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         params = native_sender.await_args.kwargs
         method = (methods.SendVideo if is_video else methods.SendPhoto)(**params)
         assert method.chat_id == channel_id and getattr(method, media_kind) == file_id
+        if is_video:
+            assert (method.width, method.height) == (720, 1280)
         assert method.reply_markup is None and method.allow_paid_broadcast is False
         assert method.caption.startswith(channel_share.CAPTION)
         entity, = method.caption_entities
@@ -244,6 +248,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         params = native_sender.await_args.kwargs
         method = (methods.SendVideo if is_video else methods.SendPhoto)(**params)
         assert method.chat_id == channel_id and getattr(method, media_kind) == file_id
+        if is_video:
+            assert (method.width, method.height) == (720, 1280)
         assert method.caption == channel_share.CAPTION and method.parse_mode is None
         repeat = method.reply_markup.inline_keyboard[0][0]
         assert repeat.style == "danger" and repeat.text == "💫 Повторить ↗"
@@ -263,6 +269,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     blocks = json.loads(wire)["blocks"]
     assert [block["type"] for block in blocks] == [media_kind, "paragraph", "paragraph", "paragraph", "buttons"]
     assert blocks[0][media_kind]["media"] == file_id
+    if is_video:
+        assert (blocks[0]["video"]["width"], blocks[0]["video"]["height"]) == (720, 1280)
     assert blocks[1]["text"]["text"] == "🔖 ПОВТОРИ"
     assert blocks[-1]["align"] == "center"
     assert blocks[-1]["buttons"] == [{
@@ -648,3 +656,42 @@ async def test_managed_result_preview_uploads_file_before_arming_publish(monkeyp
         delete_draft.assert_awaited_once_with(key)
         if outcome == "rejected":
             message.answer.assert_awaited_once_with(channel_share.PREVIEW_FAILED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actual,expected_media", [((720, 1280), "upload"), ((720, 720), "existing")])
+async def test_old_square_video_id_is_replaced_only_if_original_dimensions_differ(monkeypatch, tmp_path, actual, expected_media):
+    from aiogram import types
+
+    from bot.handlers import telegram_photo_channel_share as channel_share
+
+    original = types.FSInputFile(tmp_path / "source.mp4")
+    monkeypatch.setattr(channel_share, "_stage_managed_preview", lambda *_: original)
+    monkeypatch.setattr(channel_share, "telegram_video_geometry", AsyncMock(return_value={
+        "width": actual[0], "height": actual[1],
+    }))
+    cache = AsyncMock(return_value=True)
+    monkeypatch.setattr(channel_share.redis_service, "set", cache)
+    sent = SimpleNamespace(
+        video=SimpleNamespace(file_id="fixed-video-id", width=720, height=720),
+        edit_reply_markup=AsyncMock(),
+    )
+    message = SimpleNamespace(chat=SimpleNamespace(id=123), answer_video=AsyncMock(return_value=sent))
+    await channel_share._preview(message, {
+        "generation_id": 456, "file_id": "square-video-id", "media_kind": "video",
+        "layout": "inline", "caption": channel_share.CAPTION, "width": 720, "height": 720,
+        "video_source": "/uploads/feed/source.mp4",
+    }, REPEAT_TOKEN)
+    call = message.answer_video.await_args.kwargs
+    assert (call["width"], call["height"]) == actual
+    if expected_media == "upload":
+        assert call["video"] is original
+        assert call["reply_markup"] is None
+        new_draft = json.loads(cache.await_args.args[1])
+        assert (new_draft["width"], new_draft["height"]) == actual
+        assert new_draft["file_id"] == "fixed-video-id"
+        sent.edit_reply_markup.assert_awaited_once()
+    else:
+        assert call["video"] == "square-video-id"
+        assert call["reply_markup"] is not None
+        cache.assert_not_awaited()

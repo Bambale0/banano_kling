@@ -21,3 +21,10 @@ channel selection. The private preview now uploads canonical managed media from
 storage and arms confirmation only after persisting Telegram's file ID.
 No remote URL is used when posting to the channel. If preview fails, tell the
 user nothing was published. No automatic replay of a channel send.
+
+## Video aspect ratio
+Pass the video's actual display width and height in private preview and in both
+Telegram publication layouts. For a cached Telegram video reported as square
+or without dimensions, probe the canonical published file when available.
+Re-upload that file only if its dimensions differ; a real square remains square.
+No transcoding, padding, or forced aspect ratio.
