@@ -29,8 +29,8 @@ class TrendCatalogReadCache:
         if not 0 <= ttl_seconds <= 120:
             raise ValueError("Invalid trends catalog cache TTL")
         self.ttl_seconds = ttl_seconds
-        self._entries: dict[tuple[bool, str, int, bool], tuple[float, list]] = {}
-        self._locks: WeakValueDictionary[tuple[bool, str, int, bool], asyncio.Lock] = WeakValueDictionary()
+        self._entries: dict[tuple[bool, str, int], tuple[float, list]] = {}
+        self._locks: WeakValueDictionary[tuple[bool, str, int], asyncio.Lock] = WeakValueDictionary()
         self._revision = 0
 
     def invalidate(self) -> None:
@@ -38,9 +38,9 @@ class TrendCatalogReadCache:
         self._entries.clear()
 
     async def get(
-        self, *, is_admin: bool, tariff: str, limit: int, include_recent: bool = False,
+        self, *, is_admin: bool, tariff: str, limit: int,
     ) -> list:
-        key = (is_admin, tariff, max(1, min(12, int(limit))), include_recent)
+        key = (is_admin, tariff, max(1, min(12, int(limit))))
         cached = self._entries.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1]
@@ -52,7 +52,6 @@ class TrendCatalogReadCache:
             revision = self._revision
             result = await trend_catalog.list_catalog(
                 is_admin=is_admin, tariff=tariff, per_category=key[2],
-                **({"include_recent": True} if include_recent else {}),
             )
             if self.ttl_seconds and revision == self._revision:
                 self._entries[key] = (time.monotonic() + self.ttl_seconds, result)
@@ -122,7 +121,6 @@ async def miniapp_trend_catalog(request: web.Request) -> web.Response:
         catalog = await request.app[_CATALOG_CACHE].get(
             is_admin=is_admin,
             limit=payload.get("limit", 6),
-            include_recent=payload.get("include_recent") is True,
             tariff=await get_trend_display_tariff(actor_id),
         )
         return web.json_response(
