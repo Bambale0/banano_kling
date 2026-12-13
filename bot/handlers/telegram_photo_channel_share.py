@@ -118,11 +118,12 @@ async def offer_share_format(
     if not await redis_service.set(_key(owner_id, "format", token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
         return False
     await message.answer(
-        "Как поделиться постом? Оба варианта отправят фото или видео с подписью.",
-        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="С кнопкой", callback_data=f"tpformat_inline_{token}"),
-            types.InlineKeyboardButton(text="Без кнопки", callback_data=f"tpformat_caption_{token}"),
-        ]]),
+        "Оба формата отправляют фото или видео с подписью. "
+        "Выберите, где будет «Повторить»: внутри поста розовой кнопкой или отдельной кнопкой снизу.",
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
+            [types.InlineKeyboardButton(text="С кнопкой под постом", callback_data=f"tpformat_inline_{token}")],
+            [types.InlineKeyboardButton(text="Без кнопки под постом", callback_data=f"tpformat_rich_{token}")],
+        ]),
     )
     return True
 
@@ -137,13 +138,14 @@ async def select_share_format(callback: types.CallbackQuery):
     owner_id = callback.from_user.id
     layout, _, token = str(callback.data).removeprefix("tpformat_").partition("_")
     draft = await _load(owner_id, "format", token) if (
-        layout in {"inline", "caption"} and TOKEN_RE.fullmatch(token)
+        layout in {"inline", "rich", "caption"} and TOKEN_RE.fullmatch(token)
     ) else None
     if not draft or not await _live_draft_card(draft) or not await claim_photo_share_action("channel-format", token):
         await callback.answer(EXPIRED, show_alert=True)
         return
     request_id = 1 + secrets.randbelow(2**31 - 1)
-    draft["layout"] = layout
+    # Pending chooser keyboards from the old version can still be clicked.
+    draft["layout"] = "rich" if layout == "caption" else layout
     draft["selection_token"] = token
     if not await redis_service.set(
         _key(owner_id, "pick", request_id), json.dumps(draft), ttl_seconds=TTL_SECONDS,
@@ -438,9 +440,7 @@ async def _preview(message, draft, token):
             await message.answer(EXPIRED)
             return
         formatting = _caption_repeat_link(draft["caption"], repeat_url)
-    layouts = (("rich", "В посте"), ("inline", "Кнопка под постом")) if layout == "rich" else (
-        ("inline", "С кнопкой"), ("caption", "Без кнопки"),
-    )
+    layouts = (("rich", "Розовая кнопка внутри"), ("inline", "Кнопка под постом"))
     markup = types.InlineKeyboardMarkup(inline_keyboard=[
         [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
         [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
@@ -496,9 +496,8 @@ async def select_photo_layout(callback: types.CallbackQuery):
     if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await callback.answer(EXPIRED, show_alert=True)
         return
-    if layout == "rich" and draft.get("layout", "rich") != "rich":
-        await callback.answer(EXPIRED, show_alert=True)
-        return
+    if layout == "caption":
+        layout = "rich"  # Earlier preview keyboards chose this label for the same intent.
     is_destination = layout in {"app", "bot"}
     if is_destination and draft.get("media_kind", "photo") != "photo":
         await callback.answer("Для видео повтор открывается в Mini App.", show_alert=True)

@@ -93,18 +93,18 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         public.assert_not_awaited()
         profile.assert_awaited_once_with("456", viewer_user_id=42)
     format_markup = answer.await_args.kwargs["reply_markup"]
-    assert [b.text for b in format_markup.inline_keyboard[0]] == ["С кнопкой", "Без кнопки"]
-    selected_format = format_markup.inline_keyboard[0][layout == "caption"]
+    assert [row[0].text for row in format_markup.inline_keyboard] == ["С кнопкой под постом", "Без кнопки под постом"]
+    selected_format = format_markup.inline_keyboard[int(layout != "inline")][0]
     choose = SimpleNamespace(
         message=message.model_copy(update={"reply_markup": format_markup}), from_user=owner,
         bot=bot, data=selected_format.callback_data, answer=AsyncMock(),
     )
     await channel_share.select_share_format(choose)
     request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
-    if layout == "rich":
-        # In-flight selection made before rollout defaults to its original format.
+    if layout == "caption":
+        # Already selected drafts keep their previously previewed layout.
         key = channel_share._key(owner.id, "pick", request.request_id)
-        entries[key] = json.dumps({k: v for k, v in json.loads(entries[key]).items() if k != "layout"})
+        entries[key] = json.dumps({**json.loads(entries[key]), "layout": "caption"})
 
     assert request.chat_is_channel and request.bot_is_member
     native_sender.assert_not_awaited()
@@ -140,7 +140,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
 
     options = {b.callback_data.split("_")[1]: b for row in preview_markup.inline_keyboard for b in row
                if (b.callback_data or "").startswith("tplayout_")}
-    expected_formats = {"rich", "inline"} if layout == "rich" else {"inline", "caption"}
+    expected_formats = {"rich", "inline"}
     assert set(options) == (expected_formats if is_video else expected_formats | {"app", "bot"})
     if layout == "caption":
         preview_caption = preview_sender.await_args.kwargs
@@ -148,7 +148,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         assert preview_caption["caption"].endswith("💫 Повторить ↗")
     if layout == "inline":
         switch = SimpleNamespace(message=message.model_copy(update={"reply_markup": preview_markup}),
-                                 from_user=owner, bot=bot, data=options["caption"].callback_data, answer=AsyncMock())
+                                 from_user=owner, bot=bot, data=options["rich"].callback_data, answer=AsyncMock())
         monkeypatch.setattr(types.Message, "answer_video" if is_video else "answer_photo", preview_sender)
         old_token = button.callback_data.removeprefix("tpchannel_")
         claim.return_value = False
@@ -159,10 +159,10 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         await channel_share.select_photo_layout(switch)
         assert channel_share._key(owner.id, "send", old_token) not in entries
         preview_markup = preview_sender.await_args.kwargs["reply_markup"]
-        assert preview_sender.await_args.kwargs["caption"].endswith("💫 Повторить ↗")
-        assert any(b.text == "✅ Без кнопки" for row in preview_markup.inline_keyboard for b in row)
+        assert preview_sender.await_args.kwargs["caption"] == channel_share.CAPTION
+        assert any(b.text == "✅ Розовая кнопка внутри" for row in preview_markup.inline_keyboard for b in row)
         switch.message = message.model_copy(update={"reply_markup": preview_markup})
-        switch.data = next(b.callback_data for row in preview_markup.inline_keyboard for b in row if b.text == "С кнопкой")
+        switch.data = next(b.callback_data for row in preview_markup.inline_keyboard for b in row if b.text == "Кнопка под постом")
         await channel_share.select_photo_layout(switch)
         preview_markup = preview_sender.await_args.kwargs["reply_markup"]
         assert preview_sender.await_args.kwargs["caption"] == channel_share.CAPTION

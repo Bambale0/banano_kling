@@ -1,9 +1,10 @@
 # Telegram publication sharing
 Baseline: `8b528dc1a5e9933fd7c8142c4f24ba1991cfb1dc` (`tanyapi`).
 
-Published photo/video: **Поделиться → С кнопкой / Без кнопки → Выбрать канал → Предпросмотр → Опубликовать**.
-Both options publish the media and editable caption in one post. Button mode uses the native row underneath;
-no-button mode puts the repeat hyperlink in the caption. Mini App actions open the same Telegram workflow.
+Published photo/video: **Поделиться → С кнопкой под постом / Без кнопки под постом → Выбрать канал → Предпросмотр → Опубликовать**.
+Both options publish the media and editable caption in one post. The first uses the native row underneath.
+The second uses a centered pink «Повторить» inside a Telegram Rich Message, never a separate row or message.
+Already-prepared caption-link drafts are honored until expiry; earlier chooser buttons follow the new meaning. Mini App actions open the same Telegram workflow.
 Copying a link remains separate. Video repeat remains Mini App only; the existing photo destination choice stays.
 No post is sent before confirmation, nor retried after an unknown Telegram outcome.
 The existing rights checks, original-result-only guard, blur policy and one-shot publish claims stay in place.
