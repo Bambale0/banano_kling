@@ -17,7 +17,8 @@
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
     "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",
     "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1",
-    "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26"
+    "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26",
+    "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -26,8 +27,8 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 116,
-    "historical_unique_nodes": 110,
+    "historical_rows": 145,
+    "historical_unique_nodes": 139,
     "identifiers_without_historical_rows": 0
   },
   "entries": [
@@ -103,11 +104,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[banana_2_classic]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[banana_2_classic]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[banana_2_classic-bot.services.nano_banana_2_service-nano_banana_2_service-create_task-True]"
       ],
       "candidate_pilot_rows": 0,
@@ -159,11 +164,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[flux_pro]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[flux_pro]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[flux_pro-bot.services.gpt_image_service-gpt_image_service-generate_image-False]"
       ],
       "candidate_pilot_rows": 0,
@@ -176,11 +185,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[gemini_omni]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[gemini_omni]",
         "tests/test_web_omni_assets.py::test_video_uses_only_own_audio_id_and_character_id_not_untrusted_provider_ids"
       ],
       "candidate_pilot_rows": 0,
@@ -210,11 +223,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_omni_mode_round_trip[gemini_omni_character]",
         "tests/test_web_omni_assets.py::test_omni_character_uses_owned_uploaded_image_and_optional_owned_audio"
       ],
       "candidate_pilot_rows": 0,
@@ -226,11 +241,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 2,
+      "historical_rows": 3,
       "historical_surfaces": [
+        "miniapp",
         "shared_service"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_omni_mode_round_trip[gemini_omni_video]",
         "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[gemini_omni_video]",
         "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[gemini_omni_video]"
       ],
@@ -243,11 +260,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
+        "independent_web",
         "shared_service"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_non_web_identifier_cannot_start_paid_task[glow]",
         "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[glow]"
       ],
       "candidate_pilot_rows": 0,
@@ -284,11 +303,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[grok_imagine_i2i]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[grok_imagine_i2i]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[grok_imagine_i2i-bot.services.grok_service-grok_service-generate_image_to_image-False]"
       ],
       "candidate_pilot_rows": 0,
@@ -441,11 +464,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[nano-banana-2-lite]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[nano-banana-2-lite]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[nano-banana-2-lite-bot.services.kie_market_service-kie_market_service-create_nano_banana_2_lite_task-True]"
       ],
       "candidate_pilot_rows": 0,
@@ -455,11 +482,13 @@
     {
       "model": "nano_banana_pro",
       "namespaces": [],
-      "historical_rows": 4,
+      "historical_rows": 5,
       "historical_surfaces": [
+        "independent_web",
         "vk_native"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_non_web_identifier_cannot_start_paid_task[nano_banana_pro]",
         "tests/test_vk451_feed_repeat.py::test_only_explicitly_public_image_recipe_can_be_repeated",
         "tests/test_vk451_feed_repeat.py::test_private_feed_recipe_rejected_before_provider_or_catalog",
         "tests/test_vk451_feed_repeat.py::test_signed_native_vk_repeat_uses_only_owner_verified_refs",
@@ -514,11 +543,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
+        "independent_web",
         "shared_service"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_non_web_identifier_cannot_start_paid_task[seedance_2_fast]",
         "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_fast]"
       ],
       "candidate_pilot_rows": 0,
@@ -530,11 +561,13 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
+        "independent_web",
         "shared_service"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_non_web_identifier_cannot_start_paid_task[seedance_2_mini]",
         "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_mini]"
       ],
       "candidate_pilot_rows": 0,
@@ -588,11 +621,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[seedream_5_pro]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[seedream_5_pro]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedream_5_pro-bot.services.seedream_service-seedream_service-generate_text_to_image-False]"
       ],
       "candidate_pilot_rows": 0,
@@ -605,11 +642,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 3,
+      "historical_rows": 5,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[seedream_edit]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[seedream_edit]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedream_edit-bot.services.seedream_service-seedream_service-generate_image-False]",
         "tests/test_web_model_adapters.py::test_seedream_edit_4k_dispatches_provider_high_quality_not_basic",
         "tests/test_web_model_adapters.py::test_seedream_edit_rejects_reference_counts_that_service_would_truncate"
@@ -625,11 +666,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[v26_pro]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[v26_pro]",
         "tests/test_web_model_adapters.py::test_kling_web_task_uses_its_real_adapter_not_telegram[v26_pro-generate_kling_25_turbo_video]"
       ],
       "candidate_pilot_rows": 0,
@@ -703,12 +748,14 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 1,
+      "historical_rows": 2,
       "historical_surfaces": [
+        "independent_web",
         "telegram"
       ],
       "historical_node_ids": [
-        "tests/test_grok_start_frame_flow.py::test_non_grok_initial_modes_unchanged[veo3-text]"
+        "tests/test_grok_start_frame_flow.py::test_non_grok_initial_modes_unchanged[veo3-text]",
+        "tests/test_ugc_catalog_contracts.py::test_non_web_identifier_cannot_start_paid_task[veo3]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -762,11 +809,15 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "independent_web"
+        "independent_web",
+        "miniapp",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[wan_27]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[wan_27]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[wan_27-bot.services.wan27_service-wan27_service-generate_image-False]"
       ],
       "candidate_pilot_rows": 0,
@@ -780,11 +831,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "shared_service"
+        "miniapp",
+        "shared_service",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[wan_3]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[wan_3]",
         "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3]"
       ],
       "candidate_pilot_rows": 0,
@@ -798,11 +853,15 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 1,
+      "historical_rows": 3,
       "historical_surfaces": [
-        "shared_service"
+        "miniapp",
+        "shared_service",
+        "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_ugc_catalog_contracts.py::test_browser_catalog_projection[wan_3_prime]",
+        "tests/test_ugc_catalog_contracts.py::test_native_catalog_options[wan_3_prime]",
         "tests/test_wan3_manual_trends.py::test_manual_publish_plan_and_replacement_keep_private_recipe[wan_3_prime]"
       ],
       "candidate_pilot_rows": 0,

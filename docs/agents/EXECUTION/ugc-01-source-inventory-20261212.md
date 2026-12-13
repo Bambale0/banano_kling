@@ -113,3 +113,9 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 ## UGC-01 — normalize historical keys before manifest review
 
 - Added checks for all five expectation key fields and explicit supported/unsupported values across every source file. RED 26 missing scenarios in cross-surface evidence. Added scenario classifications and renamed expectation to expected. Verified each original record matches after reversing the field rename and excluding the new scenario. No node, scope, polarity or execution changes. GREEN six local checks. Replayed prior artifacts successfully. Fresh CI required.
+
+## UGC-01/02 — catalog contracts and indexed execution checks
+
+- #861 merged at afd10a92 after all four checks. Job 151103213158 in run 49121321758 logged all 29 exact catalog contract nodes as PASSED on ded743ce44280a48fda5a38414c320902e646d1a. The integrated baseline has 145 historical rows (132 supported and 13 unsupported), 139 unique tests and at least two recorded surfaces per identifier. Differing layers are not proof of end-to-end availability.
+- Regression reproduced: duplicate node within a single model was accepted and incomplete summaries were printed without blocking CI. Enforce all indexed passes at the end of reconciliation. Keep unrelated skips excluded, allow shared nodes across models and keep full parity status incomplete. RED one failure and four errors. GREEN seven reconciliation checks and two index checks. Before adding #861, replayed real artifacts 16676333552 and 16669499001 with exit codes 0 and 1 respectively. Fresh CI must execute all indexed cases together.
+- Branch protection unchanged. The PR-controlled historical subset is not a trusted base/head comparison or approval of the remaining lifecycle journeys.

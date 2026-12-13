@@ -1,6 +1,7 @@
+import copy
 import unittest
 
-from scripts.ci.ugc_reconciliation import reconcile
+from scripts.ci.ugc_reconciliation import reconcile, require_indexed_passes
 
 SHA = "a" * 40
 
@@ -38,3 +39,25 @@ class ReconciliationTests(unittest.TestCase):
                         {"results": self.report["results"] * 2}):
             with self.assertRaises(ValueError):
                 reconcile(self.index, {**self.report, **changed}, SHA)
+
+    def test_strict_check_accepts_unrelated_skips(self):
+        self.report["results"].append({"id": "other", "outcome": "not_passed"})
+        require_indexed_passes(reconcile(self.index, self.report, SHA))
+
+    def test_strict_check_blocks_missing_skipped_and_unmapped(self):
+        for case in ("missing", "skipped", "empty"):
+            index = copy.deepcopy(self.index)
+            report = copy.deepcopy(self.report)
+            if case == "missing":
+                report["results"].pop()
+            elif case == "skipped":
+                report["results"][0]["outcome"] = "not_passed"
+            else:
+                index["entries"][1]["historical_node_ids"] = []
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                require_indexed_passes(reconcile(index, report, SHA))
+
+    def test_repeated_node_in_same_model_is_invalid(self):
+        self.index["entries"][0]["historical_node_ids"].append("one")
+        with self.assertRaises(ValueError):
+            reconcile(self.index, self.report, SHA)

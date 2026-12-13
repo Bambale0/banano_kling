@@ -199,8 +199,7 @@ jobs:
           path: ugc-pytest-evidence.json
           if-no-files-found: warn
 
-      - name: Report indexed UGC tests for this checkout
-        if: success() && steps.full_suite.outcome == 'success'
+      - name: Require all indexed UGC tests to pass on this checkout
         run: python -m scripts.ci.ugc_reconciliation "$GITHUB_SHA" ugc-pytest-evidence.json
 
       - name: Upload full pytest diagnostics

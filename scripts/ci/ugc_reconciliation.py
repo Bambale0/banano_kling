@@ -1,4 +1,4 @@
-"""Report historical node results for one checkout without asserting parity."""
+"""Require indexed tests to pass for one checkout without asserting parity."""
 
 import json
 import sys
@@ -17,6 +17,8 @@ def reconcile(index, backend, expected_sha):
             raise ValueError("Invalid or duplicate indexed model")
         if not isinstance(nodes, list) or not all(isinstance(n, str) and n.strip() for n in nodes):
             raise ValueError("Invalid indexed node list")
+        if len(set(nodes)) != len(nodes):
+            raise ValueError("Duplicate indexed node for one model")
         by_model[model] = set(nodes)
     required = set().union(*by_model.values())
     if not required:
@@ -36,6 +38,17 @@ def reconcile(index, backend, expected_sha):
     }
 
 
+def require_indexed_passes(summary):
+    """Enforce this subset only. Full scenario approval remains separate."""
+    if (
+        summary["missing"]
+        or summary["not_passed"]
+        or summary["passed"] != summary["indexed"]
+        or summary["models_with_all_indexed_tests_passed"] != summary["models"]
+    ):
+        raise ValueError("UGC index has missing, non-passing or unmapped cases")
+
+
 if __name__ == "__main__":
     index_path = Path("docs/architecture/ugc-01-coverage-gap-index.json")
     summary = reconcile(
@@ -44,3 +57,4 @@ if __name__ == "__main__":
         sys.argv[1],
     )
     print(json.dumps(summary, indent=2))
+    require_indexed_passes(summary)
