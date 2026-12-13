@@ -361,28 +361,3 @@ async def test_direct_public_trend_link_respects_catalog_visibility_and_privacy(
 
     await trend_catalog.update_category(category["id"], hidden["revision"], is_visible=True)
     assert (await trend_catalog.public_trend_by_id(trend["id"]))["id"] == trend["id"]
-
-
-@pytest.mark.asyncio
-async def test_recent_is_global_deduplicated_and_keeps_catalog_privacy():
-    oldest, old, latest, hidden = [await make_trend(i) for i in range(10, 14)]
-    first = await trend_catalog.create_category("Первая")
-    second = await trend_catalog.create_category("Вторая")
-    private = await trend_catalog.create_category("Скрытая")
-    await trend_catalog.set_trend_categories(oldest["id"], [first["id"]])
-    await trend_catalog.set_trend_categories(latest["id"], [first["id"], second["id"]])
-    await trend_catalog.set_trend_categories(hidden["id"], [private["id"]])
-    revision = next(cat["revision"] for cat in await trend_catalog.list_catalog(is_admin=True) if cat["id"] == private["id"])
-    await trend_catalog.update_category(private["id"], revision, is_visible=False)
-    catalog = await trend_catalog.list_catalog(include_recent=True, per_category=1)
-    recent, curated = catalog[0], catalog[1]
-    assert recent["id"] == "recent" and recent["total"] == 3
-    assert [item["id"] for item in recent["items"]] == [latest["id"]]
-    assert curated["id"] == first["id"]
-    assert curated["items"][0]["id"] == oldest["id"]
-    results = [await trend_catalog.category_page("recent", page=p, limit=1) for p in (1, 2, 3)]
-    assert [result["items"][0]["id"] for result in results] == [latest["id"], old["id"], oldest["id"]]
-    assert [result["has_more"] for result in results] == [True, True, False]
-    assert all(result["items"][0]["prompt_text"] == "" for result in results)
-    assert hidden["id"] not in [item["id"] for item in (await trend_catalog.category_page("recent", is_admin=True))["items"]]
-    assert all(category["id"] != "recent" for category in await trend_catalog.list_catalog())
