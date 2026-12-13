@@ -25,6 +25,8 @@ _CASES = (
      "create_task", True),
     ("banana_2", "bot.services.nano_banana_2_service", "nano_banana_2_service",
      "create_task", True),
+    ("banana_2_classic", "bot.services.nano_banana_2_service", "nano_banana_2_service",
+     "create_task", True),
     ("seedream_edit", "bot.services.seedream_service", "seedream_service",
      "generate_image", False),
     ("wan_27", "bot.services.wan27_service", "wan27_service",
@@ -345,3 +347,17 @@ async def test_video_quality_reaches_provider_not_silently_reduced(monkeypatch, 
     assert result == "rendering-task-2026"
     assert rejected is False
     assert fake.await_args.kwargs["resolution"] == quality
+
+
+@pytest.mark.parametrize("model", ["v3_4k", "veo3_lite"])
+def test_internal_video_models_are_not_implicitly_enabled_for_paid_web(model):
+    # Internal capability registration is not permission to sell a Web task.
+    assert model not in {entry["id"] for entry in web_generation._models()}
+    with pytest.raises(ValueError):
+        web_generation._normalize_request({
+            "model": model,
+            "prompt": "Synthetic legacy model check",
+            "aspect_ratio": "16:9",
+            "duration": 6,
+            "request_key": "ugc-legacy-web-fence-2026",
+        })
