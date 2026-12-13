@@ -33,6 +33,7 @@ from bot.services.feed_share_caption import (
 from bot.services.media_input_utils import reference_source_identity
 from bot.services.redis_service import redis_service
 from bot.services.telegram_photo_repeat_links import TOKEN_RE
+from bot.services.telegram_video_geometry import telegram_video_geometry
 from bot.services.wan3_prime_delivery import delivery_timeout, max_inline_video_bytes
 
 router = Router(name="telegram_photo_channel_share")
@@ -46,13 +47,22 @@ TELEGRAM_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 NEED_RIGHTS = "Вы и бот должны иметь право публиковать в этом канале. Добавьте бота администратором с правом «Публикация сообщений» и выберите канал заново."
 
 
+def _video_dimensions(width: object, height: object) -> dict[str, int]:
+    if type(width) is int and type(height) is int and 0 < width <= 16384 and 0 < height <= 16384:
+        return {"width": width, "height": height}
+    return {}
+
+
 def _rich_photo_post(
     file_id: str, repeat_url: str, caption: str = CAPTION, *, media_kind: str = "photo",
+    geometry: dict[str, int] | None = None,
 ) -> types.InputRichMessage:
     headline, *paragraphs = validate_share_caption(caption).split("\n\n")
     return types.InputRichMessage(
         blocks=[
-            types.InputRichBlockVideo(video=types.InputMediaVideo(media=file_id, supports_streaming=True))
+            types.InputRichBlockVideo(video=types.InputMediaVideo(
+                media=file_id, supports_streaming=True, **(geometry or {}),
+            ))
             if media_kind == "video" else types.InputRichBlockPhoto(photo=types.InputMediaPhoto(media=file_id)),
             types.InputRichBlockParagraph(text=types.RichTextBold(text=headline)),
             *(types.InputRichBlockParagraph(text=paragraph) for paragraph in paragraphs if paragraph),
@@ -108,6 +118,7 @@ async def _publishable_channel(bot, owner_id: int, channel_id: int):
 async def offer_share_format(
     message, owner_id: int, generation_id: int, file_id: str, *, media_kind: str = "photo",
     profile_owner_user_id: int | None = None,
+    geometry: dict[str, int] | None = None, video_source: str = "",
 ) -> bool:
     token = uuid4().hex
     draft = {
@@ -115,14 +126,19 @@ async def offer_share_format(
         "caption": await get_share_caption(), "media_kind": media_kind,
         "profile_owner_user_id": profile_owner_user_id,
     }
+    if media_kind == "video":
+        draft.update(geometry or {})
+        if video_source:
+            draft["video_source"] = video_source
     if not await redis_service.set(_key(owner_id, "format", token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
         return False
     await message.answer(
-        "Как поделиться постом? Оба варианта отправят фото или видео с подписью.",
-        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="С кнопкой", callback_data=f"tpformat_inline_{token}"),
-            types.InlineKeyboardButton(text="Без кнопки", callback_data=f"tpformat_caption_{token}"),
-        ]]),
+        "Оба формата отправляют фото или видео с подписью. "
+        "Выберите, где будет «Повторить»: внутри поста розовой кнопкой или отдельной кнопкой снизу.",
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[
+            [types.InlineKeyboardButton(text="С кнопкой под постом", callback_data=f"tpformat_inline_{token}")],
+            [types.InlineKeyboardButton(text="Без кнопки под постом", callback_data=f"tpformat_rich_{token}")],
+        ]),
     )
     return True
 
@@ -137,13 +153,14 @@ async def select_share_format(callback: types.CallbackQuery):
     owner_id = callback.from_user.id
     layout, _, token = str(callback.data).removeprefix("tpformat_").partition("_")
     draft = await _load(owner_id, "format", token) if (
-        layout in {"inline", "caption"} and TOKEN_RE.fullmatch(token)
+        layout in {"inline", "rich", "caption"} and TOKEN_RE.fullmatch(token)
     ) else None
     if not draft or not await _live_draft_card(draft) or not await claim_photo_share_action("channel-format", token):
         await callback.answer(EXPIRED, show_alert=True)
         return
     request_id = 1 + secrets.randbelow(2**31 - 1)
-    draft["layout"] = layout
+    # Pending chooser keyboards from the old version can still be clicked.
+    draft["layout"] = "rich" if layout == "caption" else layout
     draft["selection_token"] = token
     if not await redis_service.set(
         _key(owner_id, "pick", request_id), json.dumps(draft), ttl_seconds=TTL_SECONDS,
@@ -267,6 +284,7 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         return
     await redis_service.delete(_key(owner_id, "send", token))
     media_kind = draft.get("media_kind", "photo")
+    geometry = _video_dimensions(draft.get("width"), draft.get("height"))
     media_title = "Видео" if media_kind == "video" else "Фото"
     layout = draft.get("layout", "rich")
     await callback.answer("Публикую пост")
@@ -274,7 +292,7 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
         if layout in {"inline", "caption"}:
             if media_kind == "video":
                 sender = callback.bot.send_video
-                media = {"video": draft["file_id"], "supports_streaming": True}
+                media = {"video": draft["file_id"], "supports_streaming": True, **geometry}
             else:
                 sender = callback.bot.send_photo
                 media = {"photo": draft["file_id"]}
@@ -295,7 +313,7 @@ async def publish_photo_channel_post(callback: types.CallbackQuery):
                 chat_id=channel.id,
                 allow_paid_broadcast=False,
                 rich_message=_rich_photo_post(
-                    draft["file_id"], repeat_url, draft["caption"], media_kind=media_kind,
+                    draft["file_id"], repeat_url, draft["caption"], media_kind=media_kind, geometry=geometry,
                 ),
             )
     except (TelegramBadRequest, TelegramForbiddenError, TelegramNotFound, TelegramRetryAfter) as exc:
@@ -438,9 +456,7 @@ async def _preview(message, draft, token):
             await message.answer(EXPIRED)
             return
         formatting = _caption_repeat_link(draft["caption"], repeat_url)
-    layouts = (("rich", "В посте"), ("inline", "Кнопка под постом")) if layout == "rich" else (
-        ("inline", "С кнопкой"), ("caption", "Без кнопки"),
-    )
+    layouts = (("rich", "Розовая кнопка внутри"), ("inline", "Кнопка под постом"))
     markup = types.InlineKeyboardMarkup(inline_keyboard=[
         [types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data=f"tpedit_{token}")],
         [types.InlineKeyboardButton(text="Опубликовать", callback_data=f"tpchannel_{token}"),
@@ -452,19 +468,40 @@ async def _preview(message, draft, token):
     ])
     owner = message.chat.id
     try:
+        geometry = _video_dimensions(draft.get("width"), draft.get("height")) if media_kind == "video" else {}
         if source_kind == "local":
             source = await asyncio.wait_for(asyncio.to_thread(_stage_managed_preview, source, media_kind), timeout=30)
-        media = {"video": source, "supports_streaming": True} if media_kind == "video" else {"photo": source}
+            if media_kind == "video":
+                geometry = await telegram_video_geometry(source) or geometry
+        elif (media_kind == "video" and not source_kind and draft.get("video_source")
+              and _preview_source_kind(draft["video_source"]) == "local"
+              and (not geometry or geometry["width"] == geometry["height"])):
+            # An old Telegram file ID can carry a square preview. Trust the
+            # published original over that metadata, but never invent 9:16.
+            try:
+                original = await asyncio.wait_for(
+                    asyncio.to_thread(_stage_managed_preview, draft["video_source"], media_kind), timeout=30,
+                )
+                actual = await telegram_video_geometry(original)
+                if actual and actual != geometry:
+                    source, source_kind, geometry = original, "local", actual
+            except (OSError, TimeoutError, ValueError, BotoCoreError, ClientError):
+                logger.info("Original video geometry unavailable for published result")
+        media = {"video": source, "supports_streaming": True, **geometry} if media_kind == "video" else {"photo": source}
+        prepare_file_id = bool(source_kind) or (media_kind == "video" and not geometry)
         sent = await asyncio.wait_for(
-            sender(**media, **formatting, parse_mode=None, reply_markup=None if source_kind else markup),
+            sender(**media, **formatting, parse_mode=None, reply_markup=None if prepare_file_id else markup),
             timeout=delivery_timeout(),
         )
-        if source_kind:
+        if prepare_file_id:
             # Do not expose a publish button until Telegram's file ID is stored.
             result = sent.video if media_kind == "video" else (sent.photo or [None])[-1]
             if not result or not result.file_id:
                 raise ValueError("Preview response did not contain the expected media")
             draft["file_id"] = result.file_id
+            if media_kind == "video":
+                draft.update(geometry or _video_dimensions(getattr(result, "width", None), getattr(result, "height", None)))
+                draft.pop("video_source", None)
             if not await redis_service.set(_key(owner, "send", token), json.dumps(draft), ttl_seconds=TTL_SECONDS):
                 raise OSError("Preview draft could not be saved")
             await sent.edit_reply_markup(reply_markup=markup)
@@ -496,9 +533,8 @@ async def select_photo_layout(callback: types.CallbackQuery):
     if not draft or not draft.get("feed") or not await _live_draft_card(draft):
         await callback.answer(EXPIRED, show_alert=True)
         return
-    if layout == "rich" and draft.get("layout", "rich") != "rich":
-        await callback.answer(EXPIRED, show_alert=True)
-        return
+    if layout == "caption":
+        layout = "rich"  # Earlier preview keyboards chose this label for the same intent.
     is_destination = layout in {"app", "bot"}
     if is_destination and draft.get("media_kind", "photo") != "photo":
         await callback.answer("Для видео повтор открывается в Mini App.", show_alert=True)
@@ -546,9 +582,15 @@ async def offer_feed_photo_share(callback: types.CallbackQuery):
     if media is None:
         await callback.answer("Откройте сам файл. Предпросмотр без видео нельзя опубликовать как видео.", show_alert=True)
         return
+    video_options = {}
+    if media_kind == "video":
+        video_options = {
+            "geometry": _video_dimensions(media.width, media.height),
+            "video_source": str(card.get("result_url") or "").strip(),
+        }
     if not await offer_share_format(
         message, callback.from_user.id, card["id"], media.file_id, media_kind=media_kind,
-        profile_owner_user_id=profile_owner_user_id,
+        profile_owner_user_id=profile_owner_user_id, **video_options,
     ):
         await callback.answer("Не удалось подготовить публикацию.", show_alert=True)
         return
