@@ -130,3 +130,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - Add a read-only job consuming distinct upload IDs from this run. Verify checkout SHA, ordered browser commands, successful completion and all indexed backend nodes before Docker. The aggregate CI status requires this job too. No branch protection changes. The workflow and producer code remain PR-controlled, so this is not independent protection.
 - RED missing release verifier and workflow dependency. GREEN 22 local unittest cases across five suites. Prior run 49130664378 artifacts 16683331766 and 16684550531 reproduced 139 indexed passes and 18 browser commands on 909fcc74. Mismatched SHA was rejected. Fresh CI required.
+
+## UGC-02 — recovery, delivery and Seedance access checks
+
+- #863 merged as 8b272532 after all four checks. Run 49140773461, backend job 151165151900 at checkout 5fc5abe54579aee5de37252b2e97612d95716631 verified 36 exact PASSED cases. Compared test blobs to the PR head and integrated checkout. Both HappyWan variants now exercise five Telegram recovery cases and the curated launch HTTP flow. Added existing delivery, role-specific price visibility, Seedance upload, typed references, ownership and pre-debit validation evidence.
+- Base comparison preserved 145 keys across 181 proposed obligations, 175 unique nodes. All original cases remain indexed. Historical report from 69714041 failed against the expanded subset as expected. Require current CI before relying on these results. No claim of exhaustive role coverage or independent workflow protection. Production changes in #863 are test-only.
