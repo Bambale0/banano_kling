@@ -143,6 +143,7 @@ jobs:
       ${{ always() && needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' }}
     timeout-minutes: 45
     outputs:
+      evidence_id: ${{ steps.ugc_backend_upload.outputs.artifact-id }}
       passed: ${{ steps.result.outputs.passed }}
     services:
       postgres:
@@ -265,6 +266,7 @@ jobs:
       }}
     timeout-minutes: 35
     outputs:
+      evidence_id: ${{ steps.ugc_browser_upload.outputs.artifact-id }}
       passed: ${{ steps.result.outputs.passed }}
     defaults:
       run:
@@ -363,16 +365,64 @@ jobs:
             echo "passed=false" >> "$GITHUB_OUTPUT"
           fi
 
+  ugc_evidence:
+    name: Verify indexed tests and browser evidence
+    runs-on: ubuntu-24.04
+    needs: [test, miniapp_e2e]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BOT_TOKEN: ""
+    steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Require two distinct upload IDs
+        shell: bash
+        env:
+          BACKEND_ID: ${{ needs.test.outputs.evidence_id }}
+          BROWSER_ID: ${{ needs.miniapp_e2e.outputs.evidence_id }}
+        run: |
+          set -euo pipefail
+          [[ "$BACKEND_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BROWSER_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BACKEND_ID" != "$BROWSER_ID" ]]
+
+      - name: Fetch current backend evidence
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test.outputs.evidence_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/ugc/backend
+
+      - name: Fetch current browser evidence
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.miniapp_e2e.outputs.evidence_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/ugc/browser
+
+      - name: Verify both reports against the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 -m scripts.ci.ugc_release_evidence "$GITHUB_SHA" "$RUNNER_TEMP/ugc"
+
   docker_image:
     name: GitHub runner — Production Docker image
     runs-on: ubuntu-24.04
-    needs: [lint, test, miniapp_e2e]
+    needs: [lint, test, miniapp_e2e, ugc_evidence]
     if: >-
       ${{
         always() &&
         needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' &&
         needs.test.result == 'success' && needs.test.outputs.passed == 'true' &&
-        needs.miniapp_e2e.result == 'success' && needs.miniapp_e2e.outputs.passed == 'true'
+        needs.miniapp_e2e.result == 'success' && needs.miniapp_e2e.outputs.passed == 'true' &&
+        needs.ugc_evidence.result == 'success'
       }}
     timeout-minutes: 45
     permissions:
@@ -514,7 +564,7 @@ jobs:
 
   publish_status:
     name: Publish CI commit status
-    needs: [lint, test, miniapp_e2e, docker_image]
+    needs: [lint, test, miniapp_e2e, ugc_evidence, docker_image]
     # Publish for same-repository PR heads as well as protected-branch pushes.
     # The required status belongs to the actual PR head, not the synthetic merge SHA.
     if: >-
@@ -535,6 +585,7 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           E2E_RESULT: ${{ needs.miniapp_e2e.result }}
+          UGC_RESULT: ${{ needs.ugc_evidence.result }}
           DOCKER_RESULT: ${{ needs.docker_image.result }}
         shell: bash
         run: |
@@ -544,6 +595,7 @@ jobs:
           if [ "$LINT_RESULT" = success ] \
             && [ "$TEST_RESULT" = success ] \
             && [ "$E2E_RESULT" = success ] \
+            && [ "$UGC_RESULT" = success ] \
             && [ "$DOCKER_RESULT" = success ]; then
             state=success
             description="Lint, regression, Mini App E2E and image passed"

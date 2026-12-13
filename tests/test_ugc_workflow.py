@@ -33,3 +33,15 @@ class WorkflowTests(unittest.TestCase):
                 with self.subTest(job=name, dependency=dependency):
                     self.assertIn(f"needs.{dependency}.result == 'success'", condition)
                     self.assertIn(f"needs.{dependency}.outputs.passed == 'true'", condition)
+
+    def test_current_artifacts_are_required_before_docker_and_status(self):
+        verify = WORKFLOW.split("\n  ugc_evidence:", 1)[1].split("\n  docker_image:", 1)[0]
+        self.assertIn("contents: read", verify)
+        self.assertNotIn(": write", verify)
+        self.assertEqual(verify.count("artifact-ids:"), 2)
+        for job in ("test", "miniapp_e2e"):
+            self.assertIn("needs." + job + ".outputs.evidence_id", verify)
+        docker = WORKFLOW.split("\n  docker_image:", 1)[1].split("timeout-minutes:", 1)[0]
+        self.assertIn("needs.ugc_evidence.result == 'success'", docker)
+        self.assertIn("UGC_RESULT: ${{ needs.ugc_evidence.result }}", WORKFLOW)
+        self.assertIn('[ "$UGC_RESULT" = success ]', WORKFLOW)
