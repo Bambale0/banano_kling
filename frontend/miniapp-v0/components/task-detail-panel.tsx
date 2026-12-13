@@ -90,7 +90,7 @@ export function TaskDetailPanel() {
   const [adultContent, setAdultContent] = useState(false)
   const [publicationEditorOpen, setPublicationEditorOpen] = useState(false)
   const [publicationLink, setPublicationLink] = useState<string | null>(null)
-  const [repeatShare, setRepeatShare] = useState<{ taskId: string; url: string } | null>(null)
+  const [postShare, setPostShare] = useState<{ taskId: string; url: string } | null>(null)
   const publicationLinkInputRef = useRef<HTMLInputElement>(null)
   const [selectedReferenceImages, setSelectedReferenceImages] = useState<Set<number>>(new Set())
   const [selectedReferenceVideos, setSelectedReferenceVideos] = useState<Set<number>>(new Set())
@@ -181,7 +181,7 @@ export function TaskDetailPanel() {
     if (taskChanged || !isTaskDetailOpen) {
       setPublicationEditorOpen(false)
       setPublicationLink(null)
-      setRepeatShare(null)
+      setPostShare(null)
     }
   }, [
     taskDetail?.task_id,
@@ -273,7 +273,7 @@ export function TaskDetailPanel() {
   }
 
   const isPublished = Boolean(taskDetail?.is_profile_visible || taskDetail?.is_public_feed)
-  const repeatShareUrl = repeatShare?.taskId === taskDetail?.task_id ? repeatShare?.url : null
+  const postShareUrl = postShare?.taskId === taskDetail?.task_id ? postShare?.url : null
   const canCopyPrompt = Boolean(taskDetail?.prompt && !taskDetail?.prompt_hidden)
 
   const handlePublish = async () => {
@@ -324,7 +324,7 @@ export function TaskDetailPanel() {
         })
         notifyFeedChanged(published)
         setPublicationLink(published.publication_link || null)
-        setRepeatShare(published.repeat_share_url ? { taskId: taskDetail.task_id, url: published.repeat_share_url } : null)
+        setPostShare(published.telegram_post_share_url ? { taskId: taskDetail.task_id, url: published.telegram_post_share_url } : null)
         setPublicationEditorOpen(false)
         toast.success(
           published.publication_scope === 'profile'
@@ -355,7 +355,7 @@ export function TaskDetailPanel() {
       setSelectedRepeatReferenceVideos(new Set())
       setRepeatUserFields([])
       setPublicationLink(null)
-      setRepeatShare(null)
+      setPostShare(null)
       setPublicationEditorOpen(false)
       notifyFeedChanged()
       toast.success('Публикация убрана')
@@ -1046,11 +1046,11 @@ export function TaskDetailPanel() {
                         <Copy className="h-4 w-4" />
                         Скопировать
                       </Button>
-                      {repeatShareUrl && isPublished ? (
+                      {postShareUrl && isPublished ? (
                         <Button asChild size="sm" variant="outline" className="col-span-2 min-h-10">
-                          <a href={repeatShareUrl} target="_blank" rel="noreferrer" onClick={(event) => {
-                            if (tryOpenTelegramShareLink(repeatShareUrl)) event.preventDefault()
-                          }}>Отправить ссылку (без кнопки)</a>
+                          <a href={postShareUrl} target="_blank" rel="noreferrer" onClick={(event) => {
+                            if (tryOpenTelegramShareLink(postShareUrl)) event.preventDefault()
+                          }}>Поделиться</a>
                         </Button>
                       ) : null}
                       <input
