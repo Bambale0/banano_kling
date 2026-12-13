@@ -15,3 +15,7 @@ Baseline `d61da2bec3abb2d88a7be815dc7d1c2be3f8cb61`, production image and origin
 - Runtime configuration: existing NEIRONYCH_API_KEY, NEIRONYCH_API_BASE_URL; optional NEIRONYCH_HAPPYWAN_MODEL_ID (happywan), HAPPYWAN_NEIRONYCH_ENABLED (default on with key; disables new native routing only), NEIRONYCH_HAPPYWAN_SUBMIT_ATTEMPTS (3), NEIRONYCH_HAPPYWAN_HTTP_TIMEOUT_SECONDS (25), NEIRONYCH_HAPPYWAN_DOWNLOAD_TIMEOUT_SECONDS (180).
 - Isolated regression run: 188 passed, 1 skipped, 31 subtests passed. Includes shared Telegram/Mini App lifecycle timeout/receipt reconciliation and refund; standalone web wallet recovery, delivery archive and single capture; same-key retries, rate limit, concurrent submit, malformed/mismatched receipt, withdrawn reference, authenticated bounded MP4 download and no KIE upload for native references.
 - No paid generation requested or executed. Production rollout requires repository CI and verification of deployed SHA; PostgreSQL and actual provider generation/delivery not proven by this local SQLite/mocked run.
+
+## CI lint follow-up
+
+- GitHub CI reported UP017 and SIM117 in the native adapter. Use datetime.UTC and a combined async context without changing behavior. Updated against current tanyapi.

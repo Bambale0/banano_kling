@@ -13,7 +13,7 @@ import re
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -126,7 +126,7 @@ def _retry_after(value):
         return max(0, int(value))
     except ValueError:
         try:
-            return max(0, int((parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()) + 1)
+            return max(0, int((parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()) + 1)
         except (ValueError, TypeError, OverflowError):
             return 0
 
@@ -379,23 +379,25 @@ async def download_content(operation, destination, *, maximum):
     fd, temporary = tempfile.mkstemp(prefix=".happywan-", dir=destination.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
-            async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
-                async with session.get(row["origin"] + f"/v1/videos/{row['request_id']}/content",
-                                       headers=_headers(), allow_redirects=False) as response:
-                    if response.status != 200:
-                        raise APIError(response.status, _retry_after(response.headers.get("Retry-After")))
-                    if response.content_length and response.content_length > maximum:
+            async with (
+                aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
+                session.get(row["origin"] + f"/v1/videos/{row['request_id']}/content",
+                            headers=_headers(), allow_redirects=False) as response,
+            ):
+                if response.status != 200:
+                    raise APIError(response.status, _retry_after(response.headers.get("Retry-After")))
+                if response.content_length and response.content_length > maximum:
+                    raise ValueError("HappyWan content too large")
+                size = 0
+                prefix = b""
+                async for chunk in response.content.iter_chunked(256 * 1024):
+                    size += len(chunk)
+                    if size > maximum:
                         raise ValueError("HappyWan content too large")
-                    size = 0
-                    prefix = b""
-                    async for chunk in response.content.iter_chunked(256 * 1024):
-                        size += len(chunk)
-                        if size > maximum:
-                            raise ValueError("HappyWan content too large")
-                        prefix = (prefix + chunk)[:24]
-                        handle.write(chunk)
-                    if size < 12 or prefix[4:8] != b"ftyp":
-                        raise ValueError("HappyWan content is not MP4")
+                    prefix = (prefix + chunk)[:24]
+                    handle.write(chunk)
+                if size < 12 or prefix[4:8] != b"ftyp":
+                    raise ValueError("HappyWan content is not MP4")
         os.replace(temporary, destination)
         return str(destination)
     except APIError as exc:
