@@ -173,8 +173,9 @@ async def test_caption_is_separate_and_cannot_overwrite_assembled_long_prompt(ru
 
 
 @pytest.mark.asyncio
-async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(runtime):
-    state = await open_draft()
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(model, runtime):
+    state = await open_draft(model)
     await dispatch(state, message("первая часть", 60))
     await wait_for_prompt(state)
     assert not runtime.launches
@@ -187,11 +188,13 @@ async def test_late_text_and_old_callback_cannot_restart_an_accepted_job(runtime
     await callback(state, "quote")
     await callback(state, "launch")
     assert len(runtime.quotes) == len(runtime.launches) == 1
+    assert runtime.launches[0]["recipe"]["model"] == model
 
 
 @pytest.mark.asyncio
-async def test_price_appears_before_click_and_same_launch_is_recoverable(runtime):
-    state = await open_draft()
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_price_appears_before_click_and_same_launch_is_recoverable(model, runtime):
+    state = await open_draft(model)
     original_quote = runtime.quote_telegram_wan3_prime
 
     async def expensive(**kwargs):
@@ -214,13 +217,15 @@ async def test_price_appears_before_click_and_same_launch_is_recoverable(runtime
     runtime.launch_status = "accepted"
     await callback(state, "launch")
     assert runtime.launches == [frozen, frozen]
+    assert frozen["recipe"]["model"] == model
 
 
 @pytest.mark.asyncio
-async def test_failed_balance_preserves_draft_without_a_second_automatic_attempt(runtime):
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_failed_balance_preserves_draft_without_a_second_automatic_attempt(model, runtime):
     from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
 
-    state = await open_draft()
+    state = await open_draft(model)
     attempts = []
 
     async def insufficient(**kwargs):
@@ -238,6 +243,7 @@ async def test_failed_balance_preserves_draft_without_a_second_automatic_attempt
     assert pending["recipe"]["prompt"] == item.text
     await dispatch(state, item)
     assert len(attempts) == 1
+    assert pending["recipe"]["model"] == attempts[0]["recipe"]["model"] == model
 
 
 @pytest.mark.asyncio
@@ -296,8 +302,9 @@ async def test_manual_start_not_available_while_new_prompt_is_pending(runtime):
 
 
 @pytest.mark.asyncio
-async def test_material_after_prompt_requires_latest_price_screen_before_launch(runtime):
-    state = await open_draft()
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_material_after_prompt_requires_latest_price_screen_before_launch(model, runtime):
+    state = await open_draft(model)
     await dispatch(state, message("Исходное описание", 150))
     before = await wait_for_prompt(state)
     stale = FakeCallback(f'hw:{before["revision"]}:submit')
@@ -311,13 +318,15 @@ async def test_material_after_prompt_requires_latest_price_screen_before_launch(
     await callback(state, "submit")
     assert len(runtime.launches) == 1
     assert runtime.launches[0]["quote_hash"] == fresh["quote_hash"]
+    assert runtime.launches[0]["recipe"]["model"] == model
 
 
 @pytest.mark.asyncio
-async def test_stale_price_refreshes_without_automatic_second_attempt(runtime, monkeypatch):
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_stale_price_refreshes_without_automatic_second_attempt(model, runtime, monkeypatch):
     from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
 
-    state = await open_draft()
+    state = await open_draft(model)
     await dispatch(state, message("Описание", 160))
     first = await wait_for_prompt(state)
     original_quote, original_launch = runtime.quote_telegram_wan3_prime, runtime.launch_telegram_wan3_prime
@@ -341,3 +350,4 @@ async def test_stale_price_refreshes_without_automatic_second_attempt(runtime, m
     assert not runtime.launches and len(attempts) == 1
     await callback(state, "submit")
     assert len(runtime.launches) == 1 and len(attempts) == 2
+    assert runtime.launches[0]["recipe"]["model"] == model
