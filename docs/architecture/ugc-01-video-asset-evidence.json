@@ -1,0 +1,513 @@
+{
+  "schema_version": 1,
+  "scope": "UGC-01 reviewed additional video/asset contracts, not approved gate manifest",
+  "source_baseline_sha": "33279c697e0410bad202d252cca62a9b23f06f67",
+  "coverage_complete": false,
+  "source_blobs": {
+    "tests/test_kling4_public_release.py": "a628a586c45c338aef4e3208de1a586245bc9e70",
+    "tests/test_grok_start_frame_flow.py": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+    "tests/test_web_omni_assets.py": "4e06abfb6ebebdae5b917f52c768d9957f821212",
+    "tests/test_kling4_vk_origin.py": "e9182a8adf0c66d745c9144c6b74c174d990ade0"
+  },
+  "historical_evidence": [
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "explicit_confirmation",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_telegram_requires_confirmation_before_launch",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Actual FSM and confirmation callback, mocked lifecycle quote and launch.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "ambiguous_ack_no_duplicate_debit",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_unknown_submission_debits_once_and_never_resubmits",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Test database lifecycle with synthetic timeout: one transport call, one debit, same task on retry.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "insufficient_balance_no_task",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_insufficient_balance_never_creates_or_submits",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Insufficient balance, no transport call, no task in history.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "provider_reject_refund_once",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_provider_rejection_refunds_exactly_once",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Synthetic provider 400; same task on retry, full refund, one transport call.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "async_failure_refund_once",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_async_failure_refunds_exactly_once",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Synthetic accepted then failed provider status; full refund.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "success_delivery",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_public_release.py::test_public_success_keeps_charge_and_delivers",
+      "source_blob": "a628a586c45c338aef4e3208de1a586245bc9e70",
+      "evidence_scope": "Synthetic provider, downloader, media probe and Telegram bot; no live provider call.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "registered_router_photo_prompt_launch",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Actual registered router, photo/prompt FSM, coalescer, mocked provider POST and balance; one launch/debit.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine",
+      "scenario": "legacy_text_missing_photo",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reject_before_billing_preserve_prompt",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-text]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "No debit, refund, provider call or task; prompt and model preserved.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine",
+      "scenario": "legacy_imgtxt_missing_photo",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reject_before_billing_preserve_prompt",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine-imgtxt]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "No debit, refund, provider call or task; prompt and model preserved.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reference_limit_preserves_start_frame",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Existing ordered refs and start frame preserved at cap; no debit or POST.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "recover_after_missing_photo",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_grok_recovery_after_missing_photo[grok_imagine]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Missing photo rejected, subsequent photo and prompt submit once with one debit.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine_v15",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "registered_router_photo_prompt_launch",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_registered_router_photo_prompt_journey[grok_imagine_v15]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Actual registered router, photo/prompt FSM, coalescer, mocked provider POST and balance; one launch/debit.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine_v15",
+      "scenario": "legacy_text_missing_photo",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reject_before_billing_preserve_prompt",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-text]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "No debit, refund, provider call or task; prompt and model preserved.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine_v15",
+      "scenario": "legacy_imgtxt_missing_photo",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reject_before_billing_preserve_prompt",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_missing_grok_photo_is_rejected_before_billing_and_preserves_prompt[grok_imagine_v15-imgtxt]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "No debit, refund, provider call or task; prompt and model preserved.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine_v15",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "reference_limit_preserves_start_frame",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_reference_limit_and_original_start_frame_are_preserved[grok_imagine_v15]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Existing ordered refs and start frame preserved at cap; no debit or POST.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "grok_imagine_v15",
+      "scenario": "image_to_video",
+      "surface": "telegram",
+      "role": "user",
+      "feature": "recover_after_missing_photo",
+      "expected": "supported",
+      "node_id": "tests/test_grok_start_frame_flow.py::test_grok_recovery_after_missing_photo[grok_imagine_v15]",
+      "source_blob": "dad9c003d42efc01782ab833971db3cbb68f93b6",
+      "evidence_scope": "Missing photo rejected, subsequent photo and prompt submit once with one debit.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni_audio",
+      "scenario": "asset_creation",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "wallet_once_and_account_isolation",
+      "expected": "supported",
+      "node_id": "tests/test_web_omni_assets.py::test_web_omni_audio_creation_bills_exactly_once_and_blocks_other_accounts",
+      "source_blob": "4e06abfb6ebebdae5b917f52c768d9957f821212",
+      "evidence_scope": "Signed HTTP session, wallet and worker integration; mocked audio provider, no real debit.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni_character",
+      "scenario": "asset_creation",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "owned_image_optional_owned_audio",
+      "expected": "supported",
+      "node_id": "tests/test_web_omni_assets.py::test_omni_character_uses_owned_uploaded_image_and_optional_owned_audio",
+      "source_blob": "4e06abfb6ebebdae5b917f52c768d9957f821212",
+      "evidence_scope": "Test account and asset flows with mocked external provider and reference storage.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni",
+      "scenario": "video",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "owned_audio_character_ids_only",
+      "expected": "supported",
+      "node_id": "tests/test_web_omni_assets.py::test_video_uses_only_own_audio_id_and_character_id_not_untrusted_provider_ids",
+      "source_blob": "4e06abfb6ebebdae5b917f52c768d9957f821212",
+      "evidence_scope": "Test signed HTTP account isolation; mocked external provider and refs.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "gemini_omni_audio",
+      "scenario": "asset_creation",
+      "surface": "shared_service",
+      "role": "user",
+      "feature": "transient_post_no_retry",
+      "expected": "supported",
+      "node_id": "tests/test_web_omni_assets.py::test_web_omni_asset_provider_never_retries_transient_post",
+      "source_blob": "4e06abfb6ebebdae5b917f52c768d9957f821212",
+      "evidence_scope": "503 response at mocked transport, no retrying POST.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "vk_origin_service",
+      "role": "user",
+      "feature": "persist_origin_on_replay",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_launch_freezes_verified_vk_origin_across_idempotent_replay",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Engine test with VK origin context; idempotent retry preserves origin even after platform changes, one provider call.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference",
+      "surface": "vk_origin_service",
+      "role": "user",
+      "feature": "reject_invalid_origin_before_charge",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_invalid_vk_origin_never_submits_or_charges",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Invalid VK origin rejected before charge/submit; valid retry not poisoned. Not a real VK auth flow.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference_terminal_success",
+      "surface": "vk_origin_service",
+      "role": "user",
+      "feature": "delivery_after_restart",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[success-vk]",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Lifecycle test with persisted origin and mocked transport/delivery; not live platform end-to-end.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference_terminal_fail",
+      "surface": "vk_origin_service",
+      "role": "user",
+      "feature": "delivery_after_restart",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[fail-vk]",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Lifecycle test with persisted origin and mocked transport/delivery; not live platform end-to-end.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference_terminal_success",
+      "surface": "telegram_origin_service",
+      "role": "user",
+      "feature": "delivery_after_restart",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[success-telegram]",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Lifecycle test with persisted origin and mocked transport/delivery; not live platform end-to-end.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "kling_4",
+      "scenario": "reference_terminal_fail",
+      "surface": "telegram_origin_service",
+      "role": "user",
+      "feature": "delivery_after_restart",
+      "expected": "supported",
+      "node_id": "tests/test_kling4_vk_origin.py::test_terminal_delivery_uses_persisted_origin_after_restart[fail-telegram]",
+      "source_blob": "e9182a8adf0c66d745c9144c6b74c174d990ade0",
+      "evidence_scope": "Lifecycle test with persisted origin and mocked transport/delivery; not live platform end-to-end.",
+      "execution": {
+        "checkout_sha": "d5f11e683d25e7d028b531f99d30abb88b72d107",
+        "pr_head": "9ce7a34af7548388d1089b29a18b862c28635fc1",
+        "run_id": 49001650042,
+        "job_id": 150719776223,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    }
+  ],
+  "unresolved": [
+    "No complete surface/scenario matrix, independent runner provenance or real provider execution. Shared-service and origin tests are not full platform journeys.",
+    "Gemini Omni Web catalog uses gemini_omni and asset kinds; do not infer direct alias equivalence from identifiers alone.",
+    "Need independently reviewed baseline test requirements for each model, including unsupported modes and all core journeys."
+  ]
+}
