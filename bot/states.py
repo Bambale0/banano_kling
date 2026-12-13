@@ -72,6 +72,7 @@ class AdminStates(StatesGroup):
     """Состояния для админ-панели"""
 
     waiting_broadcast_text = State()  # Ввод текста рассылки
+    waiting_share_caption = State()  # Подпись постов при публикации в Telegram
     confirming_broadcast = State()  # Подтверждение рассылки
     waiting_user_id = State()  # Ввод ID пользователя
     waiting_partner_user_id = State()  # Ввод ID партнёра для статистики

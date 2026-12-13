@@ -75,7 +75,7 @@ async def test_admin_only_can_change_caption(monkeypatch):
     monkeypatch.setattr(captions, "save_share_caption", save)
     monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Новый текст"))
     monkeypatch.setattr(admin, "is_admin", lambda uid: uid == 1)
-    msg = SimpleNamespace(from_user=SimpleNamespace(id=2), chat=SimpleNamespace(type="private"),
+    msg = SimpleNamespace(from_user=SimpleNamespace(id=2), chat=SimpleNamespace(type="private", id=1),
                           text="/share_caption set Новый текст", answer=AsyncMock())
     await admin.cmd_share_caption(msg)
     save.assert_not_awaited()
@@ -153,3 +153,44 @@ def test_native_telegram_caption_percent_decodes_without_form_url_rules(kind, ex
     assert unquote(parts["text"]) == caption
     assert "+" not in parts["text"]
     assert unquote(parts["url"]) == f"https://t.me/FixtureBot?{expected}_ref_SHARER"
+
+@pytest.mark.asyncio
+async def test_admin_caption_menu_accepts_only_the_current_private_reply(monkeypatch):
+    from aiogram import types
+
+    from bot.handlers import admin
+    from bot.services import feed_share_caption as captions
+    from bot.states import AdminStates
+
+    save = AsyncMock(return_value=True)
+    monkeypatch.setattr(captions, "save_share_caption", save)
+    monkeypatch.setattr(captions, "get_share_caption", AsyncMock(return_value="Новый\nтекст"))
+    monkeypatch.setattr(admin, "is_admin", lambda uid: uid == 1)
+    actor = types.User(id=1, is_bot=False, first_name="Admin")
+    chat = types.Chat(id=1, type="private")
+    bot_actor = types.User(id=9, is_bot=True, first_name="Bot")
+    bot = SimpleNamespace(id=9)
+    origin = types.Message(message_id=7, chat=chat, date=1, from_user=bot_actor)
+    answer = AsyncMock(return_value=SimpleNamespace(message_id=8))
+    monkeypatch.setattr(types.Message, "answer", answer)
+    callback = SimpleNamespace(message=origin, from_user=actor, answer=AsyncMock())
+    state = SimpleNamespace(
+        set_state=AsyncMock(), update_data=AsyncMock(), get_data=AsyncMock(return_value={"share_caption_prompt_id": 8}),
+        get_state=AsyncMock(return_value=AdminStates.waiting_share_caption.state), clear=AsyncMock(),
+    )
+    await admin.admin_share_caption(callback)
+    assert answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "admin_share_caption_edit"
+    await admin.edit_admin_share_caption(callback, state)
+    state.set_state.assert_awaited_once_with(AdminStates.waiting_share_caption)
+    state.update_data.assert_awaited_once_with(share_caption_prompt_id=8)
+    assert isinstance(answer.await_args.kwargs["reply_markup"], types.ForceReply)
+    reply = SimpleNamespace(
+        from_user=actor, chat=chat, bot=bot, answer=AsyncMock(), reply_to_message=origin, text="Новый\nтекст",
+    )
+    await admin.receive_admin_share_caption(reply, state)
+    save.assert_not_awaited()
+    reply.reply_to_message = origin.model_copy(update={"message_id": 8})
+    await admin.receive_admin_share_caption(reply, state)
+    save.assert_awaited_once_with("Новый\nтекст", 1)
+    state.clear.assert_awaited_once()
+    assert "сохранён" in reply.answer.await_args.args[0]
