@@ -19,7 +19,8 @@
     "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1",
     "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26",
     "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761",
-    "docs/architecture/ugc-01-recovery-evidence.json": "71a430b630cbf31ac2307bab0954363ff779c43f"
+    "docs/architecture/ugc-01-recovery-evidence.json": "71a430b630cbf31ac2307bab0954363ff779c43f",
+    "docs/architecture/ugc-01-happywan-native-evidence.json": "2481ba50a8e46dd6fb4488a4e1d925d779d99c00"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -28,8 +29,8 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 181,
-    "historical_unique_nodes": 175,
+    "historical_rows": 207,
+    "historical_unique_nodes": 200,
     "identifiers_without_historical_rows": 0
   },
   "entries": [
@@ -348,10 +349,12 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 17,
+      "historical_rows": 42,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
+        "provider_adapter",
+        "shared_service",
         "telegram",
         "web_readonly_catalog"
       ],
@@ -367,11 +370,36 @@
         "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[local-happywan]",
         "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[video-happywan]",
         "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+        "tests/test_wan3_happywan_neironych.py::test_concurrent_advances_only_one_post",
+        "tests/test_wan3_happywan_neironych.py::test_content_is_authenticated_bounded_and_atomic",
+        "tests/test_wan3_happywan_neironych.py::test_edit_omits_duration_ratio_seed_and_uses_reference_objects",
+        "tests/test_wan3_happywan_neironych.py::test_first_definitive_rejection[401]",
+        "tests/test_wan3_happywan_neironych.py::test_first_definitive_rejection[402]",
+        "tests/test_wan3_happywan_neironych.py::test_first_definitive_rejection[403]",
+        "tests/test_wan3_happywan_neironych.py::test_first_definitive_rejection[422]",
+        "tests/test_wan3_happywan_neironych.py::test_later_rejection_does_not_refund_ambiguous_request",
+        "tests/test_wan3_happywan_neironych.py::test_native_reference_uses_https_without_kie_upload",
+        "tests/test_wan3_happywan_neironych.py::test_native_shared_lifecycle_reservation_and_receipt_recovery",
+        "tests/test_wan3_happywan_neironych.py::test_native_text_payload_and_identity",
+        "tests/test_wan3_happywan_neironych.py::test_no_kie_fallback_after_native_timeout",
+        "tests/test_wan3_happywan_neironych.py::test_rate_limit_and_same_bytes_on_retry",
+        "tests/test_wan3_happywan_neironych.py::test_receipt_saved_before_acceptance_and_terminal_status",
+        "tests/test_wan3_happywan_neironych.py::test_redirect_disabled_and_credentials_never_sent_to_other_origin",
+        "tests/test_wan3_happywan_neironych.py::test_status_binding_and_failures[expired]",
+        "tests/test_wan3_happywan_neironych.py::test_status_binding_and_failures[failed]",
+        "tests/test_wan3_happywan_neironych.py::test_timeout_recovers_receipt_without_post_replay",
+        "tests/test_wan3_happywan_neironych.py::test_unverified_modes_do_not_silently_change_semantics",
+        "tests/test_wan3_happywan_neironych.py::test_withdrawn_reference_never_replayed",
         "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan]",
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan]",
+        "tests/test_web_happywan.py::test_duration_and_flags_are_checked_before_reserve",
+        "tests/test_web_happywan.py::test_exact_quote_uses_owned_video_seconds_and_rejects_stale_price",
+        "tests/test_web_happywan.py::test_native_web_wallet_recovers_timeout_and_captures_once",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
         "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[success]",
-        "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[timeout]"
+        "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[timeout]",
+        "tests/test_web_happywan.py::test_same_owned_file_can_fill_both_frame_positions",
+        "tests/test_web_happywan.py::test_worker_accepts_nested_provider_id_and_checks_status_binding"
       ],
       "candidate_pilot_rows": 4,
       "baseline_status": "UNKNOWN",
@@ -382,7 +410,7 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 19,
+      "historical_rows": 20,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
