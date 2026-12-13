@@ -13,3 +13,10 @@ Verify both media types and formats, channel rights, duplicate confirmations and
 Implementation checks: 138 focused backend tests (Telegram Bot API payloads, ownership,
 existing attribution, publication and video-media contracts); 19 Mini App component
 tests; TypeScript checked. Live channel publication and physical iPhone are separate checks.
+
+## Media preview recovery
+Telegram could not read a redirecting /uploads/feed object; preview stopped after
+channel selection. The private preview now uploads canonical managed media from
+storage and arms confirmation only after persisting Telegram's file ID.
+No remote URL is used when posting to the channel. If preview fails, tell the
+user nothing was published. No automatic replay of a channel send.

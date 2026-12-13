@@ -577,3 +577,74 @@ async def test_owned_post_entry_resolves_only_published_result(monkeypatch, kind
         assert not await channel_share.offer_owned_publication_share(private, 123, "456")
     assert not await channel_share.offer_owned_publication_share(private, 321, "456")
     offer.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["photo", "video"])
+@pytest.mark.parametrize("outcome", ["sent", "too_large", "rejected"])
+async def test_managed_result_preview_uploads_file_before_arming_publish(monkeypatch, tmp_path, kind, outcome):
+    from aiogram import methods, types
+    from aiogram.exceptions import TelegramBadRequest
+
+    from bot.handlers import telegram_photo_channel_share as channel_share
+
+    result_path = tmp_path / ("image.jpg" if kind == "photo" else "video.mp4")
+    result_path.write_bytes(b"fixture")
+    result_url = "/uploads/feed/" + result_path.name
+    monkeypatch.setattr(channel_share.media_storage, "local_upload_path", lambda _rel: result_path)
+    monkeypatch.setattr(channel_share.media_storage, "materialize_upload", lambda _rel: str(result_path))
+    if outcome == "too_large":
+        monkeypatch.setattr(channel_share, "max_inline_video_bytes", lambda: 1)
+        monkeypatch.setattr(channel_share, "TELEGRAM_PHOTO_MAX_BYTES", 1)
+    stored = {}
+    async def put(key, value, ttl_seconds):
+        stored[key] = json.loads(value)
+        return True
+
+    put_draft = AsyncMock(side_effect=put)
+    delete_draft = AsyncMock()
+    monkeypatch.setattr(channel_share.redis_service, "set", put_draft)
+    monkeypatch.setattr(channel_share.redis_service, "delete", delete_draft)
+    monkeypatch.setattr(channel_share, "_repeat_url", AsyncMock(return_value="https://t.me/FixtureBot?startapp=remix_456"))
+    key = channel_share._key(123, "send", REPEAT_TOKEN)
+
+    async def show_publish_keyboard(reply_markup):
+        assert stored[key]["file_id"] == "telegram-media-id"
+        assert any(b.text == "Опубликовать" for row in reply_markup.inline_keyboard for b in row)
+
+    media = SimpleNamespace(file_id="telegram-media-id")
+    sent = SimpleNamespace(
+        video=media if kind == "video" else None, photo=[media] if kind == "photo" else [],
+        edit_reply_markup=AsyncMock(side_effect=show_publish_keyboard),
+    )
+    sender = AsyncMock(return_value=sent)
+    if outcome == "rejected":
+        sender.side_effect = TelegramBadRequest(methods.GetMe(), "failed to get HTTP URL content")
+    message = SimpleNamespace(chat=SimpleNamespace(id=123), bot=object(),
+                              answer=AsyncMock(), answer_photo=AsyncMock(), answer_video=AsyncMock())
+    setattr(message, f"answer_{kind}", sender)
+    await channel_share._preview(message, {
+        "generation_id": 456, "file_id": result_url, "media_kind": kind,
+        "layout": "caption", "caption": channel_share.CAPTION,
+    }, REPEAT_TOKEN)
+
+    if outcome == "too_large":
+        sender.assert_not_awaited()
+        message.answer.assert_awaited_once_with(channel_share.PREVIEW_TOO_LARGE)
+    else:
+        sender.assert_awaited_once()
+        kwargs = sender.await_args.kwargs
+        assert isinstance(kwargs[kind], types.FSInputFile)
+        assert kwargs[kind].path == str(result_path)
+        assert kwargs["reply_markup"] is None
+        assert kwargs["caption_entities"][0].type == "text_link"
+    if outcome == "sent":
+        sent.edit_reply_markup.assert_awaited_once()
+        message.answer.assert_not_awaited()
+        delete_draft.assert_not_awaited()
+    else:
+        put_draft.assert_not_awaited()
+        sent.edit_reply_markup.assert_not_awaited()
+        delete_draft.assert_awaited_once_with(key)
+        if outcome == "rejected":
+            message.answer.assert_awaited_once_with(channel_share.PREVIEW_FAILED)
