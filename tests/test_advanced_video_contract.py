@@ -201,3 +201,40 @@ async def test_kling_status_boundary_preserves_http_error_and_rejects_malformed_
     else:
         assert result["data"]["status"] == "success"
         assert result["data"]["output"] == "https://example.test/video.mp4"
+
+
+@pytest.mark.asyncio
+async def test_veo_lite_provider_payload_preserves_model_and_explicit_frames(monkeypatch):
+    from bot.services.veo_service import VeoService
+
+    service = VeoService(kie_key="synthetic-key")
+    captured = []
+
+    async def fake_post(endpoint, payload):
+        captured.append((endpoint, payload))
+        return {"task_id": "synthetic-veo-lite"}
+
+    monkeypatch.setattr(service, "_kie_post", fake_post)
+    frames = ["https://example.test/first.png", "https://example.test/last.png"]
+    result = await service.generate_video(
+        prompt="Synthetic scene",
+        model="veo3_lite",
+        duration=6,
+        generation_type="FIRST_AND_LAST_FRAMES_2_VIDEO",
+        image_urls=frames,
+        aspect_ratio="9:16",
+        resolution="1080p",
+        seeds=0,
+    )
+    assert result == {"task_id": "synthetic-veo-lite"}
+    assert captured == [("/api/v1/veo/generate", {
+        "prompt": "Synthetic scene",
+        "model": "veo3_lite",
+        "duration": 6,
+        "aspect_ratio": "9:16",
+        "enableTranslation": True,
+        "resolution": "1080p",
+        "generationType": "FIRST_AND_LAST_FRAMES_2_VIDEO",
+        "imageUrls": frames,
+        "seeds": 0,
+    })]
