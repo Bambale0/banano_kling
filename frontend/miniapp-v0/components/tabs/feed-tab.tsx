@@ -736,7 +736,7 @@ export function FeedTab() {
                       && tryOpenTelegramShareLink(platformForwardLink(shareLink, currentAccountPlatform(), shareCaption)!)) event.preventDefault()
                   }}
                 >
-                  {currentAccountPlatform() === 'vk' ? 'Поделиться в ВК' : 'Отправить только ссылку'}
+                  {currentAccountPlatform() === 'vk' ? 'Поделиться в ВК' : 'Поделиться в Telegram'}
                 </a>
               </Button>
             )}
