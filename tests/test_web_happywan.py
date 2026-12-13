@@ -139,7 +139,7 @@ async def test_worker_accepts_nested_provider_id_and_checks_status_binding(live_
     monkeypatch.setattr(web_generation, "_task_row", AsyncMock(return_value=current))
     monkeypatch.setattr(web_generation, "_callback_url", lambda _key: None)
 
-    async def submit(model, frozen, *, callback_url, persist_input):
+    async def submit(model, frozen, *, callback_url, persist_input, local_task_id=None):
         assert model == "happywan/video" and frozen == payload["happywan_input"]
         await persist_input(frozen)
         return {"code": 200, "data": {"taskId": "provider-1"}}
@@ -214,7 +214,7 @@ async def test_real_web_wallet_worker_settles_or_releases_once(
     monkeypatch.setattr(web_generation, "_callback_url", lambda key: None)
     normalized_prompts = []
 
-    async def submit(model, frozen, *, callback_url, persist_input):
+    async def submit(model, frozen, *, callback_url, persist_input, local_task_id=None):
         assert model == "happywan/video" and callback_url is None
         await persist_input(frozen)
         assert frozen["resolution"] == "720P" and frozen["duration"] == -1
@@ -288,3 +288,77 @@ async def test_real_web_wallet_worker_settles_or_releases_once(
             assert snapshot["balance"]["available"] == "130.0000"
             assert not any(row["kind"] == "capture" for row in snapshot["entries"])
         assert sum(row["kind"] == "release" for row in snapshot["entries"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_native_web_wallet_recovers_timeout_and_captures_once(configured_happywan, monkeypatch):
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from bot import db as db_backend
+    from bot import web_wan3
+    from bot.services import happywan_neironych as native
+    from bot.shared_accounts.wallet import WalletService
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "synthetic-token")
+    monkeypatch.setenv("WEB_AUTH_PUBLIC_ORIGIN", "https://neuromixbot.com")
+    monkeypatch.setattr(web_generation, "_enabled", lambda: True)
+    monkeypatch.setattr(web_generation.config, "KIE_AI_API_KEY", "synthetic-token")
+    monkeypatch.setattr(web_generation, "_callback_url", lambda key: None)
+    monkeypatch.setattr(native, "available", AsyncMock(return_value=True))
+    calls = []
+
+    async def request(method, origin, path, **kwargs):
+        calls.append(method)
+        if method == "POST":
+            raise TimeoutError()
+        if path.startswith("/api/v1/generations/by-client-request-id/"):
+            return 200, {"id": "native-video-1", "client_request_id": path.rsplit("/", 1)[-1],
+                         "model_slug": "happywan"}
+        assert path == "/v1/videos/native-video-1"
+        return 200, {"request_id": "native-video-1", "client_request_id": key, "status": "done"}
+
+    monkeypatch.setattr(native, "_request_json", request)
+    kie = AsyncMock()
+    monkeypatch.setattr(web_generation.kie_market_service, "_post_json", kie)
+    monkeypatch.setattr(web_generation.kie_market_service, "get_task_status", kie)
+    archive = AsyncMock(return_value="https://neuromixbot.com/uploads/web_results/native-test.mp4")
+    monkeypatch.setattr(native, "archive_web_content", archive)
+    monkeypatch.setattr(web_wan3, "inspect_web_wan_output", AsyncMock(return_value=4.0))
+    identity = await web_auth._complete_identity(
+        SimpleNamespace(), "yandex", "happywan-native-worker",
+        {"mode": "login", "source": None, "destination": "/login"},
+    )
+    cookie = identity.cookies["nm_web_session"].value
+    owner = await web_auth._session_account(SimpleNamespace(cookies={"nm_web_session": cookie}))
+    wallet = WalletService("live")
+    await wallet.apply(owner, "credit", "130", "happywan-native-fixture-credit")
+    app = web.Application()
+    web_auth.setup_web_auth_routes(app, "/mini-app")
+    headers = {"Origin": "https://neuromixbot.com", "Cookie": "nm_web_session=" + cookie}
+    root = "/mini-app/api/web-auth/web-generation"
+    async with TestClient(TestServer(app)) as client:
+        created = await client.post(root + "/create", json=_payload(expected_price="12.5"), headers=headers)
+        assert created.status == 202, await created.text()
+        task_id = (await created.json())["task_id"]
+        key = native.native_id(task_id).removeprefix(native.PREFIX)
+        assert await web_generation.run_worker_tick() == [task_id]
+        assert (await wallet.snapshot(owner))["balance"]["reserved"] == "12.5000"
+        for _ in range(2):
+            async with db_backend.connect() as db:
+                await db.execute("UPDATE web_generation_tasks SET lease_until_epoch=0 WHERE task_id=?", (task_id,))
+                await db.execute("UPDATE happywan_native_operations SET next_attempt_epoch=0 WHERE local_task_id=?", (task_id,))
+                await db.commit()
+            assert await web_generation.run_worker_tick() == [task_id]
+        assert await web_generation.run_worker_tick() == []
+        assert calls == ["POST", "GET", "GET"]
+        kie.assert_not_awaited()
+        archive.assert_awaited_once()
+        snapshot = await wallet.snapshot(owner)
+        assert snapshot["balance"]["reserved"] == "0.0000"
+        assert snapshot["balance"]["available"] == "117.5000"
+        assert sum(row["kind"] == "capture" for row in snapshot["entries"]) == 1
+        response = await client.get(root + "/task/" + task_id, headers=headers)
+        assert (await response.json())["task"]["status"] == "completed"
