@@ -1130,7 +1130,7 @@ export function ProfileTab() {
               <span>{copied === previewItem.id ? 'Скопировано' : 'Ссылка на пост'}</span>
             </Button>
             {isOwnProfile && isLive && profileInteractionsEnabled(previewItem) ? (
-              <ProfilePublicationShare item={previewItem} botUsername={user.botUsername} referralCode={ownReferralCode} />
+              <ProfilePublicationShare item={previewItem} botUsername={user.botUsername} />
             ) : null}
             {previewItem.gen_type === 'image' ? (
               <Button

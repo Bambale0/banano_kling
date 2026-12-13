@@ -2633,24 +2633,14 @@ async def _build_feed_keyboard(
         and card.get("is_mine") and card.get("publication_scope") in {"profile", "feed"}
         and gen_type in {"image", "video"} and not model_hidden_in_ui(card.get("model"))
     ):
-        from bot.miniapp_links import telegram_repeat_share_url
-
         if not card.get("feed_blurred"):
-            rows.append([types.InlineKeyboardButton(text="Поделиться постом с кнопкой", callback_data=f"tpfp_{gen_id}")])
-        if username:
-            url = telegram_repeat_share_url(username, gen_id, sharer_referral_code)
-            if url:
-                rows.append([types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url)])
-    elif gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
-        # Native share URLs send only text. Media posts must go through the
-        # channel publisher to retain the selected repeat-button layout.
-        if gen_type in {"image", "video"} and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
-            rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", callback_data=f"tpf_{gen_id}")])
-        if username:
-            from bot.services.feed_share_caption import get_share_caption
-
-            url = _feed_telegram_share_url(username, gen_id, gen_type, sharer_referral_code, await get_share_caption())
-            rows.append([types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url)])
+            rows.append([types.InlineKeyboardButton(text="Поделиться", callback_data=f"tpfp_{gen_id}")])
+    elif (
+        gen_id and viewer_telegram_id and viewer_telegram_id > 0
+        and card.get("publication_scope", "feed") == "feed"
+        and gen_type in {"image", "video"} and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model"))
+    ):
+        rows.append([types.InlineKeyboardButton(text="Поделиться", callback_data=f"tpf_{gen_id}")])
 
     rows.extend(
         [
@@ -2949,7 +2939,7 @@ async def _render_feed_carousel(
         # A placeholder must not be forwarded as the owner's actual profile photo.
         placeholder_markup = types.InlineKeyboardMarkup(inline_keyboard=[
             row for row in markup.inline_keyboard
-            if not any((button.callback_data or "").startswith("tpfp_") for button in row)
+            if not any((button.callback_data or "").startswith(("tpf_", "tpfp_")) for button in row)
         ])
         try:
             await message.answer_photo(
@@ -3745,7 +3735,7 @@ async def share_feed_with_caption(callback: types.CallbackQuery):
     await callback.message.answer(
         "Это отправка ссылки без фотографии и кнопки. Текст можно изменить перед отправкой.",
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url),
+            types.InlineKeyboardButton(text="Отправить только ссылку", url=url),
         ]]), parse_mode=None,
     )
     await _safe_callback_answer(callback)
@@ -4098,6 +4088,17 @@ async def cmd_start(
             reply_markup=get_main_menu_keyboard(user.credits, message.from_user.id),
             parse_mode="HTML",
         )
+        return
+
+    elif args and args[0].startswith("sharepost_"):
+        from bot.handlers.telegram_photo_channel_share import (
+            offer_owned_publication_share,
+        )
+
+        if not await offer_owned_publication_share(
+            message, message.from_user.id, args[0].removeprefix("sharepost_"),
+        ):
+            await message.answer("Пост недоступен. Проверьте публикацию в своём профиле.")
         return
 
     elif args and args[0].startswith("feed_"):

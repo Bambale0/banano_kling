@@ -21,7 +21,7 @@ def test_no_hidden_model_or_unmatched_attribution():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry_callback", ["tpf_456", "bfshare:456", "tpfp_456"])
 @pytest.mark.parametrize("media_kind", ["photo", "video"])
-@pytest.mark.parametrize("layout,outcome", [("rich", "sent"), ("rich", "rejected"), ("rich", "timeout"), ("rich", "without_rich_content"), ("inline", "sent"), ("inline", "rejected"), ("inline", "timeout")])
+@pytest.mark.parametrize("layout,outcome", [("rich", "sent"), ("rich", "rejected"), ("rich", "timeout"), ("rich", "without_rich_content"), ("inline", "sent"), ("inline", "rejected"), ("inline", "timeout"), ("caption", "sent"), ("caption", "timeout")])
 async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only_after_confirmation(
     monkeypatch, layout, outcome, entry_callback, media_kind,
 ):
@@ -84,6 +84,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         get_chat=AsyncMock(return_value=SimpleNamespace(id=channel_id, title="Test channel", type="channel")),
         send_photo=AsyncMock(), send_video=AsyncMock(), send_rich_message=AsyncMock(),
     )
+    message.as_(bot)
     native_sender = bot.send_video if is_video else bot.send_photo
     other_sender = bot.send_photo if is_video else bot.send_video
     callback = SimpleNamespace(message=message, from_user=owner, bot=bot, data=entry_callback, answer=AsyncMock())
@@ -91,7 +92,20 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     if entry_callback.startswith("tpfp_"):
         public.assert_not_awaited()
         profile.assert_awaited_once_with("456", viewer_user_id=42)
+    format_markup = answer.await_args.kwargs["reply_markup"]
+    assert [b.text for b in format_markup.inline_keyboard[0]] == ["С кнопкой", "Без кнопки"]
+    selected_format = format_markup.inline_keyboard[0][layout == "caption"]
+    choose = SimpleNamespace(
+        message=message.model_copy(update={"reply_markup": format_markup}), from_user=owner,
+        bot=bot, data=selected_format.callback_data, answer=AsyncMock(),
+    )
+    await channel_share.select_share_format(choose)
     request = answer.await_args.kwargs["reply_markup"].keyboard[0][0].request_chat
+    if layout == "rich":
+        # In-flight selection made before rollout defaults to its original format.
+        key = channel_share._key(owner.id, "pick", request.request_id)
+        entries[key] = json.dumps({k: v for k, v in json.loads(entries[key]).items() if k != "layout"})
+
     assert request.chat_is_channel and request.bot_is_member
     native_sender.assert_not_awaited()
     bot.send_rich_message.assert_not_awaited()
@@ -111,6 +125,8 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     preview_sender = selection.answer_video if is_video else selection.answer_photo
     await channel_share.channel_selected(selection)
     preview_sender.assert_awaited_once()
+    await channel_share.channel_selected(selection)
+    preview_sender.assert_awaited_once()
     preview_markup = preview_sender.await_args.kwargs["reply_markup"]
     destinations = [b for row in preview_markup.inline_keyboard for b in row
                     if (b.callback_data or "").startswith(("tplayout_app_", "tplayout_bot_"))]
@@ -124,12 +140,15 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
 
     options = {b.callback_data.split("_")[1]: b for row in preview_markup.inline_keyboard for b in row
                if (b.callback_data or "").startswith("tplayout_")}
-    assert set(options) == ({"rich", "inline"} if is_video else {"rich", "inline", "app", "bot"})
-    assert options["rich"].text == "✅ В посте"
-    assert options["inline"].text == "Кнопка под постом"
+    expected_formats = {"rich", "inline"} if layout == "rich" else {"inline", "caption"}
+    assert set(options) == (expected_formats if is_video else expected_formats | {"app", "bot"})
+    if layout == "caption":
+        preview_caption = preview_sender.await_args.kwargs
+        assert preview_caption["caption_entities"][0].type == "text_link"
+        assert preview_caption["caption"].endswith("💫 Повторить ↗")
     if layout == "inline":
         switch = SimpleNamespace(message=message.model_copy(update={"reply_markup": preview_markup}),
-                                 from_user=owner, bot=bot, data=options["inline"].callback_data, answer=AsyncMock())
+                                 from_user=owner, bot=bot, data=options["caption"].callback_data, answer=AsyncMock())
         monkeypatch.setattr(types.Message, "answer_video" if is_video else "answer_photo", preview_sender)
         old_token = button.callback_data.removeprefix("tpchannel_")
         claim.return_value = False
@@ -140,8 +159,13 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
         await channel_share.select_photo_layout(switch)
         assert channel_share._key(owner.id, "send", old_token) not in entries
         preview_markup = preview_sender.await_args.kwargs["reply_markup"]
+        assert preview_sender.await_args.kwargs["caption"].endswith("💫 Повторить ↗")
+        assert any(b.text == "✅ Без кнопки" for row in preview_markup.inline_keyboard for b in row)
+        switch.message = message.model_copy(update={"reply_markup": preview_markup})
+        switch.data = next(b.callback_data for row in preview_markup.inline_keyboard for b in row if b.text == "С кнопкой")
+        await channel_share.select_photo_layout(switch)
+        preview_markup = preview_sender.await_args.kwargs["reply_markup"]
         assert preview_sender.await_args.kwargs["caption"] == channel_share.CAPTION
-        assert any(b.text == "✅ Кнопка под постом" for row in preview_markup.inline_keyboard for b in row)
         button = preview_markup.inline_keyboard[1][0]
 
     # Exercise both layouts with a bot destination for a profile photo.
@@ -187,7 +211,7 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     native_sender.assert_not_awaited()
     bot.send_rich_message.assert_not_awaited()
     source.return_value = original_card
-    sender = native_sender if layout == "inline" else bot.send_rich_message
+    sender = native_sender if layout in {"caption", "inline"} else bot.send_rich_message
     if outcome == "rejected":
         sender.side_effect = TelegramBadRequest(methods.GetMe(), "mock rejection")
     elif outcome == "timeout":
@@ -200,6 +224,20 @@ async def test_photo_is_published_to_chosen_channel_with_repeat_inside_post_only
     await channel_share.publish_photo_channel_post(confirm)
     await channel_share.publish_photo_channel_post(confirm)
     other_sender.assert_not_awaited()
+    if layout == "caption":
+        bot.send_rich_message.assert_not_awaited()
+        native_sender.assert_awaited_once()
+        params = native_sender.await_args.kwargs
+        method = (methods.SendVideo if is_video else methods.SendPhoto)(**params)
+        assert method.chat_id == channel_id and getattr(method, media_kind) == file_id
+        assert method.reply_markup is None and method.allow_paid_broadcast is False
+        assert method.caption.startswith(channel_share.CAPTION)
+        entity, = method.caption_entities
+        assert entity.type == "text_link" and entity.url == target
+        raw = method.caption.encode("utf-16-le")
+        assert raw[2 * entity.offset:2 * (entity.offset + entity.length)].decode("utf-16-le") == "💫 Повторить ↗"
+        assert ("в подписи" if outcome == "sent" else "Сначала проверьте канал") in answer.await_args.args[0]
+        return
     if layout == "inline":
         bot.send_rich_message.assert_not_awaited()
         native_sender.assert_awaited_once()
@@ -452,8 +490,6 @@ async def test_profile_channel_draft_rechecks_owner_and_current_visibility(monke
 @pytest.mark.parametrize("kind", ["image", "video"])
 @pytest.mark.parametrize("is_mine", [True, False])
 async def test_profile_card_has_reusable_share_actions_only_for_its_owner(monkeypatch, kind, is_mine):
-    from urllib.parse import parse_qs, urlparse
-
     from bot.handlers import common
 
     monkeypatch.setattr(common, "_bot_username", AsyncMock(return_value="FixtureBot"))
@@ -465,15 +501,12 @@ async def test_profile_card_has_reusable_share_actions_only_for_its_owner(monkey
         source_code="m", profile_code="OWNER", viewer_telegram_id=123,
     )
     buttons = {button.text: button for row in markup.inline_keyboard for button in row}
-    name = "Поделиться постом с кнопкой"
-    bare = "Отправить ссылку (без кнопки)"
     if is_mine:
-        assert buttons[name].callback_data == "tpfp_456"
-        assert parse_qs(urlparse(buttons[bare].url).query) == {
-            "url": ["https://t.me/FixtureBot?startapp=remix_456_ref_OWNER"],
-        }
+        assert buttons["Поделиться"].callback_data == "tpfp_456"
+        assert buttons["Поделиться"].url is None
     else:
-        assert name not in buttons and bare not in buttons
+        assert "Поделиться" not in buttons
+    assert "Отправить ссылку (без кнопки)" not in buttons
 
 
 @pytest.mark.asyncio
@@ -514,3 +547,33 @@ def test_photo_bot_deep_link_attributes_to_publisher():
     url = profile_photo_repeat_bot_link("FixtureBot", 456, "sharer")
     assert url == "https://t.me/FixtureBot?start=photoremix_456_ref_SHARER"
     assert referral_code_from_start_param(url.split("?start=")[1]) == "SHARER"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+async def test_owned_post_entry_resolves_only_published_result(monkeypatch, kind):
+    from bot.handlers import telegram_photo_channel_share as channel_share
+
+    card = {
+        "id": 456, "gen_type": kind, "is_mine": True, "is_profile_visible": True,
+        "publication_scope": "profile", "result_url": "https://example.test/actual-media",
+        "preview_url": "https://example.test/cover.jpg",
+        "reference_images": ["https://example.test/private.jpg"],
+    }
+    source = AsyncMock(return_value=card)
+    monkeypatch.setattr(channel_share, "get_profile_generation_card", source)
+    monkeypatch.setattr(channel_share, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(id=42)))
+    offer = AsyncMock(return_value=True)
+    monkeypatch.setattr(channel_share, "offer_share_format", offer)
+    private = SimpleNamespace(chat=SimpleNamespace(type="private", id=123))
+    assert await channel_share.offer_owned_publication_share(private, 123, "456")
+    offer.assert_awaited_once_with(
+        private, 123, 456, card["result_url"],
+        media_kind="photo" if kind == "image" else "video", profile_owner_user_id=42,
+    )
+    offer.reset_mock()
+    for change in ({"feed_blurred": True}, {"is_mine": False}, {"result_url": ""}):
+        source.return_value = {**card, **change}
+        assert not await channel_share.offer_owned_publication_share(private, 123, "456")
+    assert not await channel_share.offer_owned_publication_share(private, 321, "456")
+    offer.assert_not_awaited()
