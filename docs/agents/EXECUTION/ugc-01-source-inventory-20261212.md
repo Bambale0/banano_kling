@@ -93,3 +93,8 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 - #842 head 4a55d3f passed all four gates in run 49096551233. Verified pytest artifact 16669052818 and browser artifact 16669866317 on checkout fb97752ac125b175ac9e08807c1e47e3d2f55cdc using the combiner and ordered command list. 6799 backend nodes passed, 316 remain not_passed, 18 browser commands passed. All 102 previously indexed nodes and four further Kling 4K / HappyWan nodes passed.
 - Regression reproduced locally for boolean schema_version. Require integer 1 in base and head. New unittest suite checks invalid versions and consistency of per-model counts, surfaces and node IDs with evidence files. Local result after fix was two passes.
 - Historical index remains partial. Model-level evidence cannot certify all scenarios, roles or surfaces. Keep draft and mandatory parity activation pending reviewed baseline and protected execution.
+
+## UGC-01 — remaining literal IDs and publication sync
+
+- #858 checkout 021bd0675182b8c2ba8ee1639a1e040fe5d3fb40, run 49098200463, job 151030168403 finished successfully with 6744 passed. Verified four explicit PASSED lines for Banana 2 Classic, Kling 4K and Veo Lite. These tests are on a separate PR. The combined index has 116 rows and 110 distinct nodes across different executions, with at least one scoped check per literal ID. No claim of one full baseline run or complete feature coverage.
+- Preserve all #856 files from tanyapi 1a838145b63ddbfd539e0ba4c3dafa383c5dfa57. Fresh CI required. Gate remains inactive.

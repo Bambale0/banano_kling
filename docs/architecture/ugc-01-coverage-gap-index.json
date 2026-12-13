@@ -16,7 +16,8 @@
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
     "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",
-    "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1"
+    "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1",
+    "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -25,9 +26,9 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 112,
-    "historical_unique_nodes": 106,
-    "identifiers_without_historical_rows": 2
+    "historical_rows": 116,
+    "historical_unique_nodes": 110,
+    "identifiers_without_historical_rows": 0
   },
   "entries": [
     {
@@ -102,9 +103,13 @@
         "static_native_image",
         "web_image_allowlist"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 1,
+      "historical_surfaces": [
+        "independent_web"
+      ],
+      "historical_node_ids": [
+        "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[banana_2_classic-bot.services.nano_banana_2_service-nano_banana_2_service-create_task-True]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
@@ -636,14 +641,16 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 2,
+      "historical_rows": 3,
       "historical_surfaces": [
+        "independent_web",
         "provider_adapter",
         "registry"
       ],
       "historical_node_ids": [
         "tests/test_advanced_video_contract.py::test_capability_registry_contains_advanced_models",
-        "tests/test_advanced_video_contract.py::test_kling_4k_payload_keeps_mode"
+        "tests/test_advanced_video_contract.py::test_kling_4k_payload_keeps_mode",
+        "tests/test_web_model_adapters.py::test_internal_video_models_are_not_implicitly_enabled_for_paid_web[v3_4k]"
       ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
@@ -736,9 +743,15 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "independent_web",
+        "provider_adapter"
+      ],
+      "historical_node_ids": [
+        "tests/test_advanced_video_contract.py::test_veo_lite_provider_payload_preserves_model_and_explicit_frames",
+        "tests/test_web_model_adapters.py::test_internal_video_models_are_not_implicitly_enabled_for_paid_web[veo3_lite]"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false

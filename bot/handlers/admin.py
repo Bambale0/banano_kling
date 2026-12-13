@@ -2700,41 +2700,101 @@ def _build_admin_partner_xls(report: dict) -> tuple[bytes, str]:
     return "".join(parts).encode("utf-8"), filename
 
 
+def _caption_admin_message(message: types.Message | None) -> bool:
+    return bool(message and message.from_user and message.chat.type == "private"
+                and message.chat.id == message.from_user.id and is_admin(message.from_user.id))
+
+
+async def _show_share_caption(message: types.Message, *, saved: bool = False) -> None:
+    from bot.services.feed_share_caption import get_share_caption
+
+    title = "Текст публикаций сохранён. Новые посты будут использовать его.\n\n" if saved else ""
+    await message.answer(
+        title + "Текущий текст публикаций:\n\n" + await get_share_caption(),
+        parse_mode=None,
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
+            types.InlineKeyboardButton(text="✏️ Изменить текст", callback_data="admin_share_caption_edit"),
+        ]]),
+    )
+
+
 @router.callback_query(F.data == "admin_share_caption")
 async def admin_share_caption(callback: types.CallbackQuery):
-    from bot.services.feed_share_caption import get_share_caption
-    if not is_admin(callback.from_user.id) or callback.message.chat.type != "private":
+    if (not isinstance(callback.message, types.Message) or callback.message.chat.type != "private"
+            or callback.message.chat.id != callback.from_user.id or not is_admin(callback.from_user.id)):
         await callback.answer("Только для администратора", show_alert=True)
         return
-    await callback.message.answer(
-        "Текущий текст публикаций:\n\n" + await get_share_caption()
-        + "\n\nДля изменения: /share_caption set ваш текст\nДля сброса: /share_caption reset",
-        parse_mode=None,
-    )
+    await _show_share_caption(callback.message)
     await callback.answer()
 
 
-@router.message(Command("share_caption"))
-async def cmd_share_caption(message: types.Message):
-    from bot.services.feed_share_caption import (
-        DEFAULT_CAPTION,
-        get_share_caption,
-        save_share_caption,
-    )
+@router.callback_query(F.data == "admin_share_caption_edit")
+async def edit_admin_share_caption(callback: types.CallbackQuery, state: FSMContext):
+    from bot.services.feed_share_caption import MAX_CAPTION
 
-    if not message.from_user or not is_admin(message.from_user.id) or message.chat.type != "private":
+    if (not isinstance(callback.message, types.Message) or callback.message.chat.type != "private"
+            or callback.message.chat.id != callback.from_user.id or not is_admin(callback.from_user.id)):
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await state.set_state(AdminStates.waiting_share_caption)
+    prompt = await callback.message.answer(
+        f"Ответьте на это сообщение новым текстом публикации (до {MAX_CAPTION} символов). "
+        "Переносы строк сохранятся. Для отмены отправьте /share_caption cancel.",
+        parse_mode=None,
+        reply_markup=types.ForceReply(input_field_placeholder="Новый текст публикаций"),
+    )
+    await state.update_data(share_caption_prompt_id=prompt.message_id)
+    await callback.answer()
+
+
+async def _save_admin_share_caption(message: types.Message, value: str, *, state: FSMContext | None = None):
+    from bot.services.feed_share_caption import save_share_caption
+
+    try:
+        if not await save_share_caption(value, message.from_user.id):
+            await message.answer("Текст не сохранился. Попробуйте ещё раз.", parse_mode=None)
+            return
+    except ValueError as exc:
+        await message.answer(f"{exc} Попробуйте ещё раз.", parse_mode=None)
+        return
+    if state is not None and await state.get_state() == AdminStates.waiting_share_caption.state:
+        await state.clear()
+    await _show_share_caption(message, saved=True)
+
+
+@router.message(Command("share_caption"))
+async def cmd_share_caption(message: types.Message, state: FSMContext | None = None):
+    from bot.services.feed_share_caption import DEFAULT_CAPTION
+
+    if not _caption_admin_message(message):
         return
     parts = (message.text or "").split(maxsplit=2)
-    try:
-        if len(parts) == 2 and parts[1] == "reset":
-            await save_share_caption(DEFAULT_CAPTION, message.from_user.id)
-        elif len(parts) == 3 and parts[1] == "set":
-            await save_share_caption(parts[2], message.from_user.id)
-        else:
-            await message.answer("Используйте /share_caption set ваш текст или /share_caption reset", parse_mode=None)
-        await message.answer("Текущий текст:\n\n" + await get_share_caption(), parse_mode=None)
-    except ValueError as exc:
-        await message.answer(str(exc), parse_mode=None)
+    if len(parts) == 1:
+        await _show_share_caption(message)
+    elif len(parts) == 2 and parts[1] == "cancel":
+        if state is not None and await state.get_state() == AdminStates.waiting_share_caption.state:
+            await state.clear()
+        await _show_share_caption(message)
+    elif len(parts) == 2 and parts[1] == "reset":
+        await _save_admin_share_caption(message, DEFAULT_CAPTION, state=state)
+    elif len(parts) == 3 and parts[1] == "set":
+        await _save_admin_share_caption(message, parts[2], state=state)
+    else:
+        await message.answer("Нажмите «Изменить текст» и ответьте новым текстом.", parse_mode=None)
+        await _show_share_caption(message)
+
+
+@router.message(AdminStates.waiting_share_caption, F.text, F.reply_to_message)
+async def receive_admin_share_caption(message: types.Message, state: FSMContext):
+    if not _caption_admin_message(message):
+        return
+    reply = message.reply_to_message
+    state_data = await state.get_data()
+    if (not reply or not reply.from_user or reply.from_user.id != message.bot.id
+            or reply.message_id != state_data.get("share_caption_prompt_id")):
+        await message.answer("Ответьте на последнее сообщение с запросом текста.", parse_mode=None)
+        return
+    await _save_admin_share_caption(message, message.text or "", state=state)
 
 
 @router.message(Command("referral_notifications_config"))

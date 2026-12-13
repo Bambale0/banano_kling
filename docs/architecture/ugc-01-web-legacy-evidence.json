@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "scope": "Historical contract checks only. No live provider, billing or production verification.",
+  "source_baseline_sha": "49391b92f08459e90b9e6bec4180a5820f7c0b65",
+  "coverage_complete": false,
+  "source_blobs": {
+    "tests/test_web_model_adapters.py": "26a37cfff43cb1a2fe8712bbd8e857abe7b45260",
+    "tests/test_advanced_video_contract.py": "c00db01ce72758ab677d9d985b7028680225ad1a"
+  },
+  "historical_evidence": [
+    {
+      "model": "banana_2_classic",
+      "scenario": "provider_dispatch",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "classic_adapter",
+      "expected": "supported",
+      "node_id": "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[banana_2_classic-bot.services.nano_banana_2_service-nano_banana_2_service-create_task-True]",
+      "source_blob": "26a37cfff43cb1a2fe8712bbd8e857abe7b45260",
+      "evidence_scope": "Mocked Web dispatch to Nano Banana 2 create_task without Telegram identity.",
+      "execution": {
+        "checkout_sha": "021bd0675182b8c2ba8ee1639a1e040fe5d3fb40",
+        "pr_head": "49391b92f08459e90b9e6bec4180a5820f7c0b65",
+        "run_id": 49098200463,
+        "job_id": 151030168403,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "v3_4k",
+      "scenario": "paid_web_generation",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "direct_model_selection",
+      "expected": "unsupported",
+      "node_id": "tests/test_web_model_adapters.py::test_internal_video_models_are_not_implicitly_enabled_for_paid_web[v3_4k]",
+      "source_blob": "26a37cfff43cb1a2fe8712bbd8e857abe7b45260",
+      "evidence_scope": "Absent from Web model list and rejected by request normalization. No actual purchase attempted.",
+      "execution": {
+        "checkout_sha": "021bd0675182b8c2ba8ee1639a1e040fe5d3fb40",
+        "pr_head": "49391b92f08459e90b9e6bec4180a5820f7c0b65",
+        "run_id": 49098200463,
+        "job_id": 151030168403,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "veo3_lite",
+      "scenario": "paid_web_generation",
+      "surface": "independent_web",
+      "role": "user",
+      "feature": "direct_model_selection",
+      "expected": "unsupported",
+      "node_id": "tests/test_web_model_adapters.py::test_internal_video_models_are_not_implicitly_enabled_for_paid_web[veo3_lite]",
+      "source_blob": "26a37cfff43cb1a2fe8712bbd8e857abe7b45260",
+      "evidence_scope": "Absent from Web model list and rejected by request normalization. No actual purchase attempted.",
+      "execution": {
+        "checkout_sha": "021bd0675182b8c2ba8ee1639a1e040fe5d3fb40",
+        "pr_head": "49391b92f08459e90b9e6bec4180a5820f7c0b65",
+        "run_id": 49098200463,
+        "job_id": 151030168403,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "veo3_lite",
+      "scenario": "provider_dispatch",
+      "surface": "provider_adapter",
+      "role": "user",
+      "feature": "ordered_frames_and_zero_seed",
+      "expected": "supported",
+      "node_id": "tests/test_advanced_video_contract.py::test_veo_lite_provider_payload_preserves_model_and_explicit_frames",
+      "source_blob": "c00db01ce72758ab677d9d985b7028680225ad1a",
+      "evidence_scope": "Fake transport verifies model, frame order, duration, resolution, aspect ratio and seed zero.",
+      "execution": {
+        "checkout_sha": "021bd0675182b8c2ba8ee1639a1e040fe5d3fb40",
+        "pr_head": "49391b92f08459e90b9e6bec4180a5820f7c0b65",
+        "run_id": 49098200463,
+        "job_id": 151030168403,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    }
+  ]
+}
