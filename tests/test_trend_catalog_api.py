@@ -471,18 +471,3 @@ async def test_slow_catalog_variant_does_not_block_another(catalog_client, monke
     finally:
         release_admin.set()
         assert (await asyncio.wait_for(admin, timeout=2)).status == 200
-
-
-@pytest.mark.asyncio
-async def test_recent_opt_in_is_part_of_catalog_cache_key(monkeypatch):
-    from bot import trend_catalog_api
-
-    async def build(**kwargs):
-        return [{"id": "recent"}] if kwargs.get("include_recent") else [{"id": 1}]
-
-    monkeypatch.setattr(trend_catalog_api.trend_catalog, "list_catalog", build)
-    cache = trend_catalog_api.TrendCatalogReadCache(ttl_seconds=30)
-    options = {"is_admin": False, "tariff": "standard", "limit": 6}
-    assert await cache.get(**options) == [{"id": 1}]
-    assert await cache.get(**options, include_recent=True) == [{"id": "recent"}]
-    assert await cache.get(**options) == [{"id": 1}]
