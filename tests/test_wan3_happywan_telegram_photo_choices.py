@@ -97,7 +97,11 @@ async def test_telegram_can_switch_catalog_choice_to_own_photo_without_launch(mo
 
 
 @pytest.mark.asyncio
-async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture(monkeypatch, tmp_path):
+@pytest.mark.parametrize("model,expected_cost", [
+    pytest.param("happywan", 15, id="happywan"),
+    pytest.param("happywan_prime", 20, id="happywan_prime"),
+])
+async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture(monkeypatch, tmp_path, model, expected_cost):
     import io
 
     from aiohttp import web
@@ -116,7 +120,7 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
     from tests.test_wan3_manual_trends import setup_publication
     from tests.test_wan3_prime_lifecycle import Provider, balance, user_actor
 
-    admin, kwargs = await setup_publication(monkeypatch, tmp_path, "happywan")
+    admin, kwargs = await setup_publication(monkeypatch, tmp_path, model)
     monkeypatch.setenv("REPEAT_PERSONALIZATION_PUBLIC_ENABLED", "true")
     monkeypatch.setattr(choices, "_ROOT", tmp_path / "private-options")
     monkeypatch.setattr(media_input_utils, "_static_upload_hosts", lambda: {"owned.test"})
@@ -136,13 +140,15 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
         "image_choices": [{"id": "coat", "label": "Пальто", "image_url": draft}],
     }])
     trend = await publish_manual_trend(admin, **kwargs)
-    rates = {quality: {"output": 3} for quality in ("480P", "720P", "1080P")}
-    price = {"costs_reference": {"video_models": {"happywan": {"public_enabled": True, "billing_rates": rates}}}}
+    cells = {"output": 4, "input": 1} if model == "happywan_prime" else {"output": 3}
+    rates = {quality: dict(cells) for quality in ("480P", "720P", "1080P")}
+    price = {"costs_reference": {"video_models": {model: {"public_enabled": True, "billing_rates": rates}}}}
     prices = type("PublicPrices", (), {"get_price_config": lambda self: price})()
     from bot.services.preset_manager import preset_manager
     monkeypatch.setattr(preset_manager, "get_price_config", prices.get_price_config)
 
     public = public_plan(await get_trend_plan(viewer, trend["trend_id"]))
+    assert public["recipe"]["model"] == model
     assert public["slots"][1]["choice_key"] == "clothes"
     assert public["repeat_user_fields"][0]["allow_custom_image"] is True
     assert "PRIVATE" not in repr(public)
@@ -173,8 +179,8 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
             body = {**request, "repeat_user_values": {"clothes": selection}}
             quote = await client.post("/quote", json={**auth, "recipe": body})
             assert quote.status == 200, await quote.text()
-            assert (await quote.json())["reserve_cost"] == 15
-            assert await balance(viewer.user_id) == 100 - 15 * number
+            assert (await quote.json())["reserve_cost"] == expected_cost
+            assert await balance(viewer.user_id) == 100 - expected_cost * number
             payload = {**auth, "recipe": body, "idempotency_key": f"catalog-{number}", "quote_hash": (await quote.json())["quote_hash"]}
             accepted = await client.post("/generate", json=payload)
             assert accepted.status == 200, await accepted.text()
@@ -184,4 +190,4 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
         assert revoked.status == 404, await revoked.text()
         replay = await client.post("/generate", json=payload)
         assert replay.status == 200 and (await replay.json())["status"] == "accepted"
-        assert provider.creates == 2 and await balance(viewer.user_id) == 70
+        assert provider.creates == 2 and await balance(viewer.user_id) == 100 - 2 * expected_cost

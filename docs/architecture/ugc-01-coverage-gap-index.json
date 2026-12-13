@@ -18,7 +18,8 @@
     "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",
     "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1",
     "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26",
-    "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761"
+    "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761",
+    "docs/architecture/ugc-01-recovery-evidence.json": "71a430b630cbf31ac2307bab0954363ff779c43f"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -27,8 +28,8 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 145,
-    "historical_unique_nodes": 139,
+    "historical_rows": 181,
+    "historical_unique_nodes": 175,
     "identifiers_without_historical_rows": 0
   },
   "entries": [
@@ -347,7 +348,7 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 7,
+      "historical_rows": 17,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
@@ -355,8 +356,18 @@
         "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_happywan_telegram_prompt_fragments.py::test_failed_balance_preserves_draft_without_a_second_automatic_attempt[happywan]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_late_text_and_old_callback_cannot_restart_an_accepted_job[happywan]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_material_after_prompt_requires_latest_price_screen_before_launch[happywan]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_price_appears_before_click_and_same_launch_is_recoverable[happywan]",
         "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_stale_price_refreshes_without_automatic_second_attempt[happywan]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[document-happywan]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[link-happywan]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[local-happywan]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[video-happywan]",
         "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan]",
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan]",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
         "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[success]",
@@ -371,16 +382,31 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 5,
+      "historical_rows": 19,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
+        "shared_service",
         "telegram",
         "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_happywan_telegram_prompt_fragments.py::test_failed_balance_preserves_draft_without_a_second_automatic_attempt[happywan_prime]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_late_text_and_old_callback_cannot_restart_an_accepted_job[happywan_prime]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_material_after_prompt_requires_latest_price_screen_before_launch[happywan_prime]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_price_appears_before_click_and_same_launch_is_recoverable[happywan_prime]",
         "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan_prime]",
+        "tests/test_happywan_telegram_prompt_fragments.py::test_stale_price_refreshes_without_automatic_second_attempt[happywan_prime]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[document-happywan_prime]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[link-happywan_prime]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[local-happywan_prime]",
+        "tests/test_happywan_telegram_result_actions.py::test_delivery_enters_editable_owner_draft[video-happywan_prime]",
+        "tests/test_happywan_trend_price.py::test_happywan_prime_preview_does_not_show_public_price[admin:creator]",
+        "tests/test_happywan_trend_price.py::test_happywan_prime_preview_does_not_show_public_price[admin]",
+        "tests/test_happywan_trend_price.py::test_happywan_prime_preview_does_not_show_public_price[creator]",
+        "tests/test_happywan_trend_price.py::test_happywan_prime_preview_does_not_show_public_price[standard]",
         "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan_prime]",
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan_prime]",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime"
       ],
@@ -505,14 +531,19 @@
         "static_native_video",
         "web_video_allowlist"
       ],
-      "historical_rows": 3,
+      "historical_rows": 7,
       "historical_surfaces": [
         "independent_web",
+        "miniapp",
         "shared_service"
       ],
       "historical_node_ids": [
+        "tests/test_seedance_trend_reference_recipes.py::test_extracts_seedance20_snapshot_in_provider_image_order",
+        "tests/test_seedance_trend_upload_api.py::test_upload_preserves_curated_clothes_at_replaceable_slot[seedance_2]",
         "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2]",
         "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2]",
+        "tests/test_video_repeat_private_contract.py::test_owner_curated_repeat_cannot_hide_unowned_primary_behind_owned_secondary[seedance_2-False]",
+        "tests/test_video_repeat_private_contract.py::test_owner_curated_repeat_cannot_hide_unowned_primary_behind_owned_secondary[seedance_2-True]",
         "tests/test_web_model_adapters.py::test_existing_provider_adapter_gets_billed_web_task_without_telegram[seedance_2-bot.services.seedance_service-seedance_service-generate_video-False]"
       ],
       "candidate_pilot_rows": 2,
@@ -524,15 +555,25 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 3,
+      "historical_rows": 11,
       "historical_surfaces": [
+        "miniapp",
         "shared_service",
+        "vk_origin_service",
         "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_seedance_trend_reference_recipes.py::test_extracts_seedance25_multimodal_snapshot_without_duplicates",
+        "tests/test_seedance_trend_upload_api.py::test_upload_preserves_curated_clothes_at_replaceable_slot[seedance_2_5]",
+        "tests/test_trend_seedance_25_compat.py::test_seedance25_editing_rejects_replacement_video_with_price_changing_duration",
+        "tests/test_trend_seedance_25_compat.py::test_seedance25_private_trend_keeps_user_identity_first_and_hidden_media_typed",
+        "tests/test_trend_seedance_25_compat.py::test_seedance25_tagged_single_image_trend_uses_multimodal_binding",
+        "tests/test_trend_seedance_25_compat.py::test_seedance25_video_trend_uses_dedicated_provider_runtime",
         "tests/test_unified_public_model_catalog.py::test_public_catalog_resolves_public_seedance25_extension_from_real_registration",
         "tests/test_video_reference_seconds_billing.py::test_missing_measurement_fails_closed_instead_of_using_presence_multiplier[seedance_2_5]",
-        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_5]"
+        "tests/test_video_reference_seconds_billing.py::test_reference_price_uses_actual_seconds_for_every_video_capable_model[seedance_2_5]",
+        "tests/test_video_repeat_private_contract.py::test_owner_curated_repeat_cannot_hide_unowned_primary_behind_owned_secondary[seedance_2_5-False]",
+        "tests/test_video_repeat_private_contract.py::test_owner_curated_repeat_cannot_hide_unowned_primary_behind_owned_secondary[seedance_2_5-True]"
       ],
       "candidate_pilot_rows": 4,
       "baseline_status": "UNKNOWN",
