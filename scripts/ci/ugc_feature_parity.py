@@ -10,7 +10,12 @@ KEY_FIELDS = ("model", "scenario", "surface", "role", "feature")
 
 
 def _index_manifest(manifest, label, errors):
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or manifest.get("coverage_complete") is not True:
+    if (
+        not isinstance(manifest, dict)
+        or type(manifest.get("schema_version")) is not int
+        or manifest["schema_version"] != 1
+        or manifest.get("coverage_complete") is not True
+    ):
         errors.append(f"{label}: incomplete or invalid manifest")
         return {}
     rows = manifest.get("expectations")

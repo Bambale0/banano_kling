@@ -87,3 +87,9 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - #846 merged as 9e05860ef14e0f214965bd15fffa39267084dbf5; deploy run 49008887385 confirms exact deployed/container revision, healthy and live Mini App and landing. Previous #842 run 49006442093 passed four gates. Integrated 44 additional historical rows and gap index (108 rows, 102 distinct nodes, 37 of 40 literal IDs have some scoped evidence; not full parity).
 - Refreshed base to 04a823fb692a22c5983d4c33d51051848bfd59c0. Only overlap is tests/test_happywan_telegram_prompt_fragments.py. Preserve current base's quote-before-click, stale-price, material revision and other tests exactly; apply only variant parameterization and exact quote/launch model assertions to current saved-caption test. Prior results at older checkout do not certify new behavior. Fresh CI required. Draft retained, no runtime, financial or schema changes.
+
+## UGC-01/02 — verify the historical index against CI
+
+- #842 head 4a55d3f passed all four gates in run 49096551233. Verified pytest artifact 16669052818 and browser artifact 16669866317 on checkout fb97752ac125b175ac9e08807c1e47e3d2f55cdc using the combiner and ordered command list. 6799 backend nodes passed, 316 remain not_passed, 18 browser commands passed. All 102 previously indexed nodes and four further Kling 4K / HappyWan nodes passed.
+- Regression reproduced locally for boolean schema_version. Require integer 1 in base and head. New unittest suite checks invalid versions and consistency of per-model counts, surfaces and node IDs with evidence files. Local result after fix was two passes.
+- Historical index remains partial. Model-level evidence cannot certify all scenarios, roles or surfaces. Keep draft and mandatory parity activation pending reviewed baseline and protected execution.

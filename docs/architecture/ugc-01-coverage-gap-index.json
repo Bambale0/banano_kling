@@ -15,7 +15,8 @@
     "docs/architecture/ugc-01-cross-surface-evidence.json": "073b3e617f2c727a75c68dfe3823b413e74258d9",
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
-    "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8"
+    "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",
+    "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -24,9 +25,9 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 108,
-    "historical_unique_nodes": 102,
-    "identifiers_without_historical_rows": 3
+    "historical_rows": 112,
+    "historical_unique_nodes": 106,
+    "identifiers_without_historical_rows": 2
   },
   "entries": [
     {
@@ -318,13 +319,15 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 6,
+      "historical_rows": 7,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
+        "telegram",
         "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan]",
         "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan]",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime",
@@ -340,13 +343,15 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 4,
+      "historical_rows": 5,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
+        "telegram",
         "web_readonly_catalog"
       ],
       "historical_node_ids": [
+        "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan_prime]",
         "tests/test_unified_public_model_catalog.py::test_happywan_public_catalog_follows_complete_enabled_prices",
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan_prime]",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime"
@@ -631,9 +636,15 @@
       "namespaces": [
         "video_capability"
       ],
-      "historical_rows": 0,
-      "historical_surfaces": [],
-      "historical_node_ids": [],
+      "historical_rows": 2,
+      "historical_surfaces": [
+        "provider_adapter",
+        "registry"
+      ],
+      "historical_node_ids": [
+        "tests/test_advanced_video_contract.py::test_capability_registry_contains_advanced_models",
+        "tests/test_advanced_video_contract.py::test_kling_4k_payload_keeps_mode"
+      ],
       "candidate_pilot_rows": 0,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
