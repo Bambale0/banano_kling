@@ -12,7 +12,7 @@
   },
   "evidence_files": {
     "docs/architecture/ugc-01-source-inventory.json": "be29b1173e0a5ffdd8bae135f38151b7abebd8b0",
-    "docs/architecture/ugc-01-cross-surface-evidence.json": "073b3e617f2c727a75c68dfe3823b413e74258d9",
+    "docs/architecture/ugc-01-cross-surface-evidence.json": "db496d0435fc7aa3839837421a7f9bdf73e6735b",
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
     "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",

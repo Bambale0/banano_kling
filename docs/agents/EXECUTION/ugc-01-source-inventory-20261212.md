@@ -109,3 +109,7 @@ Read global .agents AGENTS.md/router, test-driven-development and verification-b
 
 - All four checks passed on #842 head 75f6cfd1, run 49112644188. Verified artifacts 16675079617 and 16676666963 against checkout 6d4000c222dad9ef290b6e7412dd58709127daf0. All 110 indexed node IDs passed, none missing or not_passed, covering the 116 historical rows across 40 literal IDs. Backend artifact totals 6810 passed and 316 not_passed. Combined report contains 7144 records including 18 ordered browser commands, successful completion and matching SHA.
 - #840 merged at 34a33a29b1d9e27190d52f361f930ff7f1816505. Sync both architecture documents unchanged. New CI needed. Historical subset verification does not resolve unknown role, surface, provider and lifecycle combinations. No protected gate activation or migration.
+
+## UGC-01 — normalize historical keys before manifest review
+
+- Added checks for all five expectation key fields and explicit supported/unsupported values across every source file. RED 26 missing scenarios in cross-surface evidence. Added scenario classifications and renamed expectation to expected. Verified each original record matches after reversing the field rename and excluding the new scenario. No node, scope, polarity or execution changes. GREEN six local checks. Replayed prior artifacts successfully. Fresh CI required.

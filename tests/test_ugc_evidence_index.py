@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from scripts.ci.ugc_feature_parity import validate_parity
+from scripts.ci.ugc_feature_parity import KEY_FIELDS, validate_parity
 
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "architecture"
 
@@ -30,6 +30,13 @@ class EvidenceIndexTests(unittest.TestCase):
             {Path(name).name for name in index["evidence_files"] if name.endswith("-evidence.json")},
         )
         rows = [row for path in files for row in json.loads(path.read_text(encoding="utf-8"))["historical_evidence"]]
+        for row in rows:
+            with self.subTest(model=row["model"], feature=row["feature"]):
+                for field in KEY_FIELDS:
+                    self.assertIsInstance(row.get(field), str, field)
+                    self.assertTrue(row[field].strip(), field)
+                self.assertIn(row.get("expected"), ("supported", "unsupported"))
+                self.assertNotIn("expectation", row)
         counts = index["counts"]
         entries = index["entries"]
         models = {entry["model"] for entry in entries}
