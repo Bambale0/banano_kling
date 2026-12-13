@@ -2244,6 +2244,7 @@ def _published_feed_bot_link(bot_username: str | None, card: dict) -> str:
 def _published_feed_link_keyboard(
     url: str,
     bot_url: str,
+    share_generation_id: int | None = None,
 ) -> types.InlineKeyboardMarkup:
     return types.InlineKeyboardMarkup(
         inline_keyboard=[
@@ -2264,7 +2265,10 @@ def _published_feed_link_keyboard(
                     text="📱 Открыть работу в Mini App",
                     url=url,
                 )
-            ]
+            ],
+            *([[types.InlineKeyboardButton(
+                text="Поделиться", callback_data=f"tppublished_{share_generation_id}",
+            )]] if share_generation_id else []),
         ]
     )
 
@@ -2647,6 +2651,7 @@ async def confirm_publish_image_result_to_feed(
         reply_markup=_published_feed_link_keyboard(
             publication_url,
             publication_bot_url,
+            card["id"] if not card.get("feed_blurred") else None,
         ),
         disable_web_page_preview=True,
     )

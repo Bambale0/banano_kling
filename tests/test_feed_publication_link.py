@@ -3,6 +3,7 @@ from bot.handlers.generation import (
     _published_feed_link,
     _published_feed_link_keyboard,
 )
+from bot.miniapp_links import telegram_repeat_share_url
 
 
 def test_published_feed_link_opens_exact_work() -> None:
@@ -28,3 +29,7 @@ def test_published_feed_link_opens_exact_work() -> None:
     assert bot_button.url == bot_url
     assert miniapp_button.text == "📱 Открыть работу в Mini App"
     assert miniapp_button.url == url
+    share = _published_feed_link_keyboard(url, bot_url, 321).inline_keyboard[-1][0]
+    assert share.text == "Поделиться"
+    assert share.callback_data == "tppublished_321" and share.url is None
+    assert telegram_repeat_share_url(None, 321) is None

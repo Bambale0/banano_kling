@@ -1,3 +1,14 @@
+## 2026-12-12 — Recover large image parser rejections (#817)
+
+- At 16:49:15 UTC a 21,387,890 byte image failed with missing_start_boundary above both JSON thresholds. Retain initial transport selection. Allow one JSON retry through 24 MiB for image_reference only on confirmed invalid_multipart 400.
+- Two red regressions, 55 Jest passes, TypeScript clean. Local aiohttp with synthetic 21,387,890 and 25,165,824 byte JPEG bodies verified 400 then 200 with a single save and unchanged bytes.
+
+## 2026-12-12 — Keep trend cards available on S3 conflicts (#776)
+
+- One asset lookup per URL per response, fallback to original card when derivative storage fails. Privacy filtering stays downstream.
+- Reproduced S3UploadFailedError before fix. 101 preview, storage, privacy, auth and trend tests passed.
+- #798: distinguish image dimensions, ratio, transparency, unsupported format and decode errors in internal diagnostics. Five failing cases reproduced before fix. 125 tests passed on the combined branch.
+
 ## 2026-12-12 — HappyWAN reference upload (#798)
 
 - Preserve the single chunk retry until the WebView comes online. Abort and timeout remove listeners. No additional reservation or generation.
@@ -3893,3 +3904,11 @@ Base 0025a275 (#835), deployed and healthy. Public feed cards now carry a direct
 ## 2026-12-12 — Preserve repeat button on Telegram photo shares
 
 Base b53ff51f (#836). A t.me/share/url produces plain text only, not a media post with inline/rich button. Restore the channel publisher as the primary photo-feed share action, explicitly label separate URL sharing as without a button, and route existing bfshare callbacks for public images through the publisher. Keep publication access, permissions, caption, layout, referral attribution and confirmation checks. Already delivered native URL keyboards cannot be altered by this change; reopen the feed to receive new markup. No live client channel sends or payment changes.
+
+## 2026-12-12 — HappyWan explicit launch for saved prompt
+
+Base f7b8e840. Caption on photo and restored recipes intentionally save without auto-launch, leaving no launch action. Add explicit submit for valid saved prompt, reuse the existing actor lock, revision guard, quote and frozen idempotent submission. Keep separate-message automatic launch; never launch while an input or prompt fragment is pending. Regression reproduced before fix; 43 Telegram FSM/result/fragment tests pass. No paid smoke performed.
+
+## 2026-12-12 — Seedance curated photo choices in typed trend slots
+
+Original publication image choices (#387) are separate from typed Seedance trend creation. #824 added manual curated choice editor only for HappyWan. Support both manual Seedance 2.0/2.5 and task-based trend creation with existing image upload editor. Store exact catalog choices in replaceable image slots; identity slot remains user-uploaded, provider ordering unchanged, no arbitrary URL ownership bypass. Browser quote and launch bind the same chosen URLs. Existing trends without choices keep their behavior. Tests: 215 Python + 43 frontend; TypeScript clean. No DB schema, tariff, provider or payment changes. No real paid generation executed.

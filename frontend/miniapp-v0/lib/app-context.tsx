@@ -553,7 +553,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (startTarget.kind === 'feed' || startTarget.kind === 'remix' || startTarget.kind === 'genjutsu_recipe') {
           const item = startTarget.kind === 'genjutsu_recipe'
             ? (await genjutsuCall<{ card: FeedItem | null }>('recipe_preview', { recipe_id: startTarget.recipeId })).card
-            : await fetchFeedItem(startTarget.genId)
+            : await (startTarget.kind === 'remix'
+              ? fetchFeedItem(startTarget.genId, true) : fetchFeedItem(startTarget.genId))
           if (!isCurrent()) return
           if (item === null && startTarget.kind === 'genjutsu_recipe') {
             openGenjutsu({ recipe_id: startTarget.recipeId })

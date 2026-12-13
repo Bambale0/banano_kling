@@ -95,6 +95,7 @@ async def _exercise_publication(monkeypatch):
     assert draft.startswith("happywan-choice-draft:") and "://" not in draft
     raw = [{
         "key": "clothes", "label": "Одежда", "image_slot_index": 1,
+        "choices": ["Устаревший текст из редактора"],
         "image_choices": [{"id": "coat", "label": "Пальто", "image_url": draft}],
     }]
     with pytest.raises(ValueError, match="своего аккаунта"):

@@ -2286,6 +2286,9 @@ def _feed_card_photos(card: dict) -> list[str]:
     result_url = str(card.get("result_url") or "").strip()
     if result_url and result_url not in urls:
         urls.insert(0, result_url)
+    if str(card.get("gen_type") or card.get("type") or "").strip().lower() == "video":
+        # The thumbnail is not a playable result and must not reach sendVideo.
+        return urls
     preview_url = str(card.get("preview_url") or "").strip()
     if preview_url and not _is_probably_video_url(preview_url):
         replaced = False
@@ -2625,16 +2628,19 @@ async def _build_feed_keyboard(
             ]
         )
 
-    if gen_id and viewer_telegram_id and viewer_telegram_id > 0 and card.get("publication_scope", "feed") == "feed":
-        # Native share URLs send only text. Photo posts must go through the
-        # channel publisher to retain the selected repeat-button layout.
-        if gen_type == "image" and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model")):
-            rows.append([types.InlineKeyboardButton(text="Поделиться в Telegram", callback_data=f"tpf_{gen_id}")])
-        if username:
-            from bot.services.feed_share_caption import get_share_caption
-
-            url = _feed_telegram_share_url(username, gen_id, gen_type, sharer_referral_code, await get_share_caption())
-            rows.append([types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url)])
+    if (
+        profile_code and gen_id and viewer_telegram_id and viewer_telegram_id > 0
+        and card.get("is_mine") and card.get("publication_scope") in {"profile", "feed"}
+        and gen_type in {"image", "video"} and not model_hidden_in_ui(card.get("model"))
+    ):
+        if not card.get("feed_blurred"):
+            rows.append([types.InlineKeyboardButton(text="Поделиться", callback_data=f"tpfp_{gen_id}")])
+    elif (
+        gen_id and viewer_telegram_id and viewer_telegram_id > 0
+        and card.get("publication_scope", "feed") == "feed"
+        and gen_type in {"image", "video"} and not card.get("feed_blurred") and not model_hidden_in_ui(card.get("model"))
+    ):
+        rows.append([types.InlineKeyboardButton(text="Поделиться", callback_data=f"tpf_{gen_id}")])
 
     rows.extend(
         [
@@ -2765,6 +2771,21 @@ async def _render_feed_carousel(
         ),
     )
 
+    fallback_photo = str(card.get("preview_url") or "").strip()
+    if _is_probably_video_url(fallback_photo):
+        fallback_photo = ""
+
+    def preview_only_markup():
+        return types.InlineKeyboardMarkup(inline_keyboard=[
+            row for row in markup.inline_keyboard
+            if not any((button.callback_data or "").startswith(("tpf_", "tpfp_", "bfshare:")) for button in row)
+        ])
+
+    if media_kind == "video" and card.get("feed_blurred"):
+        # Never pass a blurred work's original video to Telegram.
+        media_kind, photo_url, is_blurred_photo = "photo", fallback_photo, True
+        markup = preview_only_markup()
+
     if not replace_message and (getattr(message, "photo", None) or getattr(message, "video", None)):
         if media_kind == "video":
             try:
@@ -2870,7 +2891,9 @@ async def _render_feed_carousel(
             )
             return
         except Exception as e:
-            logger.warning("Cannot send feed video, falling back to preview photo: %s", e)
+            logger.warning("Cannot send feed video, falling back to preview photo: %s", type(e).__name__)
+            photo_url = fallback_photo
+            markup = preview_only_markup()
 
     try:
         photo = await _download_preview_photo(photo_url)
@@ -2913,11 +2936,16 @@ async def _render_feed_carousel(
         return
     except Exception as e:
         logger.warning("Cannot send feed photo via remote URL, trying placeholder: %s", e)
+        # A placeholder must not be forwarded as the owner's actual profile photo.
+        placeholder_markup = types.InlineKeyboardMarkup(inline_keyboard=[
+            row for row in markup.inline_keyboard
+            if not any((button.callback_data or "").startswith(("tpf_", "tpfp_")) for button in row)
+        ])
         try:
             await message.answer_photo(
                 photo=_feed_placeholder_photo(),
                 caption=caption,
-                reply_markup=markup,
+                reply_markup=placeholder_markup,
                 parse_mode="HTML",
                 has_spoiler=is_blurred_photo,
             )
@@ -2983,6 +3011,41 @@ async def _open_repeat_screen_from_feed_deeplink(
         )
         return
 
+    await _show_repeat_image_screen(message, state)
+
+
+async def _open_shared_profile_photo_repeat(message, state, user, gen_id: str) -> None:
+    from bot.services.nano_banana_3_settings import model_hidden_in_ui
+
+    unavailable = "Этот повтор недоступен. Попросите автора поделиться работой заново."
+    if message.chat.type != "private":
+        return
+    if not gen_id.isascii() or not gen_id.isdecimal() or len(gen_id) > 18:
+        await message.answer(unavailable)
+        return
+    card = await get_profile_generation_card(gen_id, viewer_user_id=user.id, include_unavailable=True)
+    if (not card or card.get("publication_scope") not in {"profile", "feed"}
+            or card.get("gen_type") != "image" or card.get("feed_blurred")
+            or model_hidden_in_ui(card.get("model"))):
+        await message.answer(unavailable)
+        return
+    task = await get_task_by_id(gen_id)
+    if (not task or str(task.id) != gen_id or task.type != "image" or task.status != "completed"
+            or not (task.is_public_feed or task.is_profile_visible) or getattr(task, "feed_blurred", False)):
+        await message.answer(unavailable)
+        return
+    from bot.handlers.generation import (
+        _restore_image_task_to_state,
+        _show_repeat_image_screen,
+    )
+
+    restored, _ = await _restore_image_task_to_state(
+        task, state, include_references=False, repeat_source_task_id=gen_id, hide_prompt=True,
+    )
+    if not restored:
+        await message.answer(unavailable)
+        return
+    # Open only the setup screen; do not render the author's image or launch.
     await _show_repeat_image_screen(message, state)
 
 
@@ -3623,19 +3686,22 @@ async def like_profile_feed_card(callback: types.CallbackQuery):
 
 
 def _feed_telegram_share_url(username, gen_id, gen_type, referral_code, caption):
-    from urllib.parse import urlencode
+    from urllib.parse import quote, urlencode
 
     from bot.miniapp_links import remix_bot_link
 
-    link = (remix_bot_link if gen_type == "image" else build_feed_bot_link)(
-        username, gen_id, referral_code,
-    )
-    return "https://t.me/share/url?" + urlencode({"url": link, "text": caption})
+    link_builder = {
+        "image": remix_bot_link,
+        "video": build_remix_link,
+    }.get(gen_type, build_feed_bot_link)
+    link = link_builder(username, gen_id, referral_code)
+    # Telegram clients may only percent-decode, leaving form-style + as text.
+    return "https://t.me/share/url?" + urlencode({"url": link, "text": caption}, quote_via=quote)
 
 
 @router.callback_query(F.data.startswith("bfshare:"))
 async def share_feed_with_caption(callback: types.CallbackQuery):
-    # Compatibility for already delivered callback keyboards. Photo cards
+    # Compatibility for already delivered callback keyboards. Media cards
     # must enter the real post workflow, not a text-only Telegram share.
     from bot.services.feed_share_caption import get_share_caption
 
@@ -3647,7 +3713,9 @@ async def share_feed_with_caption(callback: types.CallbackQuery):
     if not current_card:
         await _safe_callback_answer(callback, "Пост не найден", show_alert=True)
         return
-    if current_card.get("gen_type") == "image":
+    if current_card.get("gen_type") == "image" or (
+        current_card.get("gen_type") == "video" and getattr(callback.message, "video", None)
+    ):
         from bot.handlers.telegram_photo_channel_share import offer_feed_photo_share
 
         await offer_feed_photo_share(callback)
@@ -3667,7 +3735,7 @@ async def share_feed_with_caption(callback: types.CallbackQuery):
     await callback.message.answer(
         "Это отправка ссылки без фотографии и кнопки. Текст можно изменить перед отправкой.",
         reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="Отправить ссылку (без кнопки)", url=url),
+            types.InlineKeyboardButton(text="Отправить только ссылку", url=url),
         ]]), parse_mode=None,
     )
     await _safe_callback_answer(callback)
@@ -4022,6 +4090,17 @@ async def cmd_start(
         )
         return
 
+    elif args and args[0].startswith("sharepost_"):
+        from bot.handlers.telegram_photo_channel_share import (
+            offer_owned_publication_share,
+        )
+
+        if not await offer_owned_publication_share(
+            message, message.from_user.id, args[0].removeprefix("sharepost_"),
+        ):
+            await message.answer("Пост недоступен. Проверьте публикацию в своём профиле.")
+        return
+
     elif args and args[0].startswith("feed_"):
         feed_gen_id, _referral_code = _split_feed_deeplink(
             args[0].replace("feed_", "", 1)
@@ -4038,6 +4117,11 @@ async def cmd_start(
         await message.answer(
             "Старая ссылка не содержит саму работу. Попросите автора поделиться фото заново."
         )
+        return
+
+    elif args and args[0].startswith("photoremix_"):
+        gen_id, _ = _split_feed_deeplink(args[0].removeprefix("photoremix_"))
+        await _open_shared_profile_photo_repeat(message, state, user, gen_id)
         return
 
     elif args and args[0].startswith("remix_"):

@@ -22,6 +22,7 @@ import {
 } from '@/lib/api'
 import { toast } from 'sonner'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { tryOpenTelegramShareLink } from '@/lib/share-link-navigation'
 import { normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { SeedanceTrendPublisher } from '@/components/seedance-trend-publisher'
 import { Wan3TrendPublisher } from '@/components/wan3-trend-publisher'
@@ -89,6 +90,7 @@ export function TaskDetailPanel() {
   const [adultContent, setAdultContent] = useState(false)
   const [publicationEditorOpen, setPublicationEditorOpen] = useState(false)
   const [publicationLink, setPublicationLink] = useState<string | null>(null)
+  const [postShare, setPostShare] = useState<{ taskId: string; url: string } | null>(null)
   const publicationLinkInputRef = useRef<HTMLInputElement>(null)
   const [selectedReferenceImages, setSelectedReferenceImages] = useState<Set<number>>(new Set())
   const [selectedReferenceVideos, setSelectedReferenceVideos] = useState<Set<number>>(new Set())
@@ -179,6 +181,7 @@ export function TaskDetailPanel() {
     if (taskChanged || !isTaskDetailOpen) {
       setPublicationEditorOpen(false)
       setPublicationLink(null)
+      setPostShare(null)
     }
   }, [
     taskDetail?.task_id,
@@ -270,6 +273,7 @@ export function TaskDetailPanel() {
   }
 
   const isPublished = Boolean(taskDetail?.is_profile_visible || taskDetail?.is_public_feed)
+  const postShareUrl = postShare?.taskId === taskDetail?.task_id ? postShare?.url : null
   const canCopyPrompt = Boolean(taskDetail?.prompt && !taskDetail?.prompt_hidden)
 
   const handlePublish = async () => {
@@ -320,6 +324,7 @@ export function TaskDetailPanel() {
         })
         notifyFeedChanged(published)
         setPublicationLink(published.publication_link || null)
+        setPostShare(published.telegram_post_share_url ? { taskId: taskDetail.task_id, url: published.telegram_post_share_url } : null)
         setPublicationEditorOpen(false)
         toast.success(
           published.publication_scope === 'profile'
@@ -350,6 +355,7 @@ export function TaskDetailPanel() {
       setSelectedRepeatReferenceVideos(new Set())
       setRepeatUserFields([])
       setPublicationLink(null)
+      setPostShare(null)
       setPublicationEditorOpen(false)
       notifyFeedChanged()
       toast.success('Публикация убрана')
@@ -1040,6 +1046,13 @@ export function TaskDetailPanel() {
                         <Copy className="h-4 w-4" />
                         Скопировать
                       </Button>
+                      {postShareUrl && isPublished ? (
+                        <Button asChild size="sm" variant="outline" className="col-span-2 min-h-10">
+                          <a href={postShareUrl} target="_blank" rel="noreferrer" onClick={(event) => {
+                            if (tryOpenTelegramShareLink(postShareUrl)) event.preventDefault()
+                          }}>Поделиться</a>
+                        </Button>
+                      ) : null}
                       <input
                         ref={publicationLinkInputRef}
                         aria-label="Ссылка на публикацию"

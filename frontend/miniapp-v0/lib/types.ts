@@ -317,6 +317,8 @@ export interface TrendReferenceSlot {
   media_type: 'image' | 'video' | 'audio'
   position: number
   label: string
+  image_choices?: TrendUserField['image_choices']
+  allow_custom_image?: boolean
 }
 
 export interface PromptItem {
@@ -361,6 +363,8 @@ export interface FeedItem {
   preview_url?: string | null
   result_urls: string[]
   publication_link?: string | null
+  repeat_share_url?: string | null
+  telegram_post_share_url?: string | null
   media_unavailable?: boolean
   prompt?: string | null
   likes_count: number

@@ -29,6 +29,7 @@ def referral_code_from_start_param(start_param: Any) -> str:
       - ref_CODE             → CODE
       - feed_ID_ref_CODE     → CODE
       - remix_ID_ref_CODE    → CODE
+      - photoremix_ID_ref_CODE → CODE (photo repeat in the text bot)
       - posts_ID_ref_CODE    → CODE
       - profile_ID_ref_CODE  → CODE (or profile code itself)
       - prompt_ID_ref_CODE   → CODE
@@ -58,7 +59,7 @@ def referral_code_from_start_param(start_param: Any) -> str:
         model, sep, code = raw.removeprefix("repeatphoto_").partition("_ref_")
         return code.upper() if sep and repeat_model(model) and re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", code) else ""
 
-    for prefix in ("feed_", "remix_", "prompt_"):
+    for prefix in ("feed_", "remix_", "photoremix_", "prompt_"):
         if raw.startswith(prefix):
             _, sep, referral_code = raw.replace(prefix, "", 1).partition("_ref_")
             return referral_code.strip().upper() if sep else ""

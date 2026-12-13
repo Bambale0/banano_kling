@@ -83,7 +83,7 @@ test.each(['remix_777_ref_AUTHOR', 'remix_297231_ref_QM7QQ6XD'])('%s opens the p
   ;(fetchFeedItem as jest.Mock).mockResolvedValue({ ...card, id: publicationId })
   mount()
   await waitFor(() => expect(openGenjutsu).toHaveBeenCalledWith({ recipe_id: recipeId }))
-  expect(fetchFeedItem).toHaveBeenCalledWith(publicationId)
+  expect(fetchFeedItem).toHaveBeenCalledWith(publicationId, true)
   expect(screen.queryByRole('region', { name: 'Video preview' })).not.toBeInTheDocument()
   expect(screen.getByTestId('generic')).toBeEmptyDOMElement()
   expect(screen.getByTestId('error')).toBeEmptyDOMElement()

@@ -109,9 +109,18 @@ def public_trend_settings(prompt: Mapping[str, Any]) -> dict[str, Any]:
                 slots = []
                 break
             seen.add(key)
-            slots.append(
-                {"media_type": media_type, "position": position, "label": label}
-            )
+            slot = {"media_type": media_type, "position": position, "label": label}
+            if (model in {"seedance_2", "seedance_2_5"} and settings.get("reference_contract") == "seedance_identity_first") or (
+                not model and prompt.get("prompt_hidden") is True
+            ):
+                from bot.services.seedance_trend_choices import public_slot_choices
+
+                try:
+                    slot.update(public_slot_choices({**raw_slot, **slot}))
+                except ValueError:
+                    slots = []
+                    break
+            slots.append(slot)
         if len(slots) == reference_count:
             public_settings["reference_slots"] = slots
 

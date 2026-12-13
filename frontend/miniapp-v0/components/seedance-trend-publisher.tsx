@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { Check, Flame, Loader2, LockKeyhole, UserRound } from 'lucide-react'
 import { toast } from 'sonner'
 
-import type { TaskDetail } from '@/lib/types'
+import { SeedanceTrendChoiceEditor, seedanceChoicesValid } from '@/components/seedance-trend-choice-editor'
+import type { TaskDetail, TrendUserField } from '@/lib/types'
 import {
   fetchSeedanceTrendSource,
   publishSeedanceTrend,
@@ -59,6 +60,8 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
   const [fixedImages, setFixedImages] = useState<Set<number>>(new Set())
   const [fixedVideos, setFixedVideos] = useState<Set<number>>(new Set())
   const [fixedAudios, setFixedAudios] = useState<Set<number>>(new Set())
+  const [imageChoices, setImageChoices] = useState<TrendUserField[]>([])
+  const [choiceBusy, setChoiceBusy] = useState<Set<string>>(new Set())
   const [replaceableImages, setReplaceableImages] = useState<Set<number>>(new Set())
   const [replaceableVideos, setReplaceableVideos] = useState<Set<number>>(new Set())
   const [replaceableAudios, setReplaceableAudios] = useState<Set<number>>(new Set())
@@ -89,6 +92,8 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
         )
         setFixedVideos(new Set(nextSource.references.videos.map((item) => item.index)))
         setFixedAudios(new Set(nextSource.references.audios.map((item) => item.index)))
+        setImageChoices([])
+        setChoiceBusy(new Set())
         setReplaceableImages(new Set())
         setReplaceableVideos(new Set())
         setReplaceableAudios(new Set())
@@ -106,8 +111,8 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
 
   const fixedCount = fixedImages.size + fixedVideos.size + fixedAudios.size
   const canPublish = useMemo(
-    () => Boolean(source && identityIndex && title.trim() && !loading && !saving),
-    [identityIndex, loading, saving, source, title],
+    () => Boolean(source && identityIndex && title.trim() && !loading && !saving && !choiceBusy.size && seedanceChoicesValid(imageChoices, ordered(replaceableImages))),
+    [identityIndex, loading, saving, source, title, choiceBusy, imageChoices, replaceableImages],
   )
 
   const chooseIdentity = (index: number) => {
@@ -142,6 +147,7 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
         replaceableImageIndices: ordered(replaceableImages),
         replaceableVideoIndices: ordered(replaceableVideos),
         replaceableAudioIndices: ordered(replaceableAudios),
+        ...(imageChoices.length ? { imageChoiceFields: imageChoices } : {}),
       })
       toast.success('Seedance-тренд опубликован')
       setOpen(false)
@@ -335,6 +341,13 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
                 <MediaHeader label="Фото-референсы" count={source.references.images.length} />
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{source.references.images.map(renderImage)}</div>
               </div>
+
+              <SeedanceTrendChoiceEditor slots={ordered(replaceableImages)} fields={imageChoices}
+                disabled={saving} onChange={setImageChoices} onBusyChange={(key, busy) => setChoiceBusy(old => {
+                  const next = new Set(old)
+                  if (busy) next.add(key); else next.delete(key)
+                  return next
+                })} />
 
               {source.references.videos.length ? (
                 <div className="space-y-2">

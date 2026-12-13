@@ -75,6 +75,7 @@ export async function publishSeedanceTrend(payload: {
   replaceableImageIndices: number[]
   replaceableVideoIndices: number[]
   replaceableAudioIndices: number[]
+  imageChoiceFields?: TrendUserField[]
 }): Promise<PromptItem> {
   const response = await postAdmin<{ ok: true; prompt: PromptItem }>(
     'admin/trends/seedance/publish',
@@ -89,6 +90,7 @@ export async function publishSeedanceTrend(payload: {
       replaceable_image_indices: payload.replaceableImageIndices,
       replaceable_video_indices: payload.replaceableVideoIndices,
       replaceable_audio_indices: payload.replaceableAudioIndices,
+      ...(payload.imageChoiceFields?.length ? { image_choice_fields: payload.imageChoiceFields } : {}),
     },
   )
   return response.prompt
@@ -112,6 +114,7 @@ export interface SeedanceTrendUploadPayload {
   replaceableImageIndices: number[]
   replaceableVideoIndices: number[]
   replaceableAudioIndices: number[]
+  imageChoiceFields?: TrendUserField[]
   duration: number
   aspectRatio: string
   userFields: TrendUserField[]
@@ -137,6 +140,7 @@ export async function publishSeedanceTrendUpload(payload: SeedanceTrendUploadPay
       replaceable_image_indices: payload.replaceableImageIndices,
       replaceable_video_indices: payload.replaceableVideoIndices,
       replaceable_audio_indices: payload.replaceableAudioIndices,
+      ...(payload.imageChoiceFields?.length ? { image_choice_fields: payload.imageChoiceFields } : {}),
       duration: payload.duration,
       aspect_ratio: payload.aspectRatio,
       user_fields: payload.userFields,

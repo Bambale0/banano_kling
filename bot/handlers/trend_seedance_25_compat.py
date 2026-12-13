@@ -78,12 +78,16 @@ async def _run_seedance25_trend(
     )
     user_inputs = list(getattr(trend, "user_reference_inputs", ()) or ())
     if user_inputs:
+        from bot.services.seedance_trend_choices import catalog_choice_urls
+
+        allowed_choices = catalog_choice_urls(trend.settings, user_inputs)
         for media_type in ("image", "video", "audio"):
             urls = [
                 str(item.get("url") or "").strip()
                 for item in user_inputs
                 if item.get("media_type") == media_type
                 and str(item.get("url") or "").strip()
+                and item.get("url") not in allowed_choices
             ]
             if urls:
                 await trend_api.touch_saved_references(
