@@ -111,3 +111,49 @@ def test_production_deploy_keeps_video_backfill_in_opt_in_maintenance():
     assert "compose exec -T bot python -m scripts.backfill_feed_video_media" in backfill
     assert "maintenance failed" in backfill
     assert "return 1" in backfill
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blurred,rejected", [(False, False), (False, True), (True, False)])
+async def test_bot_carousel_keeps_real_video_and_never_advertises_sharing_the_cover(monkeypatch, blurred, rejected):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aiogram import types
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import GetMe
+
+    from bot.handlers import common
+
+    video = "https://fixture.example/clip.mp4"
+    cover = "https://fixture.example/cover.jpg"
+    share = types.InlineKeyboardButton(text="Поделиться", callback_data="tpf_456")
+    link = types.InlineKeyboardButton(text="Ссылка", url="https://t.me/FixtureBot")
+    monkeypatch.setattr(common, "_build_feed_keyboard", AsyncMock(
+        return_value=types.InlineKeyboardMarkup(inline_keyboard=[[share], [link]]),
+    ))
+    monkeypatch.setattr(common, "_build_feed_caption", lambda *args, **kwargs: "Fixture")
+    preview = AsyncMock(return_value=cover)
+    monkeypatch.setattr(common, "_download_preview_photo", preview)
+    message = SimpleNamespace(
+        chat=SimpleNamespace(type="private", id=77), bot=object(),
+        answer_video=AsyncMock(), answer_photo=AsyncMock(),
+    )
+    if rejected:
+        message.answer_video.side_effect = TelegramBadRequest(GetMe(), "Telegram refused external video")
+    await common._render_feed_carousel(message, [{
+        "id": 456, "gen_type": "video", "result_url": video,
+        "preview_url": cover, "feed_blurred": blurred,
+    }])
+    if not blurred:
+        assert message.answer_video.await_args.kwargs["video"] == video
+    else:
+        message.answer_video.assert_not_awaited()
+    if rejected or blurred:
+        preview.assert_awaited_once_with(cover)
+        kwargs = message.answer_photo.await_args.kwargs
+        assert kwargs["photo"] == cover and kwargs["has_spoiler"] == blurred
+        assert kwargs["reply_markup"].inline_keyboard == [[link]]
+    else:
+        message.answer_photo.assert_not_awaited()
+        assert message.answer_video.await_args.kwargs["reply_markup"].inline_keyboard == [[share], [link]]

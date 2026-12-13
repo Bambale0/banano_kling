@@ -248,7 +248,7 @@ export function TrendsTab() {
     }
     setCatalogLoading(true)
     try {
-      const loaded = await fetchTrendCatalog(6, forceRefresh)
+      const loaded = await fetchTrendCatalog(6, forceRefresh, true)
       if (request !== catalogRequestRef.current) return
       setCatalog(loaded)
       // Catalog cards are usable immediately. Private Genjutsu recipe costs
@@ -1624,7 +1624,7 @@ export function TrendsTab() {
         <TrendCategoryManager
           open={categoryManagerOpen}
           onOpenChange={setCategoryManagerOpen}
-          categories={catalog || []}
+          categories={(catalog || []).filter(cat => cat.id !== 'recent')}
           onRefresh={refreshCatalog}
         />
       ) : null}

@@ -267,3 +267,81 @@ async def test_late_callback_marker_is_consumed_but_newer_inflight_callback_is_p
     await lifecycle.reconcile_once()
     provider.get_task_status.assert_awaited_once()
     assert provider.creates == 1 and await balance(actor.user_id) == 90
+
+
+@pytest.mark.asyncio
+async def test_manual_unknown_close_keeps_wallet_and_writes_audit(monkeypatch):
+    from bot.config import config
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
+    from bot.services.wan3_prime_recovery import (
+        remember_candidate,
+        unresolved_operations,
+    )
+
+    actor = await user_actor(100)
+    provider = Provider()
+    provider.create_result = {"error": "network_error"}
+    lifecycle = Wan3PrimeLifecycle(probe=Probe(), preset_manager=Prices(), transport=provider)
+    quote = await lifecycle.quote(actor, body())
+    launched = await lifecycle.launch(actor, body(), quote, "close-only")
+    task = launched["task_id"]
+    assert launched["status"] == "unknown"
+    monkeypatch.setattr(config, "is_admin", lambda value: value == 999999999)
+    with pytest.raises(Wan3PrimeLifecycleError, match="Administrator"):
+        await lifecycle.resolve_unknown_without_refund(task, admin_telegram_id=111, reason="Manual credit planned")
+    with pytest.raises(Wan3PrimeLifecycleError, match="new provider evidence"):
+        await lifecycle.resolve_unknown_without_refund(task, admin_telegram_id=999999999, reason="Manual credit planned")
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE wan3_prime_intents SET lease_until = NULL WHERE internal_task_id = ?", (task,))
+        await db.commit()
+    await remember_candidate(task, "verified-later")
+    with pytest.raises(Wan3PrimeLifecycleError, match="new provider evidence"):
+        await lifecycle.resolve_unknown_without_refund(task, admin_telegram_id=999999999, reason="Manual credit planned")
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("DELETE FROM wan3_prime_recovery_candidates WHERE internal_task_id = ?", (task,))
+        await db.commit()
+    await lifecycle.resolve_unknown_without_refund(task, admin_telegram_id=999999999, reason="Manual credit planned")
+    with pytest.raises(Wan3PrimeLifecycleError, match="already resolved"):
+        await lifecycle.resolve_unknown_without_refund(task, admin_telegram_id=999999999, reason="Manual credit planned")
+    await lifecycle.resolve_unknown_refund(task, admin_telegram_id=999999999, reason="Do not refund twice")
+    state = await lifecycle._intent(task)
+    assert (state["status"], state["settled"], state["refunded_credits"], state["charged_credits"]) == ("failed", 1, 0, 0)
+    assert state["delivery_status"] == "manual_closed"
+    assert await balance(actor.user_id) == 90 and provider.creates == 1
+    assert task not in [item["internal_task_id"] for item in await unresolved_operations()]
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        records = await (await db.execute(
+            "SELECT action FROM wan3_prime_operator_audit WHERE internal_task_id = ?", (task,),
+        )).fetchall()
+        generation = await (await db.execute(
+            "SELECT status, cost FROM generation_tasks WHERE task_id = ?", (task,),
+        )).fetchone()
+    assert [row[0] for row in records] == ["close_no_refund"]
+    assert tuple(generation) == ("failed", 0)
+
+
+@pytest.mark.asyncio
+async def test_manual_close_command_requires_owner_confirmation(monkeypatch):
+    from bot.handlers import wan3_prime_ops as ops
+
+    monkeypatch.setattr(ops.config, "is_admin", lambda value: value == 500)
+    task = "wan3_fixture"
+    close = AsyncMock()
+    monkeypatch.setattr(ops.wan3_prime_lifecycle, "resolve_unknown_without_refund", close)
+    monkeypatch.setattr(ops.wan3_prime_lifecycle, "_intent", AsyncMock(side_effect=[
+        {"settled": 0, "status": "unknown", "provider_task_id": None, "reserve_credits": 26.5},
+        {"status": "failed"},
+    ]))
+    actor = SimpleNamespace(id=500)
+    dm = SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=actor, answer=AsyncMock(),
+                         text=f"/wan3_resolve {task} close Manual credit planned")
+    state = SimpleNamespace(update_data=AsyncMock(), get_data=AsyncMock())
+    await ops.prepare_wan_resolution(dm, state)
+    assert "Баланс не изменится" in dm.answer.await_args.args[0]
+    assert close.await_count == 0
+    pending = state.update_data.await_args.kwargs
+    state.get_data.return_value = pending
+    token = pending["wan3_operator_resolution"]["token"]
+    cb = SimpleNamespace(from_user=actor, message=dm, answer=AsyncMock(), data=f"wan3_resolve_confirm:{token}")
+    await ops.confirm_wan_resolution(cb, state)
+    close.assert_awaited_once_with(task, admin_telegram_id=500, reason="Manual credit planned")

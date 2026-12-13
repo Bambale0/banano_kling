@@ -35,6 +35,7 @@ async def list_wan_operations(message: types.Message) -> None:
         lines.append("Неразрешённых операций нет.")
     lines.append("\nПосле сверки с KIE:\n"
                  "<code>/wan3_resolve ID refund причина</code> — освободить резерв неподтверждённого запуска.\n"
+                 "<code>/wan3_resolve ID close причина</code> — закрыть без возврата резерва.\n"
                  "<code>/wan3_resolve ID bind PROVIDER_ID</code> — восстановить только при совпадении параметров у KIE.\n"
                  "<code>/wan3_resolve ID retry причина</code> — повторно получить подтверждённый результат, без нового запуска.\n"
                  "Действие требует отдельного подтверждения; новые генерации не запускаются.")
@@ -46,13 +47,16 @@ async def prepare_wan_resolution(message: types.Message, state: FSMContext) -> N
     if not message.from_user or not config.is_admin(message.from_user.id):
         return
     parts = (message.text or "").split(maxsplit=3)
-    if len(parts) != 4 or parts[2] not in {"refund", "bind", "retry"}:
-        await message.answer("Используйте /wan3_resolve ID refund причина, bind PROVIDER_ID или retry причина")
+    if len(parts) != 4 or parts[2] not in {"refund", "bind", "retry", "close"}:
+        await message.answer("Используйте /wan3_resolve ID refund причина, close причина, bind PROVIDER_ID или retry причина")
         return
     task_id, action, argument = parts[1:]
+    if action == "close" and message.chat.type != "private":
+        await message.answer("Откройте личный чат с ботом.")
+        return
     row = await wan3_prime_lifecycle._intent(task_id)
     eligible = row and not row["settled"] and (
-        (action in {"refund", "bind"} and row["status"] == "unknown" and not row["provider_task_id"])
+        (action in {"refund", "bind", "close"} and row["status"] == "unknown" and not row["provider_task_id"])
         or (action == "refund" and row["status"] == "result_attention")
         or (action == "retry" and row["status"] == "result_attention"
             and row["error_code"] == "result_validation_failed"
@@ -73,6 +77,9 @@ async def prepare_wan_resolution(message: types.Message, state: FSMContext) -> N
                                                     "admin_id": message.from_user.id, "token": token})
     if action == "refund":
         detail = f"Возврат резерва {float(row['reserve_credits']):g}🍌.\nПричина: {argument}"
+    elif action == "close":
+        detail = (f"Закрыть без возврата {float(row['reserve_credits']):g}🍌. "
+                  f"Баланс не изменится.\nПричина: {argument}")
     elif action == "retry":
         detail = f"Повторная проверка и получение существующего результата.\nПричина: {argument}\nНовый платный запрос не отправляется."
     else:
@@ -94,7 +101,14 @@ async def confirm_wan_resolution(callback: types.CallbackQuery, state: FSMContex
         return
     task_id = pending["task_id"]
     try:
-        if pending["action"] == "refund":
+        if pending["action"] == "close":
+            if not callback.message or callback.message.chat.type != "private":
+                await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+                return
+            await wan3_prime_lifecycle.resolve_unknown_without_refund(
+                task_id, admin_telegram_id=callback.from_user.id, reason=pending["argument"],
+            )
+        elif pending["action"] == "refund":
             await wan3_prime_lifecycle.resolve_unknown_refund(task_id, admin_telegram_id=callback.from_user.id, reason=pending["argument"])
         elif pending["action"] == "retry":
             await wan3_prime_lifecycle.requeue_invalid_result(

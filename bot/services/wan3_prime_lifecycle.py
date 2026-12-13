@@ -1433,6 +1433,55 @@ class Wan3PrimeLifecycle:
             )
             await db.commit()
 
+    async def resolve_unknown_without_refund(
+        self, internal_task_id: str, *, admin_telegram_id: int, reason: str,
+    ) -> None:
+        """Close expired unbound submissions without moving the wallet balance."""
+        from bot.config import config
+
+        if not config.is_admin(admin_telegram_id):
+            raise Wan3PrimeLifecycleError("Administrator access required", status=403, code="admin_required")
+        if not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 1000:
+            raise Wan3PrimeLifecycleError("Document the operator finding", status=400, code="reason_required")
+        async with db_backend.connect(_database_path()) as db:
+            db.row_factory = db_backend.Row
+            row = await (await db.execute(
+                """
+                UPDATE wan3_prime_intents
+                SET status = 'failed', settled = 1, delivery_status = 'manual_closed',
+                    error_code = 'operator_closed_no_refund', error_message = NULL,
+                    lease_until = NULL, next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE internal_task_id = ? AND settled = 0 AND status = 'unknown'
+                  AND provider_task_id IS NULL AND result_url IS NULL
+                  AND charged_credits = 0 AND refunded_credits = 0 AND reserve_refunded = 0
+                  AND (lease_until IS NULL OR lease_until <= CURRENT_TIMESTAMP)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM wan3_prime_recovery_candidates c
+                      WHERE c.internal_task_id = wan3_prime_intents.internal_task_id
+                  )
+                RETURNING reserve_credits
+                """, (internal_task_id,),
+            )).fetchone()
+            if not row:
+                await db.rollback()
+                raise Wan3PrimeLifecycleError("Task is already resolved or has new provider evidence", status=409)
+            generation = await db.execute(
+                "UPDATE generation_tasks SET status = 'failed', cost = 0, updated_at = CURRENT_TIMESTAMP "
+                "WHERE task_id = ? AND status = 'processing'",
+                (internal_task_id,),
+            )
+            if generation.rowcount != 1:
+                await db.rollback()
+                raise Wan3PrimeLifecycleError("Generation history no longer matches the operation", status=409)
+            await db.execute(
+                "INSERT INTO wan3_prime_operator_audit "
+                "(internal_task_id, admin_telegram_id, action, reason, details) "
+                "VALUES (?, ?, 'close_no_refund', ?, ?)",
+                (internal_task_id, admin_telegram_id, reason.strip(),
+                 _json_dumps({"retained_reserve_credits": float(row["reserve_credits"]), "wallet_delta": 0})),
+            )
+            await db.commit()
+
     async def resolve_unknown_refund(self, internal_task_id: str, *, admin_telegram_id: int, reason: str) -> None:
         from bot.config import config
 

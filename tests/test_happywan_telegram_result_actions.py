@@ -93,15 +93,15 @@ async def test_delivery_enters_editable_owner_draft(monkeypatch, tmp_path, model
     reply = callback.message.answers[-1][1]["reply_markup"]
     draft = (await state.get_data())["happywan_preview"]
     assert draft["recipe"] == saved and draft["recipe"]["reference_image_urls"] is not saved["reference_image_urls"]
-    assert draft["id"] != TASK and draft["quote_hash"] is None and not draft["attempted"]
-    assert draft["prompt_locked"] and not runtime.quotes and not runtime.launches
+    assert draft["id"] != TASK and draft["quote_hash"] == "quote-1" and not draft["attempted"]
+    assert draft["prompt_locked"] and len(runtime.quotes) == 1 and not runtime.launches
     actions = buttons(reply)
     assert all(not action.endswith(":launch") for action in actions)
     assert all(not action.endswith(":quote") for action in actions)
     # A previous confirmation or quote never launches the restored draft.
     await wan.happywan_preview_action(private_callback(f'hw:{draft["revision"]}:launch'), state)
     await wan.happywan_preview_action(private_callback(f'hw:{draft["revision"]}:quote'), state)
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == 1 and not runtime.launches
 
 
 @pytest.mark.asyncio
@@ -174,7 +174,7 @@ async def test_trend_result_reuses_only_current_consented_slots(monkeypatch, pla
     monkeypatch.setattr(wan, "_happywan_available", lambda *_: True)
     callback, state = private_callback(), FakeState()
     await wan.restore_happywan_owner_recipe(callback, state)
-    assert not runtime.quotes and not runtime.launches
+    assert len(runtime.quotes) == (0 if plan_changed else 1) and not runtime.launches
     runtime.trend_plan_telegram_wan3_prime.assert_awaited_once_with(telegram_id=101, trend_id=45)
     if plan_changed:
         assert not state.data and callback.answers[-1][1]["show_alert"]
@@ -201,7 +201,7 @@ async def test_trend_result_reuses_only_current_consented_slots(monkeypatch, pla
     await wan.router.message.trigger(FakeMessage(text="https://owned.test/edit.png"),
                                      state=state, raw_state=await state.get_state())
     assert len(runtime.imported) == 1
-    assert not runtime.quotes and not runtime.launches
+    assert not runtime.launches
     from bot.services.telegram_draft_prompt_fragments import (
         TelegramDraftPromptFragments,
     )
@@ -217,10 +217,16 @@ async def test_trend_result_reuses_only_current_consented_slots(monkeypatch, pla
     item = message("Новая правка", 200)
     await wan.router.message.trigger(item, state=state, raw_state=await state.get_state())
     for _ in range(100):
-        if runtime.launches:
+        current = wan.draft_from_state(await state.get_data())
+        if current.prompt == "Новая правка" and current.quote_hash:
             break
         await asyncio.sleep(0.005)
-    submitted = runtime.quotes[0]["recipe"]
+    assert not runtime.launches
+    submitted = runtime.quotes[-1]["recipe"]
+    await wan.router.callback_query.trigger(
+        private_callback(f"hw_repeat_send:{current.happywan_repeat_revision}"),
+        state=state, raw_state=await state.get_state(),
+    )
     assert submitted["repeat_plan_hash"] == "original" and submitted["prompt"] == "Новая правка"
     assert submitted["repeat_replacements"] == {"image:1": "https://owned.test/imported/image/1"}
     assert submitted["aspect_ratio"] == "21:9"
