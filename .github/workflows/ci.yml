@@ -43,6 +43,16 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Preserve indexed UGC requirements from the exact base
+        id: ugc_baseline
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git show "$BASE_SHA:scripts/ci/ugc_baseline.py" | python -I - "$BASE_SHA" "$GITHUB_SHA"
+
       - name: Install dependencies
         id: dependencies
         run: |
@@ -111,12 +121,14 @@ jobs:
           SETUP: ${{ steps.setup_python.outcome }}
           DEPENDENCIES: ${{ steps.dependencies.outcome }}
           SHELL_VALIDATION: ${{ steps.shell_validation.outcome }}
+          UGC_BASELINE: ${{ steps.ugc_baseline.outcome }}
           RUFF: ${{ steps.ruff.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
             && [ "$SETUP" = success ] \
             && [ "$DEPENDENCIES" = success ] \
             && [ "$SHELL_VALIDATION" = success ] \
+            && [ "$UGC_BASELINE" = success ] \
             && [ "$RUFF" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           else
@@ -128,7 +140,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs: lint
     if: >-
-      ${{ always() && needs.lint.outputs.passed == 'true' }}
+      ${{ always() && needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' }}
     timeout-minutes: 45
     outputs:
       passed: ${{ steps.result.outputs.passed }}
@@ -192,14 +204,16 @@ jobs:
         run: python scripts/astro_paid_postgres_smoke.py
 
       - name: Upload UGC pytest execution evidence
+        id: ugc_backend_upload
         if: always() && (steps.full_suite.outcome == 'success' || steps.full_suite.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: ugc-pytest-evidence
           path: ugc-pytest-evidence.json
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Require all indexed UGC tests to pass on this checkout
+        id: ugc_index
         run: python -m scripts.ci.ugc_reconciliation "$GITHUB_SHA" ugc-pytest-evidence.json
 
       - name: Upload full pytest diagnostics
@@ -219,12 +233,16 @@ jobs:
           SETUP: ${{ steps.setup_python.outcome }}
           DEPENDENCIES: ${{ steps.dependencies.outcome }}
           TESTS: ${{ steps.full_suite.outcome }}
+          UGC_BACKEND_UPLOAD: ${{ steps.ugc_backend_upload.outcome }}
+          UGC_INDEX: ${{ steps.ugc_index.outcome }}
           ASTRO_PAID_PG: ${{ steps.astro_paid_pg.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
             && [ "$SETUP" = success ] \
             && [ "$DEPENDENCIES" = success ] \
             && [ "$TESTS" = success ] \
+            && [ "$UGC_BACKEND_UPLOAD" = success ] \
+            && [ "$UGC_INDEX" = success ] \
             && [ "$ASTRO_PAID_PG" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           else
@@ -242,8 +260,8 @@ jobs:
     if: >-
       ${{
         always() &&
-        needs.lint.outputs.passed == 'true' &&
-        needs.test.outputs.passed == 'true'
+        needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' &&
+        needs.test.result == 'success' && needs.test.outputs.passed == 'true'
       }}
     timeout-minutes: 35
     outputs:
@@ -302,12 +320,13 @@ jobs:
         run: bash ../../scripts/ci/ugc-browser-evidence.sh
 
       - name: Upload UGC browser command evidence
+        id: ugc_browser_upload
         if: always() && (steps.browser_e2e.outcome == 'success' || steps.browser_e2e.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: ugc-browser-evidence
           path: frontend/miniapp-v0/ugc-browser-evidence.jsonl
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Upload Christmas theme browser screenshots
         if: always()
@@ -328,6 +347,7 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
           CHROMIUM: ${{ steps.chromium.outcome }}
           PREPARE: ${{ steps.prepare.outcome }}
+          UGC_BROWSER_UPLOAD: ${{ steps.ugc_browser_upload.outcome }}
           E2E: ${{ steps.browser_e2e.outcome }}
         run: |
           if [ "$CHECKOUT" = success ] \
@@ -336,6 +356,7 @@ jobs:
             && [ "$BUILD" = success ] \
             && [ "$CHROMIUM" = success ] \
             && [ "$PREPARE" = success ] \
+            && [ "$UGC_BROWSER_UPLOAD" = success ] \
             && [ "$E2E" = success ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           else
@@ -349,9 +370,9 @@ jobs:
     if: >-
       ${{
         always() &&
-        needs.lint.outputs.passed == 'true' &&
-        needs.test.outputs.passed == 'true' &&
-        needs.miniapp_e2e.outputs.passed == 'true'
+        needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' &&
+        needs.test.result == 'success' && needs.test.outputs.passed == 'true' &&
+        needs.miniapp_e2e.result == 'success' && needs.miniapp_e2e.outputs.passed == 'true'
       }}
     timeout-minutes: 45
     permissions:
