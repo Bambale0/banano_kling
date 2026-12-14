@@ -2,10 +2,12 @@ import copy
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from scripts.ci.ugc_release_evidence import COMMANDS, verify
+from scripts.ci.ugc_release_evidence import COMMANDS, verify, verify_frontend_report
 
 SHA = "a" * 40
+SOURCE_BLOB = "b" * 40
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
@@ -22,13 +24,47 @@ class ReleaseEvidenceTests(unittest.TestCase):
     def test_exact_browser_suite(self):
         script = Path("scripts/ci/ugc-browser-evidence.sh").read_text(encoding="utf-8")
         self.assertEqual(list(COMMANDS), re.findall(r"^run_case ([^ ]+)", script, re.MULTILINE))
-        self.assertEqual(len(COMMANDS), 18)
+        self.assertEqual(len(COMMANDS), 19)
 
     def test_one_checkout_and_unrelated_skip(self):
         result = verify(self.index, self.backend, self.browser, SHA)
-        self.assertEqual(result["browser_commands"], 18)
+        self.assertEqual(result["browser_commands"], 19)
         self.assertEqual(result["passed"], 1)
         self.assertFalse(result["coverage_complete"])
+
+    def test_frontend_report_requires_six_exact_model_nodes(self):
+        names = (
+            "HappyWan happywan viewer selects a named photo option before a fresh quote and explicit launch",
+            "HappyWan happywan_prime viewer selects a named photo option before a fresh quote and explicit launch",
+            "a lost submit response without task id never re-posts generation (happywan)",
+            "a lost submit response without task id never re-posts generation (happywan_prime)",
+            "an uncertain result with an internal id uses read-only status without a second launch (happywan)",
+            "an uncertain result with an internal id uses read-only status without a second launch (happywan_prime)",
+        )
+        report = {
+            "checkout_sha": SHA,
+            "source_blob": SOURCE_BLOB,
+            "testResults": [{"assertionResults": [
+                {"fullName": name, "status": "passed"} for name in names
+            ]}],
+        }
+        with patch("scripts.ci.ugc_release_evidence.subprocess.check_output", return_value=SOURCE_BLOB):
+            result = verify_frontend_report(report, SHA)
+        self.assertEqual(result["happywan_repeat_tests"], 6)
+        self.assertEqual(result["happywan_source_blob"], SOURCE_BLOB)
+
+    def test_frontend_report_rejects_missing_model_node(self):
+        report = {
+            "checkout_sha": SHA,
+            "source_blob": SOURCE_BLOB,
+            "testResults": [{"assertionResults": [
+                {"fullName": "HappyWan happywan viewer selects a named photo option before a fresh quote and explicit launch",
+                 "status": "passed"}
+            ]}],
+        }
+        with patch("scripts.ci.ugc_release_evidence.subprocess.check_output", return_value=SOURCE_BLOB):
+            with self.assertRaises(ValueError):
+                verify_frontend_report(report, SHA)
 
     def test_bad_browser_session_blocks(self):
         for fault in ("wrong_sha", "missing", "swapped", "no_end", "failed"):
