@@ -35,3 +35,8 @@ Acceptance for this slice: identical catalog DTO and model ID, ordering, mode la
 
 - Characterization + Ruff correction committed at `172c0e805d646892edfbfe300cba15a258d09160`. Seedance 2.5 metadata and service technical bounds now consume `require_video_capability` from existing registry. UI ratio display order is deliberately retained; legacy normalizer registry order, provider payload mapping, prices, user/admin authorization and feature flags unchanged. No new catalogue or dispatch route. Existing indexed tests and evidence documents were not edited.
 - New tests cover both model families at real catalogue/config/wire seams. Test execution on new head remains pending; no claim of successful full CI or production rollout.
+
+## Follow-up: shared native catalogue projection
+- Head 722ff8e197b5cbc14c0687623de933aa59ea7989: required lint job 151830988608 failed on three RUF012 class attributes in Seedance25Service. Existing UGC baseline preservation passed. HappyWan I001 no longer reported. Fix ClassVar annotations, preserving mutable-set compatibility rather than suppressing lint.
+- Native static Seedance 2.0 and both Wan 3.0 entries duplicate registry duration, ratio and reference counts exactly; migrate those to the same catalogue projection as Seedance 2.5. Keep mode aliases, resolution names, labels, config and billing intact. Kling/Grok/Omni have differing surface and technical bounds and are deliberately not mechanically overwritten.
+- Add literal characterization at native catalogue seam first. No current head full CI pass yet; no release.

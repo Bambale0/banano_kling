@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, Iterable
+from typing import Any, ClassVar, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
 from bot.config import config
@@ -69,9 +69,9 @@ class Seedance25Service(KlingService):
     MODEL_NAME = "bytedance/seedance-2-5"
     DEFAULT_ASPECT_RATIO = "16:9"
 
-    ALLOWED_RATIOS = set(_SEEDANCE25_CAPABILITY.aspect_ratios)
-    ALLOWED_RESOLUTIONS = set(_SEEDANCE25_CAPABILITY.resolutions)
-    ALLOWED_OUTPUT_FORMATS = set(_SEEDANCE25_CAPABILITY.output_formats)
+    ALLOWED_RATIOS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.aspect_ratios)
+    ALLOWED_RESOLUTIONS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.resolutions)
+    ALLOWED_OUTPUT_FORMATS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.output_formats)
 
     MIN_DURATION = min(value for value in _SEEDANCE25_CAPABILITY.durations if value > 0)
     MAX_DURATION = max(_SEEDANCE25_CAPABILITY.durations)
