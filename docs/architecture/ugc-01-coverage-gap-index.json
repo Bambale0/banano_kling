@@ -20,7 +20,8 @@
     "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26",
     "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761",
     "docs/architecture/ugc-01-recovery-evidence.json": "71a430b630cbf31ac2307bab0954363ff779c43f",
-    "docs/architecture/ugc-01-happywan-native-evidence.json": "2481ba50a8e46dd6fb4488a4e1d925d779d99c00"
+    "docs/architecture/ugc-01-happywan-native-evidence.json": "2481ba50a8e46dd6fb4488a4e1d925d779d99c00",
+    "docs/architecture/ugc-01-happywan-trend-edit-evidence.json": "d8b6b0dedde4e2489a1660413aed2a3ed47c56b3"
   },
   "counts": {
     "literal_identifiers": 40,
@@ -29,8 +30,8 @@
     "static_native_video_ids": 14,
     "web_image_allowlist_ids": 12,
     "web_video_allowlist_ids": 14,
-    "historical_rows": 207,
-    "historical_unique_nodes": 200,
+    "historical_rows": 213,
+    "historical_unique_nodes": 206,
     "identifiers_without_historical_rows": 0
   },
   "entries": [
@@ -349,14 +350,15 @@
       "namespaces": [
         "happywan_settings"
       ],
-      "historical_rows": 42,
+      "historical_rows": 48,
       "historical_surfaces": [
         "independent_web",
         "miniapp",
         "provider_adapter",
         "shared_service",
         "telegram",
-        "web_readonly_catalog"
+        "web_readonly_catalog",
+        "miniapp_admin_api"
       ],
       "historical_node_ids": [
         "tests/test_happywan_telegram_prompt_fragments.py::test_failed_balance_preserves_draft_without_a_second_automatic_attempt[happywan]",
@@ -399,7 +401,13 @@
         "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[success]",
         "tests/test_web_happywan.py::test_real_web_wallet_worker_settles_or_releases_once[timeout]",
         "tests/test_web_happywan.py::test_same_owned_file_can_fill_both_frame_positions",
-        "tests/test_web_happywan.py::test_worker_accepts_nested_provider_id_and_checks_status_binding"
+        "tests/test_web_happywan.py::test_worker_accepts_nested_provider_id_and_checks_status_binding",
+        "tests/test_trend_admin_content.py::test_happywan_edit_changes_private_recipe_only",
+        "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[No slot in {{place}}]",
+        "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[Run with @Image2 in {{place}}]",
+        "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[Run with @Image1 in {{where}}]",
+        "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[text3]",
+        "tests/test_trend_admin_content.py::test_happywan_private_and_public_roll_back_together"
       ],
       "candidate_pilot_rows": 4,
       "baseline_status": "UNKNOWN",
