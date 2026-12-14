@@ -16,3 +16,6 @@ Baseline: `tanyapi` at `973b3d0933363e2f3981ee1945adec0044252b7a` (PR #868). Thi
 - PR #868 is merged and production currently runs `973b3d0933363e2f3981ee1945adec0044252b7a`. CI and deploy workflows for that SHA succeeded; the bot container is Healthy, and `https://neuromixbot.com/` plus `/mini-app/` returned HTTP 200.
 - All 40 model baseline statuses remain UNKNOWN and full UGC coverage is incomplete.
 - Independent workflow protection remains unverified: the earlier branch-protection read returned 403 through the GitHub connection. No required check was bypassed and no protection settings were changed.
+
+- Initial PR CI detected that every evidence JSON must carry a `historical_evidence` array. The new browser-only file now supplies an empty array, and the index pins its revised blob SHA. No backend rows were invented to represent a browser observation.
+- CI run `49239788233` stopped at this schema check before dependent tests; no backend/browser/Docker gate was bypassed. The corrected branch revision will be rechecked by the full required CI.
