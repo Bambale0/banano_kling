@@ -90,7 +90,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   const locked = working || attempted || Boolean(disabled)
   const uploadIssue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : ''
   const repeatFields = plan?.repeat_user_fields || []
-  const personalizationIssue = repeatValuesComplete(repeatFields, recipe.repeat_user_values || {}) ? '' : 'Выберите варианты изображений.'
+  const personalizationIssue = repeatValuesComplete(repeatFields, recipe.repeat_user_values || {}) ? '' : 'Заполните параметры повтора и выберите необходимые варианты фото.'
   const issue = uploadIssue || (repeat
     ? !plan || plan.slots.some(slot => slot.binding === 'upload' && !recipe.repeat_replacements?.[slot.key])
       ? 'Загрузите файлы для всех заменяемых мест.' : personalizationIssue

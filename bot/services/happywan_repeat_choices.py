@@ -237,7 +237,7 @@ def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
     pending = []
     for field in raw_fields:
         if not isinstance(field, dict):
-            raise ValueError("Некорректный параметр повтора")
+            raise ValueError("Некорректный параметр повтора")  # noqa: TRY004 - HTTP validation contract
         if "image_choices" not in field and "image_slot_index" not in field and not field.get("allow_custom_image"):
             pending.append(field)
             continue

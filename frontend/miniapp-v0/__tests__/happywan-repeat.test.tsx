@@ -241,7 +241,7 @@ test.each(['happywan', 'happywan_prime'] as const)('curated %s text and number f
   expect(create).toBeDisabled()
   fireEvent.change(screen.getByLabelText('Число'), { target: { value: '0' } })
   await waitFor(() => expect(create).toBeEnabled())
-  expect(mock.quoteHappyWan.mock.calls.at(-1)?.[0].recipe.repeat_user_values).toEqual({ name: 'Анна', amount: '0' })
+  expect(mock.quoteHappyWan.mock.calls[mock.quoteHappyWan.mock.calls.length - 1][0].recipe.repeat_user_values).toEqual({ name: 'Анна', amount: '0' })
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
   fireEvent.click(create)
   await waitFor(() => expect(mock.generateHappyWan).toHaveBeenCalledTimes(1))

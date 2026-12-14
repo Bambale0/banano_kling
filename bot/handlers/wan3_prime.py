@@ -301,9 +301,9 @@ def validate_wan3_draft(draft: Wan3PrimeDraft) -> None:
         if any(field.get("image_choices") and not draft.repeat_user_values.get(field["key"])
                for field in draft.repeat_photo_fields):
             raise ValueError("Выберите фото для каждого варианта повтора")
-        for field in draft.repeat_photo_fields:
-            if not field.get("image_choices"):
-                validate_repeat_scalar_value(field, draft.repeat_user_values.get(field["key"]))
+        for parameter in draft.repeat_photo_fields:
+            if not parameter.get("image_choices"):
+                validate_repeat_scalar_value(parameter, draft.repeat_user_values.get(parameter["key"]))
         if draft.duration not in _wan3_durations(draft) or (draft.seed is not None and not 0 <= int(draft.seed) <= Wan3PrimeService.MAX_SEED):
             raise ValueError("Проверьте длительность и Seed")
         return
@@ -1603,17 +1603,17 @@ def _draft_from_repeat_plan(plan: dict, own_request: dict | None = None) -> Wan3
                     "allow_custom_image": group.get("allow_custom_image") is True,
                     "image_choices": [{"id": item["id"], "label": item["label"]} for item in group["image_choices"]],
                 })
-        if draft.trend_id:
-            for field in plan.get("repeat_user_fields") or []:
-                if not field.get("image_choices"):
-                    draft.repeat_photo_fields.append({
-                        "key": field["key"], "label": field["label"], "type": field.get("type", "text"),
-                        "required": field.get("required", True), "choices": list(field.get("choices") or []),
-                    })
-        saved = (own_request or {}).get("repeat_user_values")
-        if isinstance(saved, dict):
-            draft.repeat_user_values = {group["key"]: saved[group["key"]] for group in draft.repeat_photo_fields
-                                        if isinstance(saved.get(group["key"]), str)}
+    if draft.trend_id:
+        for parameter in plan.get("repeat_user_fields") or []:
+            if not parameter.get("image_choices"):
+                draft.repeat_photo_fields.append({
+                    "key": parameter["key"], "label": parameter["label"], "type": parameter.get("type", "text"),
+                    "required": parameter.get("required", True), "choices": list(parameter.get("choices") or []),
+                })
+    saved = (own_request or {}).get("repeat_user_values")
+    if isinstance(saved, dict):
+        draft.repeat_user_values = {group["key"]: saved[group["key"]] for group in draft.repeat_photo_fields
+                                    if isinstance(saved.get(group["key"]), str)}
     return draft
 
 

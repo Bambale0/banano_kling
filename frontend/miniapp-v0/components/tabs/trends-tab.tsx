@@ -207,8 +207,8 @@ export function TrendsTab() {
     : null
   const captureWanDraft = useCallback((draft: Wan3TrendDraft) => setWanDraft(draft), [])
   const validWanDraft = isWanUpload && wanDraft?.recipe.model === model ? wanDraft : null
-  const happyWanScalarFieldsAvailable = isWanUpload && isHappyWanModel(model)
-  const happyWanOptionsAvailable = happyWanScalarFieldsAvailable
+  const wanScalarFieldsAvailable = isWanUpload
+  const happyWanOptionsAvailable = isWanUpload && isHappyWanModel(model)
     && (validWanDraft?.recipe.scenario === 'reference' || validWanDraft?.recipe.scenario === 'edit')
   const scalarFieldLimit = Math.max(0, 6 - (happyWanOptionsAvailable ? happyWanFields.length : 0))
   useEffect(() => {
@@ -224,8 +224,8 @@ export function TrendsTab() {
     wan3_recipe: { ...validWanDraft.recipe, prompt: validWanDraft.recipe.prompt.trim() },
     wan3_replacement_keys: validWanDraft.replacementKeys,
     ...(happyWanOptionsAvailable && happyWanFields.length ? { happywan_repeat_fields: happyWanFields } : {}),
-    ...(happyWanScalarFieldsAvailable && userFields.length ? { user_fields: userFields } : {}),
-  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields, happyWanScalarFieldsAvailable, userFields])
+    ...(wanScalarFieldsAvailable && userFields.length ? { user_fields: userFields } : {}),
+  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields, wanScalarFieldsAvailable, userFields])
   const wanSettingsIssue = useMemo(() => wanGenerationSettings && new Blob([JSON.stringify(wanGenerationSettings)]).size > 64_000
     ? 'Рецепт Wan превышает 64 000 байт. Сократите инструкцию или число материалов; текст не обрезается.' : null, [wanGenerationSettings])
   const wanPublicationIssue = wanMetadataIssue || wanSettingsIssue
@@ -616,7 +616,7 @@ export function TrendsTab() {
       setError('Укажите название, выберите разное заменяемое фото для каждой группы и добавьте варианты.')
       return
     }
-    if (happyWanScalarFieldsAvailable && (
+    if (wanScalarFieldsAvailable && (
       userFields.length > scalarFieldLimit || userFields.some(field => !field.key.trim() || !field.original_value?.trim())
     )) {
       setError('Укажите исходное значение каждого поля. Всего можно добавить не больше 6 параметров, включая варианты фото.')
@@ -1323,7 +1323,7 @@ export function TrendsTab() {
               return next
             })} />}
 
-          {model !== 'genjutsu' && (!isWanUpload || happyWanScalarFieldsAvailable) && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
+          {model !== 'genjutsu' && (!isWanUpload || wanScalarFieldsAvailable) && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
             <div>
               <p className="text-xs font-semibold text-foreground">Поля шаблона</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
@@ -1351,6 +1351,7 @@ export function TrendsTab() {
             <div className="flex gap-2">
               <input
                 value={customFieldName}
+                disabled={submitting}
                 onChange={(event) => setCustomFieldName(event.target.value.slice(0, 48))}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
@@ -1404,7 +1405,7 @@ export function TrendsTab() {
                       </select>
                     </label>
                     <label className="block space-y-1 text-xs text-muted-foreground">
-                      <span>Исходное значение в скрытом промпте{happyWanScalarFieldsAvailable ? ' (обязательно)' : ' (необязательно)'}</span>
+                      <span>Исходное значение в скрытом промпте{wanScalarFieldsAvailable ? ' (обязательно)' : ' (необязательно)'}</span>
                       <input
                         aria-label={'Исходное значение для ' + field.label}
                         value={field.original_value || ''}

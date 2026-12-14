@@ -299,8 +299,8 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('model', ['happywan', 'happywan_prime'])
-async def test_manual_happywan_scalar_fields_are_private_required_and_rendered(monkeypatch, tmp_path, model):
+@pytest.mark.parametrize('model', ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime'])
+async def test_manual_wan_scalar_fields_are_private_required_and_rendered(monkeypatch, tmp_path, model):
     from bot.services import wan3_prime_repeat as repeat
 
     admin, kwargs = await setup_publication(monkeypatch, tmp_path, model)

@@ -223,3 +223,17 @@ async def test_telegram_can_fill_scalar_fields_without_losing_photo_selection():
     saved = wan.draft_from_state(await state.get_data())
     validate_wan3_draft(saved)
     assert build_wan3_payload(saved)["repeat_user_values"] == {"clothes": "coat", "name": "Анна", "amount": "0"}
+
+
+@pytest.mark.parametrize("model", ["wan_3", "wan_3_prime"])
+def test_wan_scalar_repeat_restores_and_validates_the_same_fields(model):
+    source = plan()
+    source["recipe"]["model"] = model
+    source["slots"] = []
+    source["repeat_user_fields"] = [{"key": "amount", "label": "Число", "type": "number"}]
+    draft = _draft_from_repeat_plan(source)
+    with pytest.raises(ValueError, match="Число"):
+        validate_wan3_draft(draft)
+    restored = _draft_from_repeat_plan(source, {"repeat_user_values": {"amount": "0"}})
+    validate_wan3_draft(restored)
+    assert build_wan3_payload(restored)["repeat_user_values"] == {"amount": "0"}
