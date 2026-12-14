@@ -184,6 +184,15 @@ class AutomaticComposer:
                 recipe = deepcopy(current.get("k4_recipe", editor.fresh()))
                 recipe["input"]["prompt"] = message.text.strip()
                 try:
+                    voices = recipe["input"].get("voices")
+                    if voices:
+                        mentions = set(re.findall(r"@(\w+)", recipe["input"]["prompt"]))
+                        for voice in voices:
+                            if not voice["audio_url"] and voice["name"] in mentions:
+                                raise Kling4Error(f"Добавьте аудио для @{voice['name']}.")
+                        recipe["input"]["voices"] = [
+                            voice for voice in voices if voice["audio_url"]
+                        ]
                     recipe = frame_recipe(recipe)
                     if expected_state == editor.Kling4States.media.state:
                         await state.set_state(editor.Kling4States.editing)
@@ -423,6 +432,11 @@ class AutomaticComposer:
             recipe.update(mode="reference", input=data)
         field = {"image": "image_urls", "video": "video_urls", "audio": "voices"}[kind]
         values = data.setdefault(field, [])
+        if kind == "audio":
+            for voice in values:
+                if not voice["audio_url"]:
+                    voice["audio_url"] = url
+                    return
         if len(values) >= {"image": 10, "video": 5, "audio": 3}[kind]:
             raise Kling4Error(
                 "Лимит референсов достигнут. Очистите медиа для новой задачи."
