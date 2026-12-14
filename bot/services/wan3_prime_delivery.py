@@ -14,7 +14,12 @@ from aiogram.exceptions import (
     TelegramEntityTooLarge,
     TelegramRetryAfter,
 )
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    WebAppInfo,
+)
 
 from bot.services.delivery_state import (
     telegram_media_too_large,
@@ -86,10 +91,15 @@ def _receipt(message: Any, status: str = "delivered") -> DeliveryOutcome:
 
 
 def _markup(task_id: str, url: str | None, *, preview: bool = False, completed: bool = False) -> InlineKeyboardMarkup:
-    from bot.services.original_download import original_download_url
+    from bot.services.original_download import (
+        original_download_url,
+        video_download_mini_app_url,
+    )
 
     rows = []
     if url and urlsplit(url).scheme in {"http", "https"}:
+        if native := video_download_mini_app_url(url):
+            rows.append([InlineKeyboardButton(text="📲 Скачать на iPhone", web_app=WebAppInfo(url=native))])
         rows.append([InlineKeyboardButton(text="📥 Скачать оригинал", url=original_download_url(url))])
     if not preview or completed:
         prefix = "happywan_recipe" if preview else "wan3_recipe"
@@ -107,7 +117,7 @@ async def _send_download_link(
     if urlsplit(url).scheme not in {"http", "https"}:
         return DeliveryOutcome("pending", error="durable_result_unavailable")
     explanation = (
-        "Файл слишком большой для отправки в Telegram — скачайте оригинал по кнопке ниже."
+        "Файл слишком большой для отправки в чат. На iPhone нажмите «Скачать на iPhone», если эта кнопка доступна."
         if oversized else
         "Пока файл не удалось отправить в чат — оригинал доступен по кнопке ниже."
     )

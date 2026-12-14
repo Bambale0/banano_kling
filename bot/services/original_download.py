@@ -6,7 +6,14 @@ Genjutsu media stays on its signed route with its original signature/expiry.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import html
 import logging
+import re
+import secrets
+import time
+from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 from aiohttp import web
@@ -56,11 +63,182 @@ def original_download_url(source: str) -> str:
         return value
 
 
+_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".m4v"}
+_NATIVE_CORS = {
+    "Access-Control-Allow-Origin": "https://web.telegram.org",
+    "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
+}
+_NATIVE_STREAMS = asyncio.Semaphore(8)
+_PAGE_TTL = 7 * 86400
+_STREAM_TTL = 15 * 60
+
+
+def _native_signature(kind: str, relative: str, expires: int) -> str:
+    return hmac.new(
+        config.BOT_TOKEN.encode(),
+        f"neuromix-native-download-v1\n{kind}\n{expires}\n{relative}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _native_query(kind: str, relative: str, ttl: int) -> str:
+    expires = int(time.time()) + ttl
+    return urlencode({"native": kind, "expires": expires, "sig": _native_signature(kind, relative, expires)})
+
+
+def _require_native_capability(request: web.Request, relative: str, kind: str) -> None:
+    expiry = request.query.get("expires", "")
+    supplied = request.query.get("sig", "")
+    if (
+        not config.BOT_TOKEN or PurePosixPath(relative).suffix.lower() not in _VIDEO_EXTENSIONS
+        or not re.fullmatch(r"[0-9]{1,12}", expiry)
+        or not re.fullmatch(r"[a-f0-9]{64}", supplied)
+        or int(expiry) < int(time.time())
+        or not hmac.compare_digest(supplied, _native_signature(kind, relative, int(expiry)))
+    ):
+        raise web.HTTPNotFound(headers=_PRIVATE_HEADERS)
+
+
+def video_download_mini_app_url(source: str) -> str | None:
+    """Mint a scoped optional WebApp launch only for existing managed video capabilities."""
+    if not config.BOT_TOKEN:
+        return None
+    target = original_download_url(source)
+    parts = urlsplit(target)
+    app = urlsplit(config.mini_app_url or "")
+    if (
+        target == source or parts.scheme != "https" or app.scheme != "https"
+        or parts.netloc != app.netloc or not parts.path.startswith(DOWNLOAD_PREFIX)
+        or parts.query or parts.fragment
+    ):
+        return None
+    relative = unquote(parts.path[len(DOWNLOAD_PREFIX):])
+    if PurePosixPath(relative).suffix.lower() not in _VIDEO_EXTENSIONS:
+        return None
+    return target + "?" + _native_query("page", relative, _PAGE_TTL)
+
+
+def _native_page(relative: str) -> web.Response:
+    nonce = secrets.token_urlsafe(24)
+    direct = DOWNLOAD_PREFIX + quote(relative, safe="/")
+    stream = direct + "?" + _native_query("stream", relative, _STREAM_TTL)
+    # Keep both buttons functional without JS. Native downloads never expose a provider URL.
+    body = """<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Скачать видео</title>
+<style nonce="{nonce}">body{{color:#f4edff;background:#211832;font:17px system-ui;padding:30px 20px;max-width:480px;margin:auto}}a{{color:#ead9ff;display:block;padding:13px;border:1px solid #a87cef;border-radius:12px;margin:12px 0}}#save{{background:#764ac2;color:white}}</style>
+<h1>Скачать видео</h1>
+<p>На iPhone подтвердите скачивание в Telegram. Если окно не открылось, воспользуйтесь браузером.</p>
+<a id="save" href="{direct}" data-native="{stream}" data-name="{name}">Скачать видео</a>
+<a id="browser" href="{direct}" target="_blank" rel="noopener noreferrer">Открыть в браузере</a>
+<p id="status" role="status"></p>
+<script nonce="{nonce}" src="https://telegram.org/js/telegram-web-app.js?59"></script>
+<script nonce="{nonce}">
+const app = window.Telegram?.WebApp;
+const save = document.querySelector('#save');
+const browser = document.querySelector('#browser');
+const status = document.querySelector('#status');
+const supported = app?.platform === 'ios' && app?.isVersionAtLeast?.('8.0') && typeof app.downloadFile === 'function';
+let pending = false;
+function openNative(event) {{
+  if (!supported) return;
+  event?.preventDefault();
+  if (pending) return;
+  pending = true;
+  try {{
+    app.downloadFile({{url: new URL(save.dataset.native, location.origin).href, file_name: save.dataset.name}}, accepted => {{
+      pending = false;
+      status.textContent = accepted ? 'Скачивание запущено' : 'Можно повторить или открыть в браузере';
+    }});
+  }} catch {{
+    pending = false;
+    status.textContent = 'Не удалось открыть скачивание в Telegram. Откройте в браузере.';
+  }}
+}}
+save.addEventListener('click', openNative);
+if (app?.platform && app.platform !== 'unknown' && typeof app.openLink === 'function') {{
+  browser.addEventListener('click', event => {{
+    try {{ app.openLink(browser.href); event.preventDefault(); }} catch {{}}
+  }});
+}}
+app?.ready?.();
+if (supported) openNative();
+</script></html>""".format(
+        nonce=nonce, direct=html.escape(direct, quote=True), stream=html.escape(stream, quote=True),
+        name=html.escape(PurePosixPath(relative).name, quote=True),
+    )
+    return web.Response(text=body, content_type="text/html", headers={
+        **_PRIVATE_HEADERS,
+        "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}' https://telegram.org; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'",
+    })
+
+
+async def _native_s3_stream(request: web.Request, relative: str, disposition: str) -> web.StreamResponse:
+    range_header = request.headers.get("Range")
+    if range_header and not re.fullmatch(r"bytes=(?:[0-9]{1,20}-[0-9]{0,20}|-[0-9]{1,20})", range_header):
+        raise web.HTTPRequestRangeNotSatisfiable(headers={**_PRIVATE_HEADERS, **_NATIVE_CORS})
+    if _NATIVE_STREAMS.locked():
+        raise web.HTTPServiceUnavailable(headers={**_PRIVATE_HEADERS, **_NATIVE_CORS, "Retry-After": "5"})
+
+    async with _NATIVE_STREAMS:
+        settings = media_storage.S3Settings.from_config()
+        client = media_storage._s3_client(settings)
+        key = media_storage.object_key(relative, settings)
+        params = {"Bucket": settings.bucket, "Key": key}
+        if range_header:
+            params["Range"] = range_header
+        try:
+            obj = await asyncio.to_thread(client.get_object, **params)
+        except Exception as exc:
+            if media_storage._missing_response(exc):
+                raise web.HTTPNotFound(headers={**_PRIVATE_HEADERS, **_NATIVE_CORS}) from None
+            if (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code") == "InvalidRange":
+                raise web.HTTPRequestRangeNotSatisfiable(headers={**_PRIVATE_HEADERS, **_NATIVE_CORS}) from None
+            raise
+        body = obj["Body"]
+        headers = {
+            **_PRIVATE_HEADERS, **_NATIVE_CORS,
+            "Content-Disposition": disposition,
+            "Content-Type": obj.get("ContentType") or "application/octet-stream",
+            "Content-Length": str(int(obj["ContentLength"])),
+            "Accept-Ranges": "bytes",
+        }
+        if obj.get("ContentRange"):
+            headers["Content-Range"] = obj["ContentRange"]
+        response = web.StreamResponse(status=206 if "Content-Range" in headers else 200, headers=headers)
+        try:
+            await response.prepare(request)
+            while chunk := await asyncio.to_thread(body.read, 128 * 1024):
+                await response.write(chunk)
+            await response.write_eof()
+        except (ConnectionError, asyncio.CancelledError):
+            raise
+        except Exception:  # noqa: BLE001 - response stream boundary.
+            # Headers are already committed; terminate so clients don't accept a truncated file.
+            if request.transport is not None:
+                request.transport.close()
+            logger.warning("Native media download interrupted")
+        finally:
+            body.close()
+        return response
+
+
 async def original_download(request: web.Request) -> web.StreamResponse:
     try:
         relative = media_storage._validate_relative_path(request.match_info["path"])
         disposition = media_storage.attachment_content_disposition(relative)
+        headers = dict(_PRIVATE_HEADERS)
+        native = request.query.get("native")
+        if native is not None:
+            if native not in {"page", "stream"}:
+                raise web.HTTPNotFound(headers=_PRIVATE_HEADERS)
+            _require_native_capability(request, relative, native)
+            if native == "page":
+                return _native_page(relative)
+            headers.update(_NATIVE_CORS)
         if media_storage.is_s3_enabled():
+            if native == "stream" and request.method == "GET":
+                return await _native_s3_stream(request, relative, disposition)
             if request.method == "HEAD":
                 # Selectel ignores response header overrides on signed HEAD.
                 # Supply our attachment headers using a metadata-only request.
@@ -68,7 +246,7 @@ async def original_download(request: web.Request) -> web.StreamResponse:
                 if metadata is None:
                     raise web.HTTPNotFound(headers=_PRIVATE_HEADERS)
                 return web.Response(headers={
-                    **_PRIVATE_HEADERS,
+                    **headers,
                     "Content-Disposition": disposition,
                     "Content-Length": str(int(metadata["ContentLength"])),
                     "Content-Type": metadata.get("ContentType") or "application/octet-stream",
@@ -84,7 +262,7 @@ async def original_download(request: web.Request) -> web.StreamResponse:
         if not path.is_file():
             raise web.HTTPNotFound(headers=_PRIVATE_HEADERS)
         return web.FileResponse(path, headers={
-            **_PRIVATE_HEADERS, "Content-Disposition": disposition,
+            **headers, "Content-Disposition": disposition,
         })
     except ValueError:
         raise web.HTTPNotFound(headers=_PRIVATE_HEADERS) from None
@@ -97,7 +275,7 @@ async def original_download(request: web.Request) -> web.StreamResponse:
             request.method, type(exc).__name__[:64],
         )
         raise web.HTTPServiceUnavailable(
-            text="Media temporarily unavailable", headers=_PRIVATE_HEADERS,
+            text="Media temporarily unavailable", headers={**_PRIVATE_HEADERS, **_NATIVE_CORS},
         ) from None
 
 

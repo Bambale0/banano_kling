@@ -51,6 +51,28 @@ to the photo library or bypass user confirmation. Real client acceptance is a
 separate smoke step; HTTP tests cannot prove it. No automatic paid generation
 or unsolicited chat message is needed to validate HTTP behavior.
 
+## Native iPhone download
+
+New private bot result keyboards for managed videos also offer «Скачать на iPhone».
+That launches a minimal Telegram Web App that requests Telegram’s native download
+dialog on iOS with a supported client (Bot API 8.0+). The user must confirm;
+the bot cannot silently add anything to Photos. The page also offers a direct
+browser link, and the original attachment button remains in the bot on all clients.
+
+The Web App launch is scoped to the existing public upload capability and expires
+after seven days. The native transfer URL has a separate 15-minute signature for
+one media path and supports HEAD and single-byte-range GET. For S3 it streams from
+the configured bucket in bounded chunks (at most eight native streams per process)
+so Telegram receives final attachment/CORS headers even when S3 does not supply
+them. No body is buffered in the browser or written to disk. The direct link
+continues to serve the normal S3 redirect without using a stream slot. Neither
+provider URLs nor signed private Genjutsu links use the native path.
+
+Existing messages are not edited. Their attachment links still work as before;
+the native button appears only on newly rendered result keyboards. Verify with a
+physical iPhone and an already-existing synthetic managed video, not with a paid
+generation or a customer media send.
+
 ## Verification and release
 
 `tests/test_original_download.py` exercises result keyboards, attachment headers,
