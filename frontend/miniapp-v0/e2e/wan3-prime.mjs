@@ -58,7 +58,9 @@ async function setup(width = 375, behavior = {}) {
     if (url.pathname.includes('/mini-app/api/')) {
       const body = req.headers()['content-type']?.includes('application/json') ? req.postDataJSON() : {}
       let result = { ok: true }, status = 200
-      if (url.pathname.endsWith('/bootstrap')) result = behavior.ordinary ? { ...bootstrap, video_models: [{ ...wan, id: 'wan_3', label: 'Wan 3.0 Video' }, ...extraModels] } : bootstrap
+      if (url.pathname.endsWith('/bootstrap')) result = behavior.lowBalance
+        ? { ...bootstrap, credits: 15.5, payment_packages: [{ id: 'test-pack', name: 'Пакет', credits: 100, price_rub: 100, price_stars: 100 }] }
+        : behavior.ordinary ? { ...bootstrap, video_models: [{ ...wan, id: 'wan_3', label: 'Wan 3.0 Video' }, ...extraModels] } : bootstrap
       else if (url.pathname.endsWith('/genjutsu')) result = body.action === 'recipe_list' ? { ok: true, items: [] } : { ok: true, visible: false }
       else if (url.pathname.endsWith('/feed')) result = { ok: true, feed: [] }
       else if (behavior.happyTrend && url.pathname.endsWith('/prompts/detail')) {
@@ -282,6 +284,20 @@ try {
   assert.deepEqual(happy.errors, [])
   await happy.context.close()
   console.log('PASS HappyWan trend restores settings, auto-quotes, and launches once only after deliberate submit')
+  const low = await setup(375, { happyTrend: true, lowBalance: true })
+  await upload(low.page, 'Загрузить: Видео 1', 'buyer.mp4', 'video/mp4', video)
+  await low.page.getByRole('region', { name: 'Пополнение для генерации' }).waitFor()
+  assert.equal(await low.page.getByRole('heading', { name: 'Пополнение баланса', exact: true }).count(), 0)
+  assert.equal(await low.page.getByRole('button', { name: 'Создать видео' }).isDisabled(), true)
+  await low.page.getByRole('button', { name: /Купить 100🍌/ }).click()
+  await low.page.getByRole('heading', { name: 'Пополнение баланса', exact: true }).waitFor()
+  await low.page.getByRole('button', { name: 'Закрыть пополнение' }).click()
+  await low.page.getByRole('heading', { name: 'Пополнение баланса', exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(await low.page.getByText('buyer.mp4', { exact: true }).count(), 1)
+  assert.equal(low.generations.length, 0)
+  assert.deepEqual(low.errors, [])
+  await low.context.close()
+  console.log('PASS HappyWan repeat opens top-up only by choice and preserves uploaded references')
 } finally {
   if (browser) await browser.close()
   server.kill('SIGTERM')

@@ -2,6 +2,9 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { HappyWanForm, initialHappyWanRecipe } from '@/components/forms/happywan-form'
 import * as api from '@/lib/wan3-prime-api'
+import { useOptionalApp } from '@/lib/app-context'
+
+jest.mock('@/lib/app-context', () => ({ ...jest.requireActual('@/lib/app-context'), useOptionalApp: jest.fn() }))
 
 jest.mock('@/lib/wan3-prime-api', () => ({
   ...jest.requireActual('@/lib/wan3-prime-api'),
@@ -9,7 +12,7 @@ jest.mock('@/lib/wan3-prime-api', () => ({
   uploadWan3PrimeReference: jest.fn(), quoteHappyWan: jest.fn(), generateHappyWan: jest.fn(), fetchHappyWanStatus: jest.fn(),
 }))
 const mock = api as jest.Mocked<typeof api>
-beforeEach(() => jest.clearAllMocks())
+beforeEach(() => { jest.clearAllMocks(); jest.mocked(useOptionalApp).mockReturnValue(null) })
 
 test.each(['happywan', 'happywan_prime'] as const)('opening a published %s restores settings and shows price automatically and submits only after one deliberate click', async model => {
   const saved = { ...initialHappyWanRecipe(model), duration: 12, resolution: '1080P' as const, aspect_ratio: '21:9' as const, audio: false }
@@ -183,4 +186,37 @@ test('leaving the editor before the debounce does not quote or launch in the oth
     expect(mock.quoteHappyWan).not.toHaveBeenCalled()
     expect(mock.generateHappyWan).not.toHaveBeenCalled()
   } finally { jest.useRealTimers() }
+})
+
+test.each(['trend', 'publication'] as const)('HappyWan %s offers the existing top-up after quote and never launches on balance change', async kind => {
+  const openBalance = jest.fn()
+  jest.mocked(useOptionalApp).mockReturnValue({
+    state: { mode: 'live', user: { credits: 15.5, isAdmin: false }, paymentPackages: [
+      { id: 'pack', name: 'Пакет', credits: 100, price_rub: 100, price_stars: 100 },
+    ] }, openBalance,
+  } as unknown as NonNullable<ReturnType<typeof useOptionalApp>>)
+  const plan = {
+    ok: true, repeat_plan_hash: 'payment-fixture', recipe: initialHappyWanRecipe('happywan'),
+    slots: [{ key: 'image:0', kind: 'image' as const, role: 'reference' as const, index: 0, binding: 'fixed' as const }],
+  }
+  mock.fetchWan3PrimeTrendPlan.mockResolvedValue({ ...plan, trend_id: 42 })
+  mock.fetchWan3PrimeRepeatPlan.mockResolvedValue({ ...plan, source_feed_gen_id: 42 })
+  mock.quoteHappyWan.mockResolvedValue({
+    ok: true, quote_hash: 'test-quote', reserve_cost: 75, admin_free: false,
+    auto_duration: false, tariff_missing: false, billing_duration_seconds: 15, source_video_duration_seconds: 0,
+  })
+  const props = kind === 'trend' ? { trendId: 42 } : { publicationSourceId: 42 }
+  const { rerender } = render(<HappyWanForm {...props} credits={15.5} />)
+  expect(screen.queryByRole('region', { name: 'Пополнение для генерации' })).not.toBeInTheDocument()
+  await screen.findByRole('region', { name: 'Пополнение для генерации' })
+  expect(screen.getByText('Не хватает 59,5🍌')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Создать видео' })).toBeDisabled()
+  expect(openBalance).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: /Купить 100🍌/ }))
+  expect(openBalance).toHaveBeenCalledWith({ packageId: 'pack', requiredCredits: 75 })
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  rerender(<HappyWanForm {...props} credits={115.5} />)
+  expect(screen.queryByRole('region', { name: 'Пополнение для генерации' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Создать видео' })).toBeEnabled()
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
 })

@@ -3,6 +3,7 @@
 import { RepeatPersonalizationFields, repeatValuesComplete } from './repeat-personalization-fields'
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { GenerationFundingOffer } from '@/components/generation-funding-offer'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { MediaField } from './wan3-prime-form'
@@ -317,6 +318,9 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
       <p className="text-xs text-muted-foreground">Цена обновляется автоматически. Видео создаётся только после нажатия кнопки.</p>
       {!attempted && issue ? <p role="status" className="text-xs text-muted-foreground">{issue}</p> : null}
       {quote ? <><p className="text-sm font-medium">{quote.auto_duration ? "Максимальный резерв" : "Стоимость"}: {quote.reserve_cost} 🍌</p><p className="text-xs text-muted-foreground">{quote.settlement_notice}</p>{!quote.admin_free && credits < quote.reserve_cost ? <p role="alert" className="text-sm text-destructive">Недостаточно бананов.</p> : null}</> : null}
+      {repeat && !disabled && !working && !attempted && !quoting && !issue && quote && !quote.tariff_missing ? (
+        <GenerationFundingOffer cost={quote.reserve_cost} credits={credits} adminFree={isAdmin || quote.admin_free} />
+      ) : null}
       {!attempted && quoting ? <p role="status" className="text-xs text-muted-foreground">Уточняю стоимость…</p> : null}
       {!attempted && !quoting && quoteError && !issue ? <>
         <p role="alert" className="break-words text-sm text-destructive">{quoteError}</p>
