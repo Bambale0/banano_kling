@@ -21,7 +21,7 @@ HAPPYWAN_MODELS = MappingProxyType({
     "happywan_prime": Wan3ModelSpec("happywan_prime", "happywan/video-prime", "HappyWan Prime"),
 })
 _ALIASES = {
-    "happywan/video": "happywan", "happywan/video-prime": "happywan_prime",
+    **{spec.provider_model: spec.key for spec in HAPPYWAN_MODELS.values()},
     "wan3_prime": "wan_3_prime", "wan/3-0-video-prime": "wan_3_prime",
     "wan3": "wan_3", "wan/3-0-video": "wan_3",
 }

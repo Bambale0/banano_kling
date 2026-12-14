@@ -9,7 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bot.services.happywan_billing import measured_seconds
-from bot.services.happywan_contract import build_request
+from bot.services.happywan_contract import (
+    DURATION_OPTIONS,
+    MAX_AUDIO_REFERENCES,
+    MAX_IMAGE_REFERENCES,
+    MAX_VIDEO_REFERENCES,
+    RATIO_OPTIONS,
+    RESOLUTION_OPTIONS,
+    build_request,
+)
 from bot.services.happywan_settings import (
     MODEL_KEYS,
     is_public_enabled,
@@ -22,6 +30,7 @@ from bot.services.wan3_prime_media import (
     Wan3PrimeRecipe,
     assert_public_url,
 )
+from bot.services.wan3_models import HAPPYWAN_MODELS
 
 
 def is_happywan_model(model):
@@ -66,17 +75,17 @@ def happywan_catalog_entries(price_config, *, is_admin):
             continue
         entries.append({
             "id": key,
-            "label": "HappyWan Prime" if key == "happywan_prime" else "HappyWan",
+            "label": HAPPYWAN_MODELS[key].label,
             "description": "Видео по референсам" if settings["public_enabled"] else "Закрытый тест · видео по референсам",
             "happywan_public_enabled": settings["public_enabled"],
-            "durations": list(range(2, 46)),
-            "ratios": ["adaptive", "9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
+            "durations": list(DURATION_OPTIONS),
+            "ratios": list(RATIO_OPTIONS),
             "supports": ["video", "text", "imgtxt", "first_last", "edit"],
             "costs": {},
-            "qualities": ["480P", "720P", "1080P"],
-            "max_image_references": 50,
-            "max_video_references": 10,
-            "max_audio_references": 10,
+            "qualities": list(RESOLUTION_OPTIONS),
+            "max_image_references": MAX_IMAGE_REFERENCES,
+            "max_video_references": MAX_VIDEO_REFERENCES,
+            "max_audio_references": MAX_AUDIO_REFERENCES,
             "happywan_defaults": settings["defaults"],
         })
     return entries

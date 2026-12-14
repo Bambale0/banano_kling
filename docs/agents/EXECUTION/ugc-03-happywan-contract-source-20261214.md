@@ -23,3 +23,8 @@ User requires all supported model features to be inherited rather than reimpleme
 7. UGC-12/13 follow-up acceptance: HappyWan/Prime and Seedance both support shared template field authoring, editing, text/number/date and curated photos, no independent copy.
 
 Acceptance for this slice: identical catalog DTO and model ID, ordering, mode labels, valid provider request limits and duration behavior; closed model remains unavailable for non-admin; no new authorization, dispatch or billing paths. Rollback: revert task branch commits; no schema or data changes.
+
+## Implementation progress
+- Characterization and preflight committed first at `338503b5f2d9b90828aa704fad86fb540cce9652`; execution not yet observed.
+- Existing `HAPPYWAN_MODELS` supplies canonical IDs/labels and aliases; existing wire contract supplies ordered options, immutable limits and shared duration validation. Settings and catalog consume these rather than duplicating values. Existing public menu mode aliases, availability and billing remain unchanged.
+- The general capability registry and legacy normalizer remain unchanged until the broader UGC-03/04 compatibility slice. UGC-05 is not implemented. No CI or production claim.

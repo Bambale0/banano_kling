@@ -8,11 +8,27 @@ from __future__ import annotations
 
 import re
 
+from bot.services.wan3_models import HAPPYWAN_MODELS
+
 HAPPYWAN_MAX_PROMPT_LENGTH = 20_000
-MODELS = frozenset({"happywan/video", "happywan/video-prime"})
+MODELS = frozenset(spec.provider_model for spec in HAPPYWAN_MODELS.values())
 DEFAULT_SCENARIO = "reference"
-RATIOS = frozenset({"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"})
-RESOLUTIONS = frozenset({"480P", "720P", "1080P"})
+SCENARIOS = frozenset({"reference", "text", "frames", "edit", "extend"})
+# Preserve public display order separately from membership validation.
+RATIO_OPTIONS = ("adaptive", "9:16", "16:9", "1:1", "4:3", "3:4", "21:9")
+RESOLUTION_OPTIONS = ("480P", "720P", "1080P")
+RATIOS = frozenset(RATIO_OPTIONS)
+RESOLUTIONS = frozenset(RESOLUTION_OPTIONS)
+OUTPUT_FORMATS = frozenset({"mp4", "mov"})
+DURATION_OPTIONS = tuple(range(2, 46))
+MAX_IMAGE_REFERENCES = 50
+MAX_VIDEO_REFERENCES = 10
+MAX_AUDIO_REFERENCES = 10
+
+
+def valid_duration(value: object) -> bool:
+    """Preserve the explicit automatic-duration sentinel and reject bool/float."""
+    return type(value) is int and (value == -1 or value in DURATION_OPTIONS)
 
 
 def _urls(values, limit):
@@ -32,22 +48,22 @@ def build_request(*, model, scenario=DEFAULT_SCENARIO, prompt="", images=None,
                   nsfw_checker=True, callback_url=None):
     if model not in MODELS:
         raise ValueError("Unknown HappyWan model")
-    if scenario not in {"reference", "text", "frames", "edit", "extend"}:
+    if scenario not in SCENARIOS:
         raise ValueError("Unknown HappyWan scenario")
     if not isinstance(prompt, str) or len(prompt) > HAPPYWAN_MAX_PROMPT_LENGTH:
         raise ValueError("Invalid HappyWan prompt")
     if resolution not in RESOLUTIONS or aspect_ratio not in RATIOS:
         raise ValueError("Invalid HappyWan output settings")
-    if type(duration) is not int or (duration != -1 and not 2 <= duration <= 45):
+    if not valid_duration(duration):
         raise ValueError("Invalid HappyWan duration")
-    if output_format not in {"mp4", "mov"} or any(
+    if output_format not in OUTPUT_FORMATS or any(
         type(value) is not bool for value in (audio, return_last_frame, nsfw_checker)
     ):
         raise ValueError("Invalid HappyWan output flags")
     refs = {
-        "reference_image_urls": _urls(images, 50),
-        "reference_video_urls": _urls(videos, 10),
-        "reference_audio_urls": _urls(audio_refs, 10),
+        "reference_image_urls": _urls(images, MAX_IMAGE_REFERENCES),
+        "reference_video_urls": _urls(videos, MAX_VIDEO_REFERENCES),
+        "reference_audio_urls": _urls(audio_refs, MAX_AUDIO_REFERENCES),
     }
     frames = {}
     for key, value in (("first_frame_url", first_frame), ("last_frame_url", last_frame)):
