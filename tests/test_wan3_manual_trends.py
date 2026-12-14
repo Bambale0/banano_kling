@@ -238,14 +238,15 @@ async def test_happywan_trend_persists_owned_media_and_public_repeat_load_is_rea
 
 
 @pytest.mark.asyncio
-async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path):
+@pytest.mark.parametrize('model', ['happywan', 'happywan_prime'])
+async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path, model):
     import io
 
     from bot.services import happywan_repeat_choices as choices
     from bot.services import media_input_utils
     from bot.services import wan3_prime_repeat as repeat
 
-    admin, kwargs = await setup_publication(monkeypatch, tmp_path, 'happywan')
+    admin, kwargs = await setup_publication(monkeypatch, tmp_path, model)
     monkeypatch.setattr(choices, '_ROOT', tmp_path / 'private-options')
     monkeypatch.setattr(repeat, 'ensure_repeat_model_available', lambda *_: None)
     monkeypatch.setattr(media_input_utils, '_static_upload_hosts', lambda: {'miniapp.test'})
@@ -270,6 +271,7 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
     created = await publish_manual_trend(admin, **kwargs)
     assert (await publish_manual_trend(admin, **kwargs))['trend_id'] == created['trend_id']
     public = public_plan(await get_trend_plan(viewer, created['trend_id']))
+    assert public['recipe']['model'] == model
     assert [slot['binding'] for slot in public['slots']] == ['upload', 'choice']
     assert public['repeat_user_fields'][0]['allow_custom_image'] is True
     assert 'PRIVATE' not in repr(public) and 'input-' not in repr(public) and draft not in repr(public)
@@ -290,6 +292,7 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
     await database.deactivate_prompt(created['trend_id'], author_id=admin.user_id)
     assert await choices.published_path(*identity) is None
     async with database.db_backend.connect() as conn:
+        assert (await (await conn.execute('SELECT COUNT(*) FROM generation_tasks')).fetchone())[0] == 0
         conn.row_factory = database.db_backend.Row
         with pytest.raises(Wan3PrimeValidationError):
             await repeat.verify_repeat_in_transaction(conn, active_context)
