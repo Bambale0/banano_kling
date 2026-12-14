@@ -28,3 +28,7 @@ Acceptance for this slice: identical catalog DTO and model ID, ordering, mode la
 - Characterization and preflight committed first at `338503b5f2d9b90828aa704fad86fb540cce9652`; execution not yet observed.
 - Existing `HAPPYWAN_MODELS` supplies canonical IDs/labels and aliases; existing wire contract supplies ordered options, immutable limits and shared duration validation. Settings and catalog consume these rather than duplicating values. Existing public menu mode aliases, availability and billing remain unchanged.
 - The general capability registry and legacy normalizer remain unchanged until the broader UGC-03/04 compatibility slice. UGC-05 is not implemented. No CI or production claim.
+
+## Follow-up preflight
+- PR #874 head b6b200b6b06e67979f15691829fa64e0a83c50f3: required Python/deployment job 151827965576 failed only on Ruff I001 in happywan_preview.py; base UGC preservation passed. Wan provider/lifecycle and PostgreSQL checks passed. Safe regression and browser gate skipped after lint failure. Correct import order without changing CI.
+- Next UGC-03 slice: Seedance 2.5 catalog duplicates the existing model_capabilities registry (scenario names, duration, ratio, resolution, flags and reference limits). Its wire service duplicates the same technical bounds. Derive these from the existing registry, keeping public DTO order, provider-specific validation and access unchanged. Existing first/last geometry rules and admin-only edit permissions remain untouched. Add literal characterization tests first; no claim that they ran yet.

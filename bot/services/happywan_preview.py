@@ -23,6 +23,7 @@ from bot.services.happywan_settings import (
     is_public_enabled,
     read_model_config,
 )
+from bot.services.wan3_models import HAPPYWAN_MODELS
 from bot.services.wan3_prime_media import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
@@ -30,7 +31,6 @@ from bot.services.wan3_prime_media import (
     Wan3PrimeRecipe,
     assert_public_url,
 )
-from bot.services.wan3_models import HAPPYWAN_MODELS
 
 
 def is_happywan_model(model):
