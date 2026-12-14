@@ -3,6 +3,7 @@
 import { personalizationError } from '@/lib/personalization-errors'
 import { GenjutsuButton } from './genjutsu-entry'
 import { VkChatDelivery } from './vk-chat-delivery'
+import { StudioVideoDownloadButton } from './studio-video-download'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
@@ -496,6 +497,10 @@ export function TaskDetailPanel() {
                     playsInline
                   />
                 </div>
+              )}
+
+              {taskDetail.status === 'completed' && taskDetail.type === 'video' && taskDetail.video_download && (
+                <StudioVideoDownloadButton key={taskDetail.task_id} download={taskDetail.video_download} />
               )}
 
               {taskDetail.result_url && taskDetail.status === 'completed' && (taskDetail.type === 'audio' || taskDetail.type === 'character') && (
