@@ -327,7 +327,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ugc-browser-evidence
-          path: frontend/miniapp-v0/ugc-browser-evidence.jsonl
+          path: |
+            frontend/miniapp-v0/ugc-browser-evidence.jsonl
+            frontend/miniapp-v0/ugc-happywan-repeat-jest.json
           if-no-files-found: error
 
       - name: Upload Christmas theme browser screenshots
