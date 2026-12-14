@@ -102,9 +102,8 @@ async def test_three_out_of_order_fragments_deduplicate_and_quote_once(runtime):
     assert (await snapshot(state))["recipe"]["prompt"] == full
 
     assert [q["recipe"]["prompt"] for q in runtime.quotes] == ["", full]
-    assert not runtime.launches
-    await callback(state, "submit")
     assert [q["recipe"]["prompt"] for q in runtime.launches] == [full]
+    await callback(state, "submit")
     await callback(state, "launch")
     assert len(runtime.launches) == 1
 
@@ -351,3 +350,91 @@ async def test_stale_price_refreshes_without_automatic_second_attempt(model, run
     await callback(state, "submit")
     assert len(runtime.launches) == 1 and len(attempts) == 2
     assert runtime.launches[0]["recipe"]["model"] == model
+
+
+@pytest.mark.asyncio
+async def test_new_happywan_autostarts_only_once_with_full_prompt_and_owned_media(runtime):
+    state = await open_draft()
+    assert not any(b.callback_data.endswith(":prompt")
+                   for row in wan._happywan_actions(await snapshot(state)).inline_keyboard for b in row)
+    await dispatch(state, message(None, 200, photo=[FakeFile("image-one")]))
+    assert not runtime.launches
+    first, last = "x" * 4090, "продолжение"
+    await dispatch(state, message(first, 201))
+    await dispatch(state, message(last, 202))
+    await dispatch(state, message(last, 202))
+    saved = await wait_for_prompt(state)
+    assert saved["status"] == "accepted"
+    assert len(runtime.launches) == 1
+    assert runtime.launches[0]["recipe"]["prompt"] == first + "\n" + last
+    assert runtime.launches[0]["recipe"]["reference_image_urls"] == ["https://owned.test/image/image-one"]
+    assert runtime.launches[0]["quote_hash"] == saved["quote_hash"]
+    await dispatch(state, message("опоздавший фрагмент", 203))
+    assert len(runtime.launches) == 1
+
+
+@pytest.mark.asyncio
+async def test_reference_uploaded_after_prompt_does_not_autostart(runtime):
+    state = await open_draft()
+    await dispatch(state, message("описание без фото", 220))
+    await wait_for_prompt(state)
+    assert not runtime.launches
+    await dispatch(state, message(None, 221, photo=[FakeFile("image-one")]))
+    assert not runtime.launches
+    await callback(state, "submit")
+    assert len(runtime.launches) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_price_blocks_autostart(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 230, photo=[FakeFile("image-one")]))
+
+    async def unavailable(**kwargs):
+        raise ValueError("Synthetic quote failure")
+
+    runtime.quote_telegram_wan3_prime = unavailable
+    await dispatch(state, message("цена недоступна", 231))
+    saved = await wait_for_prompt(state)
+    assert saved["quote_hash"] is None
+    assert "Стоимость пока недоступна" in saved["quote_notice"]
+    assert not runtime.launches
+
+
+@pytest.mark.asyncio
+async def test_potentially_truncated_prompt_requires_confirmation(runtime):
+    state = await open_draft()
+    await dispatch(state, message(None, 240, photo=[FakeFile("image-one")]))
+    await dispatch(state, message("x" * 4096, 241))
+    saved = await wait_for_prompt(state)
+    assert not runtime.launches
+    assert saved["quote_hash"]
+
+
+@pytest.mark.asyncio
+async def test_auto_stale_quote_stops_and_requires_explicit_retry(runtime):
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycleError
+
+    state = await open_draft()
+    await dispatch(state, message(None, 250, photo=[FakeFile("image-one")]))
+    original_launch = runtime.launch_telegram_wan3_prime
+    attempts = []
+
+    async def stale_once(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise Wan3PrimeLifecycleError("test stale price", status=409, code="stale_quote")
+        return await original_launch(**kwargs)
+
+    runtime.launch_telegram_wan3_prime = stale_once
+    prompt = message("Описание", 251)
+    await dispatch(state, prompt)
+    saved = await wait_for_prompt(state)
+    assert len(attempts) == 1 and not runtime.launches
+    assert not saved["attempted"] and "Расчёт обновился" in saved["launch_notice"]
+    await dispatch(state, prompt)
+    await dispatch(state, message(None, 252, photo=[FakeFile("image-two")]))
+    assert len(attempts) == 1
+    await callback(state, "submit")
+    assert len(runtime.launches) == 1
+    assert attempts[0]["idempotency_key"] == attempts[1]["idempotency_key"]
