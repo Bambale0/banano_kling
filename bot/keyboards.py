@@ -997,7 +997,10 @@ def get_confirm_keyboard(confirm_data: str, cancel_data: str):
 
 
 def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: str = None, model: str = None, is_public_feed: bool = False):
-    from bot.services.original_download import original_download_url
+    from bot.services.original_download import (
+        original_download_url,
+        video_download_mini_app_url,
+    )
 
     builder = InlineKeyboardBuilder()
     builder.button(text="📥 Скачать видео", url=original_download_url(video_url))
@@ -1016,7 +1019,12 @@ def get_video_result_keyboard(video_url: str, user_credits: int = 0, task_id: st
         builder.adjust(1, 1, 1, 1)
     else:
         builder.adjust(1)
-    return builder.as_markup()
+    markup = builder.as_markup()
+    if native := video_download_mini_app_url(video_url):
+        markup.inline_keyboard.insert(0, [InlineKeyboardButton(
+            text="📲 Скачать на iPhone", web_app=WebAppInfo(url=native),
+        )])
+    return markup
 
 
 def get_image_result_keyboard(
