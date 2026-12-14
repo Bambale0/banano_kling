@@ -25,7 +25,7 @@ run_case() {
 
 run_case christmas-components npm test -- --runInBand components/christmas-theme.test.tsx components/mini-app-loader.test.tsx
 run_case happywan-repeat npm test -- --runInBand __tests__/happywan-repeat.test.tsx --json --outputFile=ugc-happywan-repeat-jest.json
-node -e 'const fs=require("fs");const cp=require("child_process");const p="ugc-happywan-repeat-jest.json";const r=JSON.parse(fs.readFileSync(p,"utf8"));r.checkout_sha=cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();r.source_blob=cp.execFileSync("git",["rev-parse","HEAD:frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx"],{encoding:"utf8"}).trim();fs.writeFileSync(p,JSON.stringify(r,null,2)+"\\n")'
+node -e 'const fs=require("fs");const cp=require("child_process");const p="ugc-happywan-repeat-jest.json";const r=JSON.parse(fs.readFileSync(p,"utf8"));r.checkout_sha=cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();r.source_blob=cp.execFileSync("git",["rev-parse","HEAD:frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx"],{encoding:"utf8"}).trim();fs.writeFileSync(p,JSON.stringify(r,null,2)+"\n")'
 run_case landing-login node e2e/landing-login.mjs
 run_case payment-browser node e2e/payment-browser.mjs
 run_case critical-flows node e2e/critical-flows.mjs
