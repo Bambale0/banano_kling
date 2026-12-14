@@ -1,5 +1,0 @@
-User-agent: *
-Allow: /
-Disallow: /mini-app/
-Disallow: /api/
-Sitemap: https://neuromixbot.com/sitemap.xml
