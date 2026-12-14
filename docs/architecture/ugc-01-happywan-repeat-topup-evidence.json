@@ -35,5 +35,6 @@
     "This browser sub-scenario is one observation inside the critical-flows command; the artifact records command-level exit status while the job log records the scenario-level PASS line.",
     "The modified Jest test file is included only as source context: the protected Mini App browser workflow does not execute this Jest file, so no passing Jest claim is made.",
     "This evidence file is not added to the indexed backend pytest nodes or their historical row counts."
-  ]
+  ],
+  "historical_evidence": []
 }
