@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, ClassVar, Iterable
+from collections.abc import Iterable
+from typing import Any, ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 from bot.config import config
