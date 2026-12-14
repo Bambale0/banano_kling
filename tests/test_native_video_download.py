@@ -95,3 +95,46 @@ async def test_s3_signed_transfer_keeps_native_cors_range_and_storage_key(monkey
         assert bad.status == 416
         assert (await client.get(path + "?native=stream")).status == 404
     assert body.closed
+
+
+@pytest.mark.asyncio
+async def test_studio_result_uses_owned_task_and_downloads_without_bot_message(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from bot import miniapp, trend_task_privacy
+
+    app = _setup(monkeypatch, "local")
+    monkeypatch.setattr(media_storage, "LOCAL_UPLOAD_ROOT", tmp_path)
+    (tmp_path / "clip.mp4").write_bytes(b"0123456789")
+    managed = "https://neuromixbot.com/uploads/clip.mp4"
+    owner = AsyncMock(return_value=(123, {}))
+    detail = AsyncMock(return_value={"type": "video", "status": "completed", "result_url": managed})
+    monkeypatch.setattr(miniapp, "_get_user_context", owner)
+    monkeypatch.setattr(miniapp, "_fetch_task_detail", detail)
+    monkeypatch.setattr(miniapp, "_repeat_personalization_allowed", lambda _: False)
+    monkeypatch.setattr(trend_task_privacy, "sanitize_task_api_payload", AsyncMock(side_effect=lambda p: p))
+    app.router.add_post("/task", miniapp.miniapp_task_detail)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/task", json={"task_id": "job"})
+        task = (await response.json())["task"]
+        detail.assert_awaited_once_with(123, "job")
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert task["result_url"] == managed
+        assert task["video_download"]["file_name"] == "clip.mp4"
+        parts = urlsplit(task["video_download"]["native_url"])
+        result = await client.get(f"{parts.path}?{parts.query}", headers={"Range": "bytes=2-5"})
+        assert result.status == 206 and await result.read() == b"2345"
+        assert result.headers["Content-Disposition"].startswith("attachment;")
+        detail.return_value = None
+        assert (await client.post("/task", json={"task_id": "not-owned"})).status == 404
+
+
+@pytest.mark.parametrize("kind,status,url", [
+    ("video", "pending", "https://neuromixbot.com/uploads/clip.mp4"),
+    ("image", "completed", "https://neuromixbot.com/uploads/clip.mp4"),
+    ("video", "completed", "https://provider.test/uploads/clip.mp4"),
+    ("video", "completed", "https://neuromixbot.com/uploads/clip.mp4?signature=private"),
+])
+def test_studio_refuses_non_result_and_external_or_private_links(monkeypatch, kind, status, url):
+    _setup(monkeypatch, "local")
+    assert download.studio_video_download({"type": kind, "status": status, "result_url": url}) is None

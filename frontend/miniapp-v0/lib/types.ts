@@ -198,7 +198,14 @@ export interface Task {
   is_adult_content?: boolean
 }
 
+export interface StudioVideoDownload {
+  browser_url: string
+  native_url?: string
+  file_name?: string
+}
+
 export interface TaskDetail extends Task {
+  video_download?: StudioVideoDownload
   prompt: string
   publication_reference_images?: string[]
   publication_reference_videos?: string[]
