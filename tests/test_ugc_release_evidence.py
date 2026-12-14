@@ -62,9 +62,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
                  "status": "passed"}
             ]}],
         }
-        with patch("scripts.ci.ugc_release_evidence.subprocess.check_output", return_value=SOURCE_BLOB):
-            with self.assertRaises(ValueError):
-                verify_frontend_report(report, SHA)
+        with patch("scripts.ci.ugc_release_evidence.subprocess.check_output", return_value=SOURCE_BLOB), self.assertRaises(ValueError):
+            verify_frontend_report(report, SHA)
 
     def test_bad_browser_session_blocks(self):
         for fault in ("wrong_sha", "missing", "swapped", "no_end", "failed"):
