@@ -1,6 +1,7 @@
-"""Cross-check this run's two reports against the tested checkout."""
+"""Cross-check this run's CI evidence reports against the tested checkout."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +34,12 @@ def verify_frontend_report(report, expected_sha):
     source_blob = report.get("source_blob")
     if not isinstance(source_blob, str) or len(source_blob) != 40:
         raise ValueError("HappyWan Jest report lacks its source blob SHA")
+    expected_blob = subprocess.check_output(
+        ["git", "rev-parse", f"{expected_sha}:frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx"],
+        text=True,
+    ).strip()
+    if source_blob != expected_blob:
+        raise ValueError("HappyWan Jest report source blob does not match the tested checkout")
     assertions = {
         assertion.get("fullName"): assertion.get("status")
         for result in report.get("testResults", [])
