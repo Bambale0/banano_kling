@@ -11,7 +11,7 @@
     "bot/services/happywan_settings.py": "e24a0691272b71391ed39bdfe048a4cb2496a4ca"
   },
   "evidence_files": {
-    "docs/architecture/ugc-01-source-inventory.json": "be29b1173e0a5ffdd8bae135f38151b7abebd8b0",
+    "docs/architecture/ugc-01-source-inventory.json": "81123ee61480566e37024987919ab2d6731a3cac",
     "docs/architecture/ugc-01-cross-surface-evidence.json": "db496d0435fc7aa3839837421a7f9bdf73e6735b",
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
