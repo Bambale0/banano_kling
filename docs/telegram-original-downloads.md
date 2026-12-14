@@ -56,15 +56,16 @@ or unsolicited chat message is needed to validate HTTP behavior.
 New private bot result keyboards for managed videos also offer «Скачать на iPhone».
 That launches a minimal Telegram Web App that requests Telegram’s native download
 dialog on iOS with a supported client (Bot API 8.0+). The user must confirm;
-the bot cannot silently add anything to Photos. The page also offers a direct
-browser link, and the original attachment button remains in the bot on all clients.
+the bot cannot silently add anything to Photos. The page also offers a browser link to the same signed attachment without a
+redirect. The original attachment button remains in the bot on all clients.
 
 The Web App launch is scoped to the existing public upload capability and expires
 after seven days. The native transfer URL has a separate 15-minute signature for
-one media path and supports HEAD and single-byte-range GET. For S3 it streams from
+one media path and supports HEAD and single-byte-range GET. Reopening the page
+mints a fresh transfer signature while the launch is valid. For S3 it streams from
 the configured bucket in bounded chunks (at most eight native streams per process)
 so Telegram receives final attachment/CORS headers even when S3 does not supply
-them. No body is buffered in the browser or written to disk. The direct link
+them. No body is buffered in the browser or written to disk. The original bot link
 continues to serve the normal S3 redirect without using a stream slot. Neither
 provider URLs nor signed private Genjutsu links use the native path.
 

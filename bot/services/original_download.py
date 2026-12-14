@@ -128,9 +128,9 @@ def _native_page(relative: str) -> web.Response:
 <title>Скачать видео</title>
 <style nonce="{nonce}">body{{color:#f4edff;background:#211832;font:17px system-ui;padding:30px 20px;max-width:480px;margin:auto}}a{{color:#ead9ff;display:block;padding:13px;border:1px solid #a87cef;border-radius:12px;margin:12px 0}}#save{{background:#764ac2;color:white}}</style>
 <h1>Скачать видео</h1>
-<p>На iPhone подтвердите скачивание в Telegram. Если окно не открылось, воспользуйтесь браузером.</p>
-<a id="save" href="{direct}" data-native="{stream}" data-name="{name}">Скачать видео</a>
-<a id="browser" href="{direct}" target="_blank" rel="noopener noreferrer">Открыть в браузере</a>
+<p>На iPhone подтвердите скачивание в Telegram. Если окно не открылось, воспользуйтесь браузером. Если ссылка устарела, откройте эту страницу заново.</p>
+<a id="save" href="{stream}" data-native="{stream}" data-name="{name}">Скачать видео</a>
+<a id="browser" href="{stream}" target="_blank" rel="noopener noreferrer">Открыть в браузере</a>
 <p id="status" role="status"></p>
 <script nonce="{nonce}" src="https://telegram.org/js/telegram-web-app.js?59"></script>
 <script nonce="{nonce}">
@@ -164,7 +164,7 @@ if (app?.platform && app.platform !== 'unknown' && typeof app.openLink === 'func
 app?.ready?.();
 if (supported) openNative();
 </script></html>""".format(
-        nonce=nonce, direct=html.escape(direct, quote=True), stream=html.escape(stream, quote=True),
+        nonce=nonce, stream=html.escape(stream, quote=True),
         name=html.escape(PurePosixPath(relative).name, quote=True),
     )
     return web.Response(text=body, content_type="text/html", headers={

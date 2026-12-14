@@ -59,6 +59,7 @@ async def test_local_ios_page_and_range_preserve_signed_scope(monkeypatch, tmp_p
         assert "app.downloadFile" in body and "Открыть в браузере" in body
         assert "script-src 'nonce-" in response.headers["Content-Security-Policy"]
         stream = html.unescape(re.search(r'data-native="([^"]+)"', body)[1])
+        assert f'id="browser" href="{html.escape(stream, quote=True)}"' in body
         assert (await client.get(stream.replace("clip.mp4", "other.mp4"))).status == 404
         assert (await client.get(page.replace("native=page", "native=stream"))).status == 404
         head = await client.head(stream)
