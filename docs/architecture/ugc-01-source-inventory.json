@@ -173,16 +173,26 @@
       "role": "user",
       "feature": "trend.repeat.curated_photo_choice",
       "candidates": [
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan viewer selects a named photo option before a fresh quote and explicit launch"
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan happywan viewer selects a named photo option before a fresh quote and explicit launch"
       ],
       "model": "happywan",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "4c9ebec4897aeaac60e62ed3d82736296a592123",
+          "run_id": 49354554466,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49354554466",
+          "job_id": 151892332945,
+          "outcome": "passed"
+        },
+        "test_id": "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan happywan viewer selects a named photo option before a fresh quote and explicit launch",
+        "source_blob": "30476d84a2b1b3e7e91a5f0e2866262d1874ca52",
+        "scope": "HappyWan Mini App React component/Jest execution with mocked API and service responses; exact model branch and named assertions. Confirms UI behavior and request-call constraints only; not live Telegram, provider, payment, storage, or customer transaction coverage."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific assertion passed in the Mini App CI suite. Confirms named photo choice, fresh quote, and explicit launch in the component flow. Uses mocked services; it does not claim live provider or production transaction coverage."
     },
     {
       "scenario": "published curated photo repeat",
@@ -190,16 +200,26 @@
       "role": "user",
       "feature": "trend.repeat.curated_photo_choice",
       "candidates": [
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan viewer selects a named photo option before a fresh quote and explicit launch"
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan happywan_prime viewer selects a named photo option before a fresh quote and explicit launch"
       ],
       "model": "happywan_prime",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "4c9ebec4897aeaac60e62ed3d82736296a592123",
+          "run_id": 49354554466,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49354554466",
+          "job_id": 151892332945,
+          "outcome": "passed"
+        },
+        "test_id": "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::HappyWan happywan_prime viewer selects a named photo option before a fresh quote and explicit launch",
+        "source_blob": "30476d84a2b1b3e7e91a5f0e2866262d1874ca52",
+        "scope": "HappyWan Mini App React component/Jest execution with mocked API and service responses; exact model branch and named assertions. Confirms UI behavior and request-call constraints only; not live Telegram, provider, payment, storage, or customer transaction coverage."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific assertion passed in the Mini App CI suite. Confirms named photo choice, fresh quote, and explicit launch in the component flow. Uses mocked services; it does not claim live provider or production transaction coverage."
     },
     {
       "scenario": "manual trend",
@@ -243,17 +263,30 @@
       "role": "user",
       "feature": "generation.submit.no_duplicate",
       "candidates": [
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation",
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch"
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation (happywan)",
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch (happywan)"
       ],
       "model": "happywan",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "4c9ebec4897aeaac60e62ed3d82736296a592123",
+          "run_id": 49354554466,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49354554466",
+          "job_id": 151892332945,
+          "outcome": "passed"
+        },
+        "test_id": "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation (happywan)",
+        "additional_test_ids": [
+          "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch (happywan)"
+        ],
+        "source_blob": "30476d84a2b1b3e7e91a5f0e2866262d1874ca52",
+        "scope": "HappyWan Mini App React component/Jest execution with mocked API and service responses; exact model branch and named assertions. Confirms UI behavior and request-call constraints only; not live Telegram, provider, payment, storage, or customer transaction coverage."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific assertions passed in the Mini App CI suite. Confirms an ambiguous submit is not replayed and an identified uncertain task is checked read-only. Uses mocked services; it does not claim live provider or production transaction coverage."
     },
     {
       "scenario": "repeat",
@@ -261,17 +294,30 @@
       "role": "user",
       "feature": "generation.submit.no_duplicate",
       "candidates": [
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation",
-        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch"
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation (happywan_prime)",
+        "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch (happywan_prime)"
       ],
       "model": "happywan_prime",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "4c9ebec4897aeaac60e62ed3d82736296a592123",
+          "run_id": 49354554466,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49354554466",
+          "job_id": 151892332945,
+          "outcome": "passed"
+        },
+        "test_id": "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::a lost submit response without task id never re-posts generation (happywan_prime)",
+        "additional_test_ids": [
+          "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx::an uncertain result with an internal id uses read-only status without a second launch (happywan_prime)"
+        ],
+        "source_blob": "30476d84a2b1b3e7e91a5f0e2866262d1874ca52",
+        "scope": "HappyWan Mini App React component/Jest execution with mocked API and service responses; exact model branch and named assertions. Confirms UI behavior and request-call constraints only; not live Telegram, provider, payment, storage, or customer transaction coverage."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific assertions passed in the Mini App CI suite. Confirms an ambiguous submit is not replayed and an identified uncertain task is checked read-only. Uses mocked services; it does not claim live provider or production transaction coverage."
     },
     {
       "scenario": "published personalized trend",
