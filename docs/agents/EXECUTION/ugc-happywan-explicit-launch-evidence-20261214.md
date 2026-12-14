@@ -23,3 +23,5 @@ Baseline: production `tanyapi` revision `1c2a2fd30f735ce10c9728d797b94db75a1e58b
 
 - PR CI and post-merge push CI are required; verify this exact evidence commit's checks and deploy if merged.
 - Production was confirmed at the base SHA before work: Healthy container, landing and Mini App HTTP 200.
+
+- Before PR validation, branch synchronized with the latest protected `tanyapi` base, which includes PR #870. The change set remains limited to the four UGC evidence files listed in the PR diff.
