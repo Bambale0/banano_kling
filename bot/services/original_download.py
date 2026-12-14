@@ -99,8 +99,7 @@ def _require_native_capability(request: web.Request, relative: str, kind: str) -
         raise web.HTTPNotFound(headers=_PRIVATE_HEADERS)
 
 
-def video_download_mini_app_url(source: str) -> str | None:
-    """Mint a scoped optional WebApp launch only for existing managed video capabilities."""
+def _native_video_target(source: str) -> tuple[str, str] | None:
     if not config.BOT_TOKEN:
         return None
     target = original_download_url(source)
@@ -115,7 +114,35 @@ def video_download_mini_app_url(source: str) -> str | None:
     relative = unquote(parts.path[len(DOWNLOAD_PREFIX):])
     if PurePosixPath(relative).suffix.lower() not in _VIDEO_EXTENSIONS:
         return None
+    return target, relative
+
+
+def video_download_mini_app_url(source: str) -> str | None:
+    """Mint a scoped optional WebApp launch only for existing managed video capabilities."""
+    if not (managed := _native_video_target(source)):
+        return None
+    target, relative = managed
     return target + "?" + _native_query("page", relative, _PAGE_TTL)
+
+
+def studio_video_download(task: dict) -> dict[str, str] | None:
+    """Describe the already-authorized result, never inputs or provider links."""
+    if task.get("type") != "video" or task.get("status") != "completed":
+        return None
+    source = task.get("result_url")
+    if not isinstance(source, str):
+        return None
+    attachment = original_download_url(source)
+    if attachment == source or not urlsplit(attachment).path.startswith(DOWNLOAD_PREFIX):
+        return None
+    result = {"browser_url": attachment}
+    if managed := _native_video_target(source):
+        target, relative = managed
+        result.update(
+            native_url=target + "?" + _native_query("stream", relative, _STREAM_TTL),
+            file_name=PurePosixPath(relative).name,
+        )
+    return result
 
 
 def _native_page(relative: str) -> web.Response:

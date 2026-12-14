@@ -37,6 +37,8 @@ declare global {
         expand?: () => void
         isVersionAtLeast?: (version: string) => boolean
         requestWriteAccess?: (callback?: (allowed: boolean) => void) => void
+        openLink?: (url: string) => void
+        downloadFile?: (file: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void
         openTelegramLink?: (url: string) => void
         openInvoice?: (url: string, callback?: (status: string) => void) => void
       }

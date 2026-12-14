@@ -94,3 +94,14 @@ After deploy verify the running image revision, health, both domains' redirect
 headers, final S3 GET/HEAD/Range headers and original checksum, ordinary preview
 behavior, and delivery/error logs. Never print signed URLs or access keys in
 reports. Roll back through a revert PR; stored media/URLs need no rollback.
+
+## Studio history
+
+For a completed video with a managed original, the authenticated, owner-filtered
+task detail includes attachment metadata. The Studio places «Скачать видео»
+under the player: supported Telegram iOS clients use the same scoped stream;
+browser clients use the existing attachment route. Closing and reopening the
+card mints a fresh native stream URL. A cancelled or expired native download
+does not remove the browser alternative. Ordinary playback and «Открыть
+оригинал» remain unchanged for older/external results; the application does not
+proxy or claim to download those provider links.

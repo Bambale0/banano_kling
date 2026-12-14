@@ -62,9 +62,9 @@ test('incomplete older feed recipes fail closed instead of opening a new job', a
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
 })
 
-test('HappyWan viewer selects a named photo option before a fresh quote and explicit launch', async () => {
+test.each(['happywan', 'happywan_prime'] as const)('HappyWan %s viewer selects a named photo option before a fresh quote and explicit launch', async model => {
   mock.fetchWan3PrimeRepeatPlan.mockResolvedValue({
-    ok: true, source_feed_gen_id: 123, repeat_plan_hash: 'checked-catalog', recipe: initialHappyWanRecipe('happywan'),
+    ok: true, source_feed_gen_id: 123, repeat_plan_hash: 'checked-catalog', recipe: initialHappyWanRecipe(model),
     slots: [{ key: 'image:1', kind: 'image', role: 'reference', index: 1, binding: 'choice' }],
     repeat_user_fields: [{
       key: 'clothes', label: 'Одежда', type: 'text', required: true, max_length: 80,
@@ -73,8 +73,8 @@ test('HappyWan viewer selects a named photo option before a fresh quote and expl
   })
   mock.quoteHappyWan.mockResolvedValue({ ok: true, quote_hash: 'quote-photo', reserve_cost: 3, admin_free: false,
     auto_duration: false, tariff_missing: false, billing_duration_seconds: 5, source_video_duration_seconds: 0 })
-  mock.generateHappyWan.mockResolvedValue({ ok: true, status: 'queued', model: 'happywan', internal_task_id: 'photo-task', reserve_cost: 3 })
-  render(<HappyWanForm publicationSourceId={123} model="happywan" credits={20} />)
+  mock.generateHappyWan.mockResolvedValue({ ok: true, status: 'queued', model, internal_task_id: 'photo-task', reserve_cost: 3 })
+  render(<HappyWanForm publicationSourceId={123} model={model} credits={20} />)
   const option = await screen.findByRole('button', { name: 'Новое пальто' })
   const create = screen.getByRole('button', { name: 'Создать видео' })
   expect(create).toBeDisabled()
@@ -92,8 +92,8 @@ test('HappyWan viewer selects a named photo option before a fresh quote and expl
   expect(mock.generateHappyWan.mock.calls[0][0].quote_hash).toBe('quote-photo')
 })
 
-function openTextDraft() {
-  render(<HappyWanForm model="happywan" credits={20} />)
+function openTextDraft(model: 'happywan' | 'happywan_prime' = 'happywan') {
+  render(<HappyWanForm model={model} credits={20} />)
   fireEvent.click(screen.getByRole('button', { name: 'PRO' }))
   fireEvent.click(screen.getByRole('button', { name: 'По тексту' }))
   const prompt = screen.getByLabelText('Что должно происходить?')
@@ -125,13 +125,13 @@ test('price refresh after server rejects stale quote never sends at the newer pr
   expect(mock.generateHappyWan.mock.calls[1][0].quote_hash).toBe('new')
 })
 
-test('an uncertain result with an internal id uses read-only status without a second launch', async () => {
+test.each(['happywan', 'happywan_prime'] as const)('an uncertain result with an internal id uses read-only status without a second launch (%s)', async model => {
   mock.quoteHappyWan.mockResolvedValue(exampleQuote(3, 'quoted'))
   mock.generateHappyWan.mockResolvedValue({
-    ok: true, status: 'unknown', model: 'happywan', internal_task_id: 'unconfirmed', reserve_cost: 3,
+    ok: true, status: 'unknown', model, internal_task_id: 'unconfirmed', reserve_cost: 3,
   })
   mock.fetchHappyWanStatus.mockResolvedValueOnce({ ok: true, internal_task_id: 'unconfirmed', status: 'accepted' })
-  openTextDraft()
+  openTextDraft(model)
   await screen.findByText('Стоимость: 3 🍌')
   const launch = screen.getByRole('button', { name: 'Создать видео' })
   fireEvent.click(launch)
@@ -142,10 +142,10 @@ test('an uncertain result with an internal id uses read-only status without a se
   expect(mock.fetchHappyWanStatus).toHaveBeenCalledWith('unconfirmed')
 })
 
-test('a lost submit response without task id never re-posts generation', async () => {
+test.each(['happywan', 'happywan_prime'] as const)('a lost submit response without task id never re-posts generation (%s)', async model => {
   mock.quoteHappyWan.mockResolvedValue(exampleQuote(3, 'quoted'))
   mock.generateHappyWan.mockRejectedValue(new Error('Lost network response'))
-  openTextDraft()
+  openTextDraft(model)
   await screen.findByText('Стоимость: 3 🍌')
   fireEvent.click(screen.getByRole('button', { name: 'Создать видео' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Проверьте историю')
