@@ -204,12 +204,15 @@ def _apply_trend_photo_options(plan, fields):
         slots = assign_catalog_image_slots(plan['slots'], fields)
     except ValueError as exc:
         raise Wan3PrimeValidationError(str(exc), status=409) from exc
-    if sum(slot['binding'] == 'choice' for slot in slots) != len(fields):
+    if sum(slot['binding'] == 'choice' for slot in slots) != sum(bool(field.get('image_choices')) for field in fields):
         raise Wan3PrimeValidationError('Отметьте фото с вариантами как заменяемые в тренде', status=409)
     digest = hashlib.sha256(_json(fields).encode()).hexdigest()
     return {**plan, 'slots': slots, 'source_hash': plan['hash'], 'personalization_hash': digest,
             'hash': hashlib.sha256(f"{plan['hash']}:{digest}".encode()).hexdigest(),
-            'personalization_fields': [{**field, 'allow_custom_image': True} for field in fields]}
+            'personalization_fields': [
+                {**field, 'allow_custom_image': True} if field.get('image_choices') else field
+                for field in fields
+            ]}
 
 
 async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
@@ -234,7 +237,7 @@ async def get_trend_plan(actor, trend_id: int) -> dict[str, Any]:
             choice_identity,
         )
 
-        identities = {choice_identity(option['image_url']) for field in fields for option in field['image_choices']}
+        identities = {choice_identity(option['image_url']) for field in fields for option in field.get('image_choices') or ()}
         if not await all_choices_still_published(identities):
             raise Wan3PrimeValidationError('Варианты публикации изменились. Откройте её заново', status=409)
     return _apply_trend_photo_options(plan, fields)
@@ -322,15 +325,29 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
         if raw_photo_options is not None and (model not in {'happywan', 'happywan_prime'}
                 or recipe['scenario'] not in {'reference', 'edit'}):
             raise Wan3PrimeValidationError('Варианты фото доступны для HappyWan в режиме референсов или редактирования.')
+        raw_scalar_fields = settings.get('user_fields', [])
+        if raw_scalar_fields is None:
+            raw_scalar_fields = []
+        if not isinstance(raw_scalar_fields, list) or any(
+            not isinstance(field, dict) or 'image_choices' in field or 'image_slot_index' in field
+            or field.get('allow_custom_image') for field in raw_scalar_fields
+        ):
+            raise Wan3PrimeValidationError('Некорректные текстовые или числовые параметры тренда.')
+        if raw_photo_options is not None and (
+            not isinstance(raw_photo_options, list) or not raw_photo_options
+            or any(not isinstance(field, dict) or not field.get('image_choices') for field in raw_photo_options)
+        ):
+            raise Wan3PrimeValidationError('Выберите заменяемое фото и добавьте варианты.')
+        raw_fields = [*(raw_photo_options or []), *raw_scalar_fields]
         keys = set(replacement_keys)
         slots = [{**slot, 'binding': 'upload' if slot['key'] in keys else 'fixed'} for slot in source_slots(recipe)]
         revision = {'manual_version': 1, 'owner': actor.user_id, 'recipe': recipe, 'slots': slots,
                     'title': title.strip(), 'description': description.strip(), 'preview_url': preview_url,
                     'preview_type': preview_type}
-        if raw_photo_options is not None:
+        if raw_fields:
             from bot.services.happywan_repeat_choices import manual_trend_fields
 
-            fields = manual_trend_fields(raw_photo_options, prompt=prompt, trend_id=1)
+            fields = manual_trend_fields(raw_fields, prompt=prompt, trend_id=1)
             _apply_trend_photo_options({'slots': slots, 'hash': 'draft'}, fields)
             # Use canonical validated fields so a replay keeps the same key.
             revision['photo_options'] = fields
@@ -359,10 +376,10 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
             (trend_id, source_task_id, owner_id, owner_telegram_id, recipe_json, slots_json, publication_key)
             VALUES (?, '', ?, ?, ?, ?, ?)''',
             (trend_id, actor.user_id, actor.telegram_id, _json(recipe), _json(slots), publication_key))
-        if raw_photo_options is not None:
+        if raw_fields:
             from bot.services.happywan_repeat_choices import attach_trend_choices
 
-            fields = manual_trend_fields(raw_photo_options, prompt=prompt, trend_id=trend_id)
+            fields = manual_trend_fields(raw_fields, prompt=prompt, trend_id=trend_id)
             await attach_trend_choices(db, trend_id=trend_id, owner_telegram_id=actor.telegram_id, fields=fields)
             await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json = ? WHERE trend_id = ?",
                              (_json({**recipe, '_manual_photo_options': fields}), trend_id))

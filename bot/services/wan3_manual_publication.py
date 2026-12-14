@@ -21,7 +21,7 @@ def manual_publication_input(model, prompt, settings):
     if (not isinstance(raw.get('prompt'), str) or not isinstance(prompt, str) or not prompt.strip()
             or raw['prompt'].strip() != prompt.strip()):
         raise Wan3PrimeValidationError('Текст рецепта не совпадает с промптом тренда.')
-    if settings.get('user_fields'):
+    if settings.get('user_fields') and model not in {'happywan', 'happywan_prime'}:
         raise Wan3PrimeValidationError('Поля подстановки пока не поддерживаются в трендах Wan. Удалите их перед публикацией.')
     required = {'scenario', 'resolution', 'aspect_ratio', 'duration', 'audio', 'nsfw_checker'}
     if not required <= raw.keys():

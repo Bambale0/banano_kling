@@ -207,8 +207,10 @@ export function TrendsTab() {
     : null
   const captureWanDraft = useCallback((draft: Wan3TrendDraft) => setWanDraft(draft), [])
   const validWanDraft = isWanUpload && wanDraft?.recipe.model === model ? wanDraft : null
-  const happyWanOptionsAvailable = isWanUpload && isHappyWanModel(model)
+  const happyWanScalarFieldsAvailable = isWanUpload && isHappyWanModel(model)
+  const happyWanOptionsAvailable = happyWanScalarFieldsAvailable
     && (validWanDraft?.recipe.scenario === 'reference' || validWanDraft?.recipe.scenario === 'edit')
+  const scalarFieldLimit = Math.max(0, 6 - (happyWanOptionsAvailable ? happyWanFields.length : 0))
   useEffect(() => {
     if (!happyWanOptionsAvailable) setBusyHappyWanFields(old => old.size ? new Set() : old)
   }, [happyWanOptionsAvailable])
@@ -222,7 +224,8 @@ export function TrendsTab() {
     wan3_recipe: { ...validWanDraft.recipe, prompt: validWanDraft.recipe.prompt.trim() },
     wan3_replacement_keys: validWanDraft.replacementKeys,
     ...(happyWanOptionsAvailable && happyWanFields.length ? { happywan_repeat_fields: happyWanFields } : {}),
-  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields])
+    ...(happyWanScalarFieldsAvailable && userFields.length ? { user_fields: userFields } : {}),
+  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields, happyWanScalarFieldsAvailable, userFields])
   const wanSettingsIssue = useMemo(() => wanGenerationSettings && new Blob([JSON.stringify(wanGenerationSettings)]).size > 64_000
     ? 'Рецепт Wan превышает 64 000 байт. Сократите инструкцию или число материалов; текст не обрезается.' : null, [wanGenerationSettings])
   const wanPublicationIssue = wanMetadataIssue || wanSettingsIssue
@@ -588,7 +591,7 @@ export function TrendsTab() {
     const field = normalizedAdminField(label)
     if (!field.key) return
     setUserFields((current) => {
-      if (current.length >= 6 || current.some((item) => item.key.toLowerCase() === field.key.toLowerCase())) return current
+      if (current.length >= scalarFieldLimit || current.some((item) => item.key.toLowerCase() === field.key.toLowerCase())) return current
       return [...current, field]
     })
     setCustomFieldName('')
@@ -611,6 +614,12 @@ export function TrendsTab() {
     }
     if (happyWanFieldsInvalid) {
       setError('Укажите название, выберите разное заменяемое фото для каждой группы и добавьте варианты.')
+      return
+    }
+    if (happyWanScalarFieldsAvailable && (
+      userFields.length > scalarFieldLimit || userFields.some(field => !field.key.trim() || !field.original_value?.trim())
+    )) {
+      setError('Укажите исходное значение каждого поля. Всего можно добавить не больше 6 параметров, включая варианты фото.')
       return
     }
     const hiddenPrompt = isWanUpload ? validWanDraft!.recipe.prompt.trim() : promptText.trim()
@@ -1164,7 +1173,7 @@ export function TrendsTab() {
               <Wan3TrendDraftEditor key={model} model={curatedVideoModel!} disabled={submitting} onChange={captureWanDraft} />
               {happyWanOptionsAvailable && <TrendPhotoChoiceEditor
                 modelLabel="HappyWan" slotLabelOffset={1} privatePreview keyPrefix="photo_option_"
-                slots={happyWanPhotoSlots} fields={happyWanFields} disabled={submitting}
+                slots={happyWanPhotoSlots} fields={happyWanFields} maxFields={Math.max(0, 6 - userFields.length)} disabled={submitting}
                 onChange={setHappyWanFields} onBusyChange={(key, busy) => setBusyHappyWanFields(old => {
                   const next = new Set(old)
                   if (busy) next.add(key); else next.delete(key)
@@ -1314,7 +1323,7 @@ export function TrendsTab() {
               return next
             })} />}
 
-          {model !== 'genjutsu' && !isWanUpload && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
+          {model !== 'genjutsu' && (!isWanUpload || happyWanScalarFieldsAvailable) && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
             <div>
               <p className="text-xs font-semibold text-foreground">Поля шаблона</p>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
@@ -1329,7 +1338,7 @@ export function TrendsTab() {
                   <button
                     key={preset}
                     type="button"
-                    disabled={active || userFields.length >= 6}
+                    disabled={submitting || active || userFields.length >= scalarFieldLimit}
                     onClick={() => addUserField(preset)}
                     className="rounded-full border border-border/60 bg-background/55 px-3 py-1.5 text-[11px] text-foreground transition hover:border-gold/40 disabled:cursor-default disabled:opacity-40"
                   >
@@ -1356,7 +1365,7 @@ export function TrendsTab() {
                 type="button"
                 size="sm"
                 variant="secondary"
-                disabled={!customFieldName.trim() || userFields.length >= 6}
+                disabled={submitting || !customFieldName.trim() || userFields.length >= scalarFieldLimit}
                 onClick={() => addUserField(customFieldName)}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -1376,6 +1385,7 @@ export function TrendsTab() {
                     <button
                       type="button"
                       onClick={() => removeUserField(field.key)}
+                      disabled={submitting}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-secondary/40 text-muted-foreground hover:text-destructive"
                       aria-label={`Удалить поле ${field.label}`}
                     >
@@ -1383,11 +1393,23 @@ export function TrendsTab() {
                     </button>
                     </div>
                     <label className="block space-y-1 text-xs text-muted-foreground">
-                      <span>Исходное значение в скрытом промпте (необязательно)</span>
+                      <span>Тип поля</span>
+                      <select aria-label={'Тип поля ' + field.label} value={field.type} disabled={submitting}
+                        onChange={event => setUserFields(current => current.map(item => item.key === field.key
+                          ? { ...item, type: event.target.value as TrendUserField['type'] } : item))}
+                        className="h-10 w-full rounded-lg border border-border/60 bg-background/55 px-3 text-sm text-foreground">
+                        <option value="text">Текст</option>
+                        <option value="number">Число</option>
+                        <option value="date">Дата</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1 text-xs text-muted-foreground">
+                      <span>Исходное значение в скрытом промпте{happyWanScalarFieldsAvailable ? ' (обязательно)' : ' (необязательно)'}</span>
                       <input
                         aria-label={'Исходное значение для ' + field.label}
                         value={field.original_value || ''}
                         maxLength={160}
+                        disabled={submitting}
                         onChange={(event) => setUserFields((current) => current.map((item) =>
                           item.key === field.key ? { ...item, original_value: event.target.value } : item,
                         ))}

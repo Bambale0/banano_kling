@@ -11,7 +11,7 @@ export function trendPhotoChoicesValid(fields: TrendUserField[], slots: number[]
     fields.filter(other => other.image_slot_index === field.image_slot_index).length === 1)
 }
 
-export function TrendPhotoChoiceEditor({ slots, fields, onChange, onBusyChange, disabled, modelLabel, slotLabelOffset = 0, privatePreview = false, keyPrefix }: {
+export function TrendPhotoChoiceEditor({ slots, fields, onChange, onBusyChange, disabled, modelLabel, slotLabelOffset = 0, privatePreview = false, keyPrefix, maxFields = 6 }: {
   slots: number[]
   fields: TrendUserField[]
   onChange: Dispatch<SetStateAction<TrendUserField[]>>
@@ -21,6 +21,7 @@ export function TrendPhotoChoiceEditor({ slots, fields, onChange, onBusyChange, 
   slotLabelOffset?: number
   privatePreview?: boolean
   keyPrefix: string
+  maxFields?: number
 }) {
   const nextId = useRef(0)
   const update = (key: string, patch: Partial<TrendUserField>) =>
@@ -44,13 +45,13 @@ export function TrendPhotoChoiceEditor({ slots, fields, onChange, onBusyChange, 
         onChange(current => current.filter(other => other.key !== field.key))
       }}>Удалить параметр</button>
     </fieldset>)}
-    <button type="button" className="rounded border border-border px-3 py-2 text-xs" disabled={disabled || fields.length >= 6 || !slots.some(index => !fields.some(field => field.image_slot_index === index))}
+    <button type="button" className="rounded border border-border px-3 py-2 text-xs" disabled={disabled || fields.length >= maxFields || !slots.some(index => !fields.some(field => field.image_slot_index === index))}
       onClick={() => {
         const index = slots.find(value => !fields.some(field => field.image_slot_index === value))
         if (index !== undefined) {
           let key: string
           do { key = keyPrefix + (++nextId.current) } while (fields.some(field => field.key === key))
-          onChange(current => current.some(field => field.image_slot_index === index) ? current : [...current, { key, label: current.length ? 'Предмет ' + (current.length + 1) : 'Одежда', type: 'text', image_slot_index: index, required: true, allow_custom_image: true, ...(privatePreview ? { max_length: 80 } : {}) }])
+          onChange(current => current.length >= maxFields || current.some(field => field.image_slot_index === index) ? current : [...current, { key, label: current.length ? 'Предмет ' + (current.length + 1) : 'Одежда', type: 'text', image_slot_index: index, required: true, allow_custom_image: true, ...(privatePreview ? { max_length: 80 } : {}) }])
         }
       }}>Добавить параметр</button>
   </section>

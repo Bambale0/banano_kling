@@ -128,11 +128,13 @@ def _normalize_configured_fields(raw_fields: Any) -> list[dict[str, Any]]:
         original_value = str(original_value_raw or "").strip()
         if len(original_value) > MAX_FIELD_VALUE_LENGTH:
             raise TrendUserFieldsError("Исходное значение поля слишком длинное")
+        explicit_type = raw_field.get("type")
+        field_type = explicit_type if explicit_type in ("text", "number", "date") else infer_field_type(label)
         normalized.append(
             {
                 "key": key,
                 "label": label,
-                "type": infer_field_type(label),
+                "type": field_type,
                 "required": True,
                 "max_length": MAX_FIELD_VALUE_LENGTH,
                 **({"original_value": original_value} if original_value else {}),
@@ -224,6 +226,22 @@ def _validated_field_value(spec: TrendUserFieldSpec, raw_value: str) -> str:
             f"Поле «{spec.label}» должно быть короче {spec.max_length + 1} символов"
         )
     return value
+
+
+def validate_trend_field_value(field: Mapping[str, Any], raw_value: Any) -> str:
+    """Validate one public scalar field without needing its private prompt binding."""
+    key = str(field["key"])
+    value = clean_submitted_user_values({key: raw_value})[key]
+    return _validated_field_value(
+        TrendUserFieldSpec(
+            key=key,
+            label=str(field["label"]),
+            field_type=str(field.get("type") or infer_field_type(str(field["label"]))),
+            required=bool(field.get("required", True)),
+            max_length=MAX_FIELD_VALUE_LENGTH,
+        ),
+        value,
+    )
 
 
 # Only a server-private recipe may carry the author's original text. The Mini App

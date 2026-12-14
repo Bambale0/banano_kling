@@ -23,6 +23,7 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
+from bot.repeat_personalization import validate_repeat_scalar_value
 from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH
 from bot.services.prompt_fragment_coalescer import (
     PROMPT_FRAGMENT_LONG_QUIET_SECONDS,
@@ -118,6 +119,7 @@ class Wan3PrimeDraft:
     repeat_plan_hash: str | None = None
     repeat_replacements: dict[str, str] = field(default_factory=dict)
     repeat_slots: list[dict[str, Any]] = field(default_factory=list)
+    # Historical FSM key: holds the public repeat fields, including scalars.
     repeat_photo_fields: list[dict[str, Any]] = field(default_factory=list)
     repeat_user_values: dict[str, str] = field(default_factory=dict)
     model: str = "wan_3_prime"
@@ -296,8 +298,12 @@ def validate_wan3_draft(draft: Wan3PrimeDraft) -> None:
         required = {slot["key"] for slot in draft.repeat_slots if slot["binding"] == "upload"}
         if not draft.repeat_plan_hash or set(draft.repeat_replacements) != required or any(not value for value in draft.repeat_replacements.values()):
             raise ValueError("Загрузите свои материалы для каждого заменяемого места")
-        if any(not draft.repeat_user_values.get(field["key"]) for field in draft.repeat_photo_fields):
+        if any(field.get("image_choices") and not draft.repeat_user_values.get(field["key"])
+               for field in draft.repeat_photo_fields):
             raise ValueError("Выберите фото для каждого варианта повтора")
+        for field in draft.repeat_photo_fields:
+            if not field.get("image_choices"):
+                validate_repeat_scalar_value(field, draft.repeat_user_values.get(field["key"]))
         if draft.duration not in _wan3_durations(draft) or (draft.seed is not None and not 0 <= int(draft.seed) <= Wan3PrimeService.MAX_SEED):
             raise ValueError("Проверьте длительность и Seed")
         return
@@ -511,13 +517,20 @@ def remove_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
     return _keyboard(rows)
 
 
+def _repeat_field_title(group: dict[str, Any]) -> str:
+    return f"Фото {group['index'] + 1} · {group['label']}" if group.get("image_choices") else str(group["label"])
+
+
 def _repeat_photo_lines(draft: Wan3PrimeDraft) -> list[str]:
     lines = []
     for group in draft.repeat_photo_fields:
         value = draft.repeat_user_values.get(group["key"], "")
-        active = next((item["label"] for item in group["image_choices"] if item["id"] == value), None)
-        choice = active or ("своё фото" if value.startswith("upload:") else "выберите фото")
-        lines.append(f"Фото {group['index'] + 1} · {group['label']}: {choice}")
+        if group.get("image_choices"):
+            active = next((item["label"] for item in group["image_choices"] if item["id"] == value), None)
+            choice = active or ("своё фото" if value.startswith("upload:") else "выберите фото")
+        else:
+            choice = value or "введите значение"
+        lines.append(f"{_repeat_field_title(group)}: {choice}")
     return lines
 
 
@@ -620,7 +633,8 @@ async def _show_dashboard(
                 elif error:
                     draft.happywan_repeat_offer = {"label": error}
     await state.set_state(Wan3PrimeStates.dashboard)
-    await state.update_data(**draft_to_state(draft), v_model=draft.model)
+    await state.update_data(**draft_to_state(draft), v_model=draft.model,
+                            wan3_repeat_photo_index=None, wan3_repeat_slot_key="")
     text = dashboard_text(draft)
     from aiogram.exceptions import TelegramBadRequest
 
@@ -1492,7 +1506,7 @@ def _photo_choice_token(draft: Wan3PrimeDraft) -> str:
 def _repeat_photo_buttons(draft: Wan3PrimeDraft) -> list[list[tuple[str, str]]]:
     token = _photo_choice_token(draft)
     return [
-        [(f"{'✅' if draft.repeat_user_values.get(group['key']) else '➕'} Фото {group['index'] + 1} · {group['label']}",
+        [(f"{'✅' if draft.repeat_user_values.get(group['key']) else '➕'} {_repeat_field_title(group)}",
           f"hw_repeat_photo:{token}:{index}:open")]
         for index, group in enumerate(draft.repeat_photo_fields)
     ]
@@ -1509,6 +1523,32 @@ async def choose_wan3_repeat_photo(callback: types.CallbackQuery, state: FSMCont
             raise ValueError
         group = draft.repeat_photo_fields[index]
         prefix = f"hw_repeat_photo:{token}:{index}:"
+        if not group.get("image_choices"):
+            choices = group.get("choices") or []
+            if action == "open" and choices:
+                await state.set_state(Wan3PrimeStates.dashboard)
+                await state.update_data(wan3_repeat_photo_index=None, wan3_repeat_slot_key="")
+                rows = [[(value, prefix + str(pos))] for pos, value in enumerate(choices)]
+                rows.append([("Назад", "wan3_dashboard")])
+                await callback.message.edit_text(
+                    f"Выберите значение для «{group['label']}».", reply_markup=_keyboard(rows), parse_mode=None,
+                )
+            elif action == "open":
+                await state.update_data(wan3_repeat_slot_key="", wan3_repeat_photo_index=index)
+                await state.set_state(Wan3PrimeStates.waiting_repeat_input)
+                expected = "число" if group.get("type") == "number" else "значение"
+                await callback.message.edit_text(
+                    f"Отправьте {expected} для «{group['label']}».",
+                    reply_markup=_keyboard([[("Назад", "wan3_dashboard")]]), parse_mode=None,
+                )
+            elif action.isascii() and action.isdigit() and choices:
+                draft.repeat_user_values[group["key"]] = validate_repeat_scalar_value(group, choices[int(action)])
+                invalidate_quote(draft)
+                await _show_dashboard(callback.message, state, draft)
+            else:
+                raise ValueError
+            await callback.answer()
+            return
         if action == "open":
             await state.set_state(Wan3PrimeStates.dashboard)
             await state.update_data(wan3_repeat_photo_index=None)
@@ -1563,6 +1603,13 @@ def _draft_from_repeat_plan(plan: dict, own_request: dict | None = None) -> Wan3
                     "allow_custom_image": group.get("allow_custom_image") is True,
                     "image_choices": [{"id": item["id"], "label": item["label"]} for item in group["image_choices"]],
                 })
+        if draft.trend_id:
+            for field in plan.get("repeat_user_fields") or []:
+                if not field.get("image_choices"):
+                    draft.repeat_photo_fields.append({
+                        "key": field["key"], "label": field["label"], "type": field.get("type", "text"),
+                        "required": field.get("required", True), "choices": list(field.get("choices") or []),
+                    })
         saved = (own_request or {}).get("repeat_user_values")
         if isinstance(saved, dict):
             draft.repeat_user_values = {group["key"]: saved[group["key"]] for group in draft.repeat_photo_fields
@@ -1604,10 +1651,20 @@ async def receive_wan3_repeat_slot(message: types.Message, state: FSMContext):
     draft = draft_from_state(data)
     index = data.get("wan3_repeat_photo_index")
     if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(draft.repeat_photo_fields):
+        group = draft.repeat_photo_fields[index]
+        if not group.get("image_choices"):
+            try:
+                value = validate_repeat_scalar_value(group, getattr(message, "text", None))
+            except ValueError as exc:
+                await message.answer(str(exc), parse_mode=None)
+                return
+            draft.repeat_user_values[group["key"]] = value
+            invalidate_quote(draft)
+            await _show_dashboard(message, state, draft)
+            return
         from bot.handlers.generation import _save_reference_image_from_message
         from bot.services.media_input_utils import reference_upload_owner_telegram_id
 
-        group = draft.repeat_photo_fields[index]
         if not group["allow_custom_image"]:
             await _show_dashboard(message, state, draft)
             return
