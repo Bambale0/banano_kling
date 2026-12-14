@@ -6838,7 +6838,11 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
         from .trend_task_privacy import sanitize_task_api_payload
 
         payload = await sanitize_task_api_payload({"ok": True, "task": detail})
-        return web.json_response(payload)
+        from bot.services.original_download import studio_video_download
+
+        if download := studio_video_download(payload["task"]):
+            payload["task"]["video_download"] = download
+        return web.json_response(payload, headers={"Cache-Control": "private, no-store"})
     except Exception as e:
         return _miniapp_error_response(e, log_message="Mini App task detail failed")
 
