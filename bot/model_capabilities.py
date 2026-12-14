@@ -281,6 +281,26 @@ def require_video_capability(model: str | None) -> VideoModelCapability:
     return capability
 
 
+def video_catalog_options(
+    model: str, *, preferred_ratios: tuple[str, ...] = (),
+) -> dict[str, list[int] | list[str] | int]:
+    """Project technical options only; never grant model or paid-route access.
+
+    Use only for catalog entries whose product limits match the registry.
+    Presentation order can differ without changing legacy normalization.
+    """
+    capability = require_video_capability(model)
+    ratios = [ratio for ratio in preferred_ratios if ratio in capability.aspect_ratios]
+    ratios.extend(ratio for ratio in capability.aspect_ratios if ratio not in ratios)
+    return {
+        "durations": list(capability.durations),
+        "ratios": ratios,
+        "max_image_references": capability.max_reference_images,
+        "max_video_references": capability.max_reference_videos,
+        "max_audio_references": capability.max_reference_audio,
+    }
+
+
 def video_model_keys() -> tuple[str, ...]:
     return tuple(VIDEO_MODEL_CAPABILITIES)
 

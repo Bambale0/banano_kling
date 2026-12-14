@@ -26,6 +26,7 @@ from bot.config import config
 from bot.creator_tariff import VideoQuote, quote_video_for_actor
 from bot.kling4_api import catalog_entry as kling4_catalog_entry
 from bot.kling4_tariff import kling4_public_enabled
+from bot.model_capabilities import video_catalog_options
 from bot.payment_platform_policy import vk_payment_provider_denied
 from bot.services.generation_origin import (
     generation_origin_from_context,
@@ -920,44 +921,32 @@ VIDEO_MODELS = (
         "id": "seedance_2",
         "label": "Bytedance Seedance 2.0",
         "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
-        "durations": [5, 10, 15],
-        "ratios": ["16:9", "9:16", "1:1"],
+        **video_catalog_options("seedance_2"),
         "supports": ["text", "imgtxt", "video"],
-        "max_image_references": 9,
-        "max_video_references": 3,
-        "max_audio_references": get_max_audio_references("seedance_2"),
     },
     {
         "id": "wan_3_prime",
         "label": "Wan 3.0 Video Prime",
         "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
-        "durations": [-1] + list(range(2, 31)),
-        "ratios": ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        **video_catalog_options("wan_3_prime"),
         "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
         "wan_resolutions": ["480P", "720P", "1080P"],
         "supports_seed": True,
         "supports_wan_audio": True,
         "supports_nsfw_checker": True,
         "requires_quality_pricing": True,
-        "max_image_references": 10,
-        "max_video_references": 5,
-        "max_audio_references": get_max_audio_references("wan_3_prime"),
     },
     {
         "id": "wan_3",
         "label": "Wan 3.0 Video",
         "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
-        "durations": [-1] + list(range(2, 31)),
-        "ratios": ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        **video_catalog_options("wan_3"),
         "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
         "wan_resolutions": ["480P", "720P", "1080P"],
         "supports_seed": True,
         "supports_wan_audio": True,
         "supports_nsfw_checker": True,
         "requires_quality_pricing": True,
-        "max_image_references": 10,
-        "max_video_references": 5,
-        "max_audio_references": get_max_audio_references("wan_3"),
     },
     {
         "id": "gemini_omni",

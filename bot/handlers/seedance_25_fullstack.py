@@ -315,21 +315,19 @@ async def _validate_seedance_sources(
 
 
 def _seedance25_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
-    from bot.model_capabilities import require_video_capability
+    from bot.model_capabilities import require_video_capability, video_catalog_options
 
     capability = require_video_capability(MODEL_KEY)
     durations = list(capability.durations)
-    # Catalog presentation order differs from legacy normalization order.
-    preferred_ratios = ("16:9", "adaptive", "9:16")
-    ratios = [ratio for ratio in preferred_ratios if ratio in capability.aspect_ratios]
-    ratios.extend(ratio for ratio in capability.aspect_ratios if ratio not in preferred_ratios)
+    options = video_catalog_options(
+        MODEL_KEY, preferred_ratios=("16:9", "adaptive", "9:16"),
+    )
     quality_costs = preset_manager.get_video_quality_costs(MODEL_KEY)
     metadata = {
         "id": MODEL_KEY,
         "label": "🧪 Seedance 2.5 (admin)",
         "description": "Полный admin-preview Bytedance: first/last frame, мультимодальные фото/видео/аудио референсы, audio generation и web search",
-        "durations": durations,
-        "ratios": ratios,
+        **options,
         "supports": ["text", "imgtxt", "video"],
         "costs": {
             str(duration): preset_manager.get_video_cost_with_quality(
@@ -349,9 +347,6 @@ def _seedance25_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
         "supports_nsfw_checker": capability.supports_nsfw_checker,
         "supports_auto_duration": capability.supports_auto_duration,
         "camera_control_via_prompt": capability.camera_control_via_prompt,
-        "max_image_references": capability.max_reference_images,
-        "max_video_references": capability.max_reference_videos,
-        "max_audio_references": capability.max_reference_audio,
         "admin_only": True,
     }
 
