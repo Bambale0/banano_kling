@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "scope": "Focused historical HappyWan repeat balance top-up browser evidence; records one controlled UI scenario and does not establish full user-journey parity or complete matrix coverage.",
+  "source_baseline_sha": "973b3d0933363e2f3981ee1945adec0044252b7a",
+  "coverage_complete": false,
+  "source_blobs": {
+    "frontend/miniapp-v0/e2e/wan3-prime.mjs": "5eb454bd5b8c57ac0549eb4fe195bedda36559e2",
+    "frontend/miniapp-v0/components/forms/happywan-form.tsx": "c67c60e2d4ab33656ae90c1fb5db0f6eafa1d6e5",
+    "frontend/miniapp-v0/__tests__/happywan-repeat.test.tsx": "a0fe3793a89aacf8164422f6e82d9d4e7ba0c8d6"
+  },
+  "browser_evidence": [
+    {
+      "model": "happywan",
+      "scenario": "repeat_topup",
+      "surface": "miniapp_browser_e2e",
+      "role": "user",
+      "feature": "repeat.offer_balance_topup_after_server_quote",
+      "expected": "supported",
+      "command_id": "critical-flows",
+      "observation": "HappyWan repeat opens top-up only by choice and preserves uploaded references",
+      "evidence_scope": "Playwright scenario starts a HappyWan trend repeat with insufficient credits, confirms the existing top-up offer appears after quote, requires explicit package selection to open the balance panel, returns to the repeat with uploaded reference intact, and makes no generation request before the user submits Create video. The E2E fixture does not make a real payment or provider call.",
+      "execution": {
+        "checkout_sha": "973b3d0933363e2f3981ee1945adec0044252b7a",
+        "run_id": 49232411195,
+        "job_id": 151463612499,
+        "browser_evidence_artifact_id": 16727292208,
+        "browser_evidence_artifact_sha256": "c59689dd397a5146392b67eeb19de71bd3977ac471cf0c6ffe17b0edc1db44b5",
+        "outcome": "passed",
+        "workflow_log_url": "https://github.com/Bambale0/banano_kling/actions/runs/49232411195/job/151463612499"
+      },
+      "baseline_verification": "UNKNOWN"
+    }
+  ],
+  "limitations": [
+    "This browser sub-scenario is one observation inside the critical-flows command; the artifact records command-level exit status while the job log records the scenario-level PASS line.",
+    "The modified Jest test file is included only as source context: the protected Mini App browser workflow does not execute this Jest file, so no passing Jest claim is made.",
+    "This evidence file is not added to the indexed backend pytest nodes or their historical row counts."
+  ],
+  "historical_evidence": []
+}

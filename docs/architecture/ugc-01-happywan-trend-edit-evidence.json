@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "scope": "Focused historical HappyWan admin trend-edit API evidence; does not establish full user-journey parity or complete matrix coverage.",
+  "source_baseline_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8b",
+  "coverage_complete": false,
+  "source_blobs": {
+    "tests/test_trend_admin_content.py": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20"
+  },
+  "historical_evidence": [
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.edit_private_recipe",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_edit_changes_private_recipe_only",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture verifies private recipe edit/readback, retained references and publication key, public prompt sanitization, redacted audit state and stale-revision rejection. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.reject_invalid_private_recipe_edit",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[No slot in {{place}}]",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture rejects invalid slot/template/length input and leaves the saved trend unchanged. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.reject_invalid_private_recipe_edit",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[Run with @Image2 in {{place}}]",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture rejects invalid slot/template/length input and leaves the saved trend unchanged. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.reject_invalid_private_recipe_edit",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[Run with @Image1 in {{where}}]",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture rejects invalid slot/template/length input and leaves the saved trend unchanged. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.reject_invalid_private_recipe_edit",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[text3]",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture rejects invalid slot/template/length input and leaves the saved trend unchanged. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    },
+    {
+      "model": "happywan",
+      "scenario": "trend_edit",
+      "surface": "miniapp_admin_api",
+      "role": "admin",
+      "feature": "trend.admin.edit_and_audit_rollback_together",
+      "expected": "supported",
+      "node_id": "tests/test_trend_admin_content.py::test_happywan_private_and_public_roll_back_together",
+      "source_blob": "71d2fb6aa31c04a6dca2a3ede2782680540b9e20",
+      "evidence_scope": "Async handler integration fixture injects audit failure and verifies the private recipe and public row roll back together. Synthetic SQLite fixture; no production DB write.",
+      "execution": {
+        "checkout_sha": "0897b233c5cec31c74e1ea64fa9138a925ec9a8",
+        "pr_head": "791a8eadc5f2560828cb22478bb6ab3edd9406e2",
+        "run_id": 49170416230,
+        "job_id": 151259854230,
+        "outcome": "passed"
+      },
+      "baseline_verification": "UNKNOWN"
+    }
+  ],
+  "limitations": [
+    "The protected backend job executed all six listed test node IDs on checkout 0897b233c5cec31c74e1ea64fa9138a925ec9a8.",
+    "The protected Mini App browser suite did not execute the trend-content-editor Jest file; no browser-level admin edit journey is claimed.",
+    "The matrix remains incomplete and all model baseline statuses remain UNKNOWN."
+  ]
+}

@@ -1,0 +1,115 @@
+name: Mini App Browser E2E
+
+on:
+  pull_request:
+    branches:
+      - tanyapi
+    paths:
+      - "bot/handlers/miniapp_regression_safety.py"
+      - "bot/handlers/__init__.py"
+      - "frontend/miniapp-v0/**"
+      - "tests/test_miniapp_regression_safety.py"
+      - ".github/workflows/miniapp-e2e.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  browser-e2e:
+    runs-on: ubuntu-24.04
+    # Browser binaries and signed OS libraries are preinstalled at the exact
+    # Playwright version locked by frontend/miniapp-v0/package-lock.json.
+    # Avoid the flaky, slow hosted-runner apt mirror without skipping E2E.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+    defaults:
+      run:
+        working-directory: frontend/miniapp-v0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/miniapp-v0/package-lock.json
+
+      - name: Pin npm CLI with current audit client
+        run: npm install --global npm@12.0.2
+
+      - name: Install locked application and E2E dependencies
+        run: npm ci --no-audit --fund=false
+
+      - name: Verify private security fix and original upstream advisories
+        run: npm run security:picomatch
+
+      - name: Block high-severity dependency vulnerabilities
+        run: npm audit --audit-level=high
+
+      - name: Lint Mini App
+        run: npm run lint
+
+      - name: Build production Mini App
+        run: npm run build
+
+      - name: Verify signed Ubuntu apt mirror fallback fixture
+        run: bash ../../scripts/ci/test-prepare-ubuntu-apt.sh
+
+      - name: Verify Chromium and WebKit runtimes
+        timeout-minutes: 10
+        run: npx playwright install chromium webkit
+
+      - name: Prepare mounted static export
+        run: |
+          rm -rf .e2e-server
+          mkdir -p .e2e-server/mini-app
+          cp -R out/. .e2e-server/mini-app/
+
+      - name: Verify shared-account administrator preview
+        run: node e2e/shared-account-preview.mjs
+
+      - name: Run critical browser and iOS share flows
+        env:
+          ASTRO_QA_SCREENSHOTS: .qa/astro
+          CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
+        run: |
+          npm test -- --runInBand components/christmas-theme.test.tsx components/mini-app-loader.test.tsx
+          mkdir -p .qa/astro
+          node e2e/payment-browser.mjs
+          node e2e/critical-flows.mjs
+          node e2e/repeat-personalization.mjs
+          REPEAT_PERSONALIZATION_E2E_BROWSER=webkit REPEAT_PERSONALIZATION_HAPPYWAN_ONLY=1 node e2e/repeat-personalization.mjs
+          node e2e/trend-share-clipboard.mjs
+          node e2e/trend-category-showcase.mjs
+          node e2e/bot-start-gate.mjs
+          node e2e/bot-start-genjutsu.mjs
+          BOT_WRITE_NATIVE_E2E=1 node e2e/bot-start-media-targets.mjs
+          BOT_WRITE_NATIVE_E2E=1 BOT_WRITE_E2E_BROWSER=webkit node e2e/bot-start-media-targets.mjs
+          BOT_START_E2E_BROWSER=webkit BOT_START_CONSENT_ONLY=1 node e2e/bot-start-gate.mjs
+
+      - name: Upload Astro UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astro-ui-preview
+          path: frontend/miniapp-v0/.qa/astro/*.png
+          if-no-files-found: ignore
+
+      - name: Upload Christmas theme browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-theme-preview
+          path: frontend/miniapp-v0/.qa/christmas/*.png
+          if-no-files-found: ignore
+
+      - name: Capture locked dependency audit report
+        if: always()
+        run: npm audit --json > npm-audit.json || true
+
+      - name: Upload npm audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miniapp-npm-audit
+          path: frontend/miniapp-v0/npm-audit.json
+          if-no-files-found: error

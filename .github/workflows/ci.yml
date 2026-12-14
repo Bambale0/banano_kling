@@ -1,0 +1,611 @@
+name: CI — Tanya TG Bot
+
+on:
+  push:
+    branches: [tanyapi]
+  pull_request:
+    branches: [tanyapi]
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  # A stale job for an older PR revision must not block current required
+  # checks. Keep concurrency and cancellation for reruns of the SAME SHA,
+  # with all required lint, regression, browser and Docker gates unchanged.
+  group: ci-v4-${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+env:
+  BOT_TOKEN: ${{ secrets.BOT_TOKEN || '123456:TEST_TOKEN_FOR_CI_ONLY' }}
+  PYTHONPATH: ${{ github.workspace }}
+
+jobs:
+  lint:
+    name: GitHub runner — Python and deployment validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      passed: ${{ steps.result.outputs.passed }}
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        id: setup_python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Preserve indexed UGC requirements from the exact base
+        id: ugc_baseline
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git show "$BASE_SHA:scripts/ci/ugc_baseline.py" | python -I - "$BASE_SHA" "$GITHUB_SHA"
+
+      - name: Install dependencies
+        id: dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet ruff pytest
+          pip install --quiet -r requirements.txt
+          python -m pip check
+
+      - name: Validate deployment shell scripts
+        id: shell_validation
+        run: |
+          bash -n scripts/deploy_backend_docker.sh
+          bash -n scripts/backup_db.sh
+          bash -n cdn.sh
+
+      - name: Lint changed Python files with Ruff
+        id: ruff
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          BASE_SHA="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          HEAD_SHA="${PR_HEAD_SHA:-$CURRENT_SHA}"
+
+          if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA="${HEAD_SHA}^"
+          fi
+
+          mapfile -t changed_files < <(
+            git diff --name-only --diff-filter=ACMRT "$BASE_SHA" "$HEAD_SHA" -- \
+              'bot/*.py' 'bot/**/*.py' 'scripts/*.py' 'scripts/**/*.py' \
+              'tests/*.py' 'tests/**/*.py'
+          )
+
+          if [ "${#changed_files[@]}" -eq 0 ]; then
+            echo "No changed Python files to lint"
+            exit 0
+          fi
+
+          printf 'Linting changed files:\n%s\n' "${changed_files[*]}"
+          set +e
+          python scripts/ruff_changed_lines.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            "${changed_files[@]}" 2>&1 | tee ruff-output.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          exit "$status"
+
+      - name: Upload Ruff diagnostics
+        if: steps.ruff.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ruff-output-github
+          path: ruff-output.txt
+          if-no-files-found: ignore
+
+      - name: Record GitHub lint result
+        id: result
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SETUP: ${{ steps.setup_python.outcome }}
+          DEPENDENCIES: ${{ steps.dependencies.outcome }}
+          SHELL_VALIDATION: ${{ steps.shell_validation.outcome }}
+          UGC_BASELINE: ${{ steps.ugc_baseline.outcome }}
+          RUFF: ${{ steps.ruff.outcome }}
+        run: |
+          if [ "$CHECKOUT" = success ] \
+            && [ "$SETUP" = success ] \
+            && [ "$DEPENDENCIES" = success ] \
+            && [ "$SHELL_VALIDATION" = success ] \
+            && [ "$UGC_BASELINE" = success ] \
+            && [ "$RUFF" = success ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: GitHub runner — Safe regression suite
+    runs-on: ubuntu-24.04
+    needs: lint
+    if: >-
+      ${{ always() && needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' }}
+    timeout-minutes: 45
+    outputs:
+      evidence_id: ${{ steps.ugc_backend_upload.outputs.artifact-id }}
+      passed: ${{ steps.result.outputs.passed }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: astro_ci
+          POSTGRES_PASSWORD: astro_ci
+          POSTGRES_DB: astro_paid_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U astro_ci -d astro_paid_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        id: setup_python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        id: dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          pip install --quiet pytest pytest-asyncio pytest-mock
+          pip install --quiet -r requirements.txt
+          python -m pip check
+
+      - name: Install verified FFmpeg and FFprobe for media regression
+        timeout-minutes: 8
+        run: bash scripts/ci/install-verified-ffmpeg.sh
+
+      - name: Run full safe regression suite
+        id: full_suite
+        run: |
+          set -o pipefail
+          python -m pytest -p scripts.ci.ugc_pytest_evidence --ugc-evidence ugc-pytest-evidence.json tests/ \
+            --ignore=tests/live \
+            -m "not live_smoke" \
+            -v \
+            --tb=short | tee full-pytest-output.txt
+
+      - name: Run isolated PostgreSQL Astro payment concurrency
+        id: astro_paid_pg
+        env:
+          DATABASE_URL: postgresql://astro_ci:astro_ci@127.0.0.1:5432/astro_paid_ci
+          ASTRO_PAID_PG_TEST: '1'
+          BANANO_SKIP_PROJECT_ENV: '1'
+          BANANO_DISABLE_FILE_LOGGING: '1'
+          BOT_TOKEN: '123456:TEST_TOKEN_FOR_CI_ONLY'
+        run: python scripts/astro_paid_postgres_smoke.py
+
+      - name: Upload UGC pytest execution evidence
+        id: ugc_backend_upload
+        if: always() && (steps.full_suite.outcome == 'success' || steps.full_suite.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ugc-pytest-evidence
+          path: ugc-pytest-evidence.json
+          if-no-files-found: error
+
+      - name: Require all indexed UGC tests to pass on this checkout
+        id: ugc_index
+        run: python -m scripts.ci.ugc_reconciliation "$GITHUB_SHA" ugc-pytest-evidence.json
+
+      - name: Upload full pytest diagnostics
+        if: steps.full_suite.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: full-pytest-output-github
+          path: full-pytest-output.txt
+          if-no-files-found: ignore
+
+      - name: Record GitHub test result
+        id: result
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SETUP: ${{ steps.setup_python.outcome }}
+          DEPENDENCIES: ${{ steps.dependencies.outcome }}
+          TESTS: ${{ steps.full_suite.outcome }}
+          UGC_BACKEND_UPLOAD: ${{ steps.ugc_backend_upload.outcome }}
+          UGC_INDEX: ${{ steps.ugc_index.outcome }}
+          ASTRO_PAID_PG: ${{ steps.astro_paid_pg.outcome }}
+        run: |
+          if [ "$CHECKOUT" = success ] \
+            && [ "$SETUP" = success ] \
+            && [ "$DEPENDENCIES" = success ] \
+            && [ "$TESTS" = success ] \
+            && [ "$UGC_BACKEND_UPLOAD" = success ] \
+            && [ "$UGC_INDEX" = success ] \
+            && [ "$ASTRO_PAID_PG" = success ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  miniapp_e2e:
+    name: GitHub runner — Mini App browser E2E
+    runs-on: ubuntu-24.04
+    # Match the locked frontend Playwright version; browsers and signed OS
+    # libraries are preinstalled, so apt mirror outages cannot block E2E.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+    needs: [lint, test]
+    if: >-
+      ${{
+        always() &&
+        needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' &&
+        needs.test.result == 'success' && needs.test.outputs.passed == 'true'
+      }}
+    timeout-minutes: 35
+    outputs:
+      evidence_id: ${{ steps.ugc_browser_upload.outputs.artifact-id }}
+      passed: ${{ steps.result.outputs.passed }}
+    defaults:
+      run:
+        working-directory: frontend/miniapp-v0
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node 22
+        id: setup_node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/miniapp-v0/package-lock.json
+
+      - name: Pin npm CLI with current audit client
+        run: npm install --global npm@12.0.2
+
+      - name: Install locked Mini App dependencies
+        id: dependencies
+        run: npm ci
+
+      - name: Verify private security fix and original upstream advisories
+        working-directory: frontend/miniapp-v0
+        run: npm run security:picomatch
+
+      - name: Build production Mini App export
+        id: build
+        run: npm run build
+
+      - name: Verify apt mirror fallback fixture
+        run: bash ../../scripts/ci/test-prepare-ubuntu-apt.sh
+
+      - name: Verify matching Chromium and WebKit runtimes
+        id: chromium
+        timeout-minutes: 10
+        run: npx playwright install chromium webkit
+
+      - name: Prepare mounted static export
+        id: prepare
+        run: |
+          rm -rf .e2e-server
+          mkdir -p .e2e-server/mini-app
+          cp -R out/. .e2e-server/mini-app/
+
+      - name: Run critical browser E2E flows
+        id: browser_e2e
+        env:
+          CHRISTMAS_QA_SCREENSHOTS: .qa/christmas
+        run: bash ../../scripts/ci/ugc-browser-evidence.sh
+
+      - name: Upload UGC browser command evidence
+        id: ugc_browser_upload
+        if: always() && (steps.browser_e2e.outcome == 'success' || steps.browser_e2e.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: ugc-browser-evidence
+          path: |
+            frontend/miniapp-v0/ugc-browser-evidence.jsonl
+            frontend/miniapp-v0/ugc-happywan-repeat-jest.json
+          if-no-files-found: error
+
+      - name: Upload Christmas theme browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-theme-preview
+          path: frontend/miniapp-v0/.qa/christmas/*.png
+          if-no-files-found: ignore
+
+      - name: Record Mini App E2E result
+        id: result
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          SETUP: ${{ steps.setup_node.outcome }}
+          DEPENDENCIES: ${{ steps.dependencies.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          CHROMIUM: ${{ steps.chromium.outcome }}
+          PREPARE: ${{ steps.prepare.outcome }}
+          UGC_BROWSER_UPLOAD: ${{ steps.ugc_browser_upload.outcome }}
+          E2E: ${{ steps.browser_e2e.outcome }}
+        run: |
+          if [ "$CHECKOUT" = success ] \
+            && [ "$SETUP" = success ] \
+            && [ "$DEPENDENCIES" = success ] \
+            && [ "$BUILD" = success ] \
+            && [ "$CHROMIUM" = success ] \
+            && [ "$PREPARE" = success ] \
+            && [ "$UGC_BROWSER_UPLOAD" = success ] \
+            && [ "$E2E" = success ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  ugc_evidence:
+    name: Verify indexed tests and browser evidence
+    runs-on: ubuntu-24.04
+    needs: [test, miniapp_e2e]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      BOT_TOKEN: ""
+    steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Require two distinct upload IDs
+        shell: bash
+        env:
+          BACKEND_ID: ${{ needs.test.outputs.evidence_id }}
+          BROWSER_ID: ${{ needs.miniapp_e2e.outputs.evidence_id }}
+        run: |
+          set -euo pipefail
+          [[ "$BACKEND_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BROWSER_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BACKEND_ID" != "$BROWSER_ID" ]]
+
+      - name: Fetch current backend evidence
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test.outputs.evidence_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/ugc/backend
+
+      - name: Fetch current browser evidence
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.miniapp_e2e.outputs.evidence_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/ugc/browser
+
+      - name: Verify both reports against the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 -m scripts.ci.ugc_release_evidence "$GITHUB_SHA" "$RUNNER_TEMP/ugc"
+
+  docker_image:
+    name: GitHub runner — Production Docker image
+    runs-on: ubuntu-24.04
+    needs: [lint, test, miniapp_e2e, ugc_evidence]
+    if: >-
+      ${{
+        always() &&
+        needs.lint.result == 'success' && needs.lint.outputs.passed == 'true' &&
+        needs.test.result == 'success' && needs.test.outputs.passed == 'true' &&
+        needs.miniapp_e2e.result == 'success' && needs.miniapp_e2e.outputs.passed == 'true' &&
+        needs.ugc_evidence.result == 'success'
+      }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      passed: ${{ steps.result.outputs.passed }}
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+
+      - name: Prepare image names
+        id: image
+        shell: bash
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          short_sha="${GITHUB_SHA:0:12}"
+          echo "local=banano-kling-ci:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "repository=ghcr.io/${owner}/banano-kling-bot" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image with GitHub Actions cache
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: ${{ steps.image.outputs.local }}
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.image.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify image filesystem and Python imports
+        id: verify
+        env:
+          LOCAL_IMAGE: ${{ steps.image.outputs.local }}
+        run: |
+          docker run --rm --entrypoint python "$LOCAL_IMAGE" \
+            -m compileall -q /app/bot /app/scripts
+
+          docker run --rm \
+            -e BOT_TOKEN='123456:TEST_TOKEN_FOR_CI_ONLY' \
+            -e BANANO_SKIP_PROJECT_ENV=1 \
+            -e BANANO_LOG_TO_STDOUT=1 \
+            --entrypoint python "$LOCAL_IMAGE" \
+            -c 'import bot.config, bot.database, bot.main, bot.miniapp; print("container imports: ok")'
+
+          docker run --rm --entrypoint ffmpeg "$LOCAL_IMAGE" -version >/dev/null
+          docker run --rm --entrypoint pg_dump "$LOCAL_IMAGE" --version >/dev/null
+          docker run --rm --entrypoint sqlite3 "$LOCAL_IMAGE" --version >/dev/null
+
+      - name: Validate production Compose configuration
+        id: compose
+        env:
+          LOCAL_IMAGE: ${{ steps.image.outputs.local }}
+        run: |
+          trap 'rm -f .env .env.postgres' EXIT
+          cat > .env <<'ENV'
+          BOT_TOKEN=123456:TEST_TOKEN_FOR_CI_ONLY
+          WEBHOOK_HOST=https://example.invalid
+          WEBHOOK_PORT=1888
+          DATABASE_URL=sqlite:////app/data/ci.db
+          REDIS_URL=redis://127.0.0.1:6379/0
+          ENV
+          : > .env.postgres
+          BANANO_IMAGE="$LOCAL_IMAGE" docker compose -f compose.backend.yml config --quiet
+
+      - name: Log in to GitHub Container Registry
+        id: registry_login
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish verified image
+        id: publish
+        if: github.event_name == 'push'
+        env:
+          LOCAL_IMAGE: ${{ steps.image.outputs.local }}
+          IMAGE_REPOSITORY: ${{ steps.image.outputs.repository }}
+          SHA_TAG: ${{ steps.image.outputs.sha_tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          docker tag "$LOCAL_IMAGE" "$IMAGE_REPOSITORY:$SHA_TAG"
+          docker push "$IMAGE_REPOSITORY:$SHA_TAG"
+
+          docker tag "$LOCAL_IMAGE" "$IMAGE_REPOSITORY:$REF_NAME"
+          docker push "$IMAGE_REPOSITORY:$REF_NAME"
+
+          if [ "$REF_NAME" = "tanyapi" ]; then
+            docker tag "$LOCAL_IMAGE" "$IMAGE_REPOSITORY:latest"
+            docker push "$IMAGE_REPOSITORY:latest"
+          fi
+
+      - name: Record GitHub Docker result
+        id: result
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          IMAGE: ${{ steps.image.outcome }}
+          BUILDX: ${{ steps.buildx.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          COMPOSE: ${{ steps.compose.outcome }}
+          LOGIN: ${{ steps.registry_login.outcome }}
+          PUBLISH: ${{ steps.publish.outcome }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          publish_ok=true
+          if [ "$EVENT_NAME" = push ]; then
+            [ "$LOGIN" = success ] && [ "$PUBLISH" = success ] || publish_ok=false
+          fi
+
+          if [ "$CHECKOUT" = success ] \
+            && [ "$IMAGE" = success ] \
+            && [ "$BUILDX" = success ] \
+            && [ "$BUILD" = success ] \
+            && [ "$VERIFY" = success ] \
+            && [ "$COMPOSE" = success ] \
+            && [ "$publish_ok" = true ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish_status:
+    name: Publish CI commit status
+    needs: [lint, test, miniapp_e2e, ugc_evidence, docker_image]
+    # Publish for same-repository PR heads as well as protected-branch pushes.
+    # The required status belongs to the actual PR head, not the synthetic merge SHA.
+    if: >-
+      ${{ always() && (github.event_name == 'push' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+
+    steps:
+      - name: Publish tanya/ci status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          E2E_RESULT: ${{ needs.miniapp_e2e.result }}
+          UGC_RESULT: ${{ needs.ugc_evidence.result }}
+          DOCKER_RESULT: ${{ needs.docker_image.result }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          state=failure
+          description="CI failed"
+          if [ "$LINT_RESULT" = success ] \
+            && [ "$TEST_RESULT" = success ] \
+            && [ "$E2E_RESULT" = success ] \
+            && [ "$UGC_RESULT" = success ] \
+            && [ "$DOCKER_RESULT" = success ]; then
+            state=success
+            description="Lint, regression, Mini App E2E and image passed"
+          fi
+
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/statuses/${STATUS_SHA}" \
+            -f state="$state" \
+            -f context='tanya/ci' \
+            -f description="$description" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

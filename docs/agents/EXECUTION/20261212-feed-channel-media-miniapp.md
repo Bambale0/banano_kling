@@ -1,0 +1,8 @@
+# Open exact feed repeat in Telegram Mini App from channel posts
+
+- Baseline `ebaa25f328e73430f41a5ede7ced82cb1ee5fe6d`. Extend existing confirmed publication of public, unblurred feed photos to already-present Telegram video files. No share action on generation results or private profiles. No downloading new user/provider URLs.
+- In both post layouts the URL is `?startapp=remix_<id>_ref_<code>`: the exact repeat opens in Telegram Mini App, retaining referrer and source; no paid generation on link open. Both layouts keep custom caption and existing private preview/authorization. A media-type change or withdrawn post rejects the pending confirmation. Send once; no fallback/resend on uncertain result.
+- Fixture coverage for photo/video across both layouts, pre-send authorization, withdrawn/type-changed card, timeout and exact URL. No real channel writes or payment. Existing messages and unrelated chat actions stay compatible. Verify after standard protected deploy.
+
+## Link-only forwarding after publication
+Success UI in the text bot and Mini App now offers the same optional Telegram share sheet for both profile-only and feed publications. It shares a bare exact repeat link, not a result attachment or a media post. The Mini App repeat-only lookup omits result and preview URLs after the normal publication visibility checks, retaining existing approved recipe metadata and access restrictions. Preview uploads/files becoming unavailable do not revoke a still-published repeat with a valid recipe; deliberate unpublishing is unchanged. No promise of protection against screenshots or saving media that was separately disclosed. Verified 85 pytest and 31 Jest, plus TypeScript. No real share or generation runs.

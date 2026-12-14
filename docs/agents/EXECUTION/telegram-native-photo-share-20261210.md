@@ -1,0 +1,6 @@
+# Share a completed NEUROMIX Telegram photo directly
+
+- Only a qualifying single Telegram Photo with the result keyboard in its owner's private bot chat can be shared. Telegram lets the user choose a chat or channel and confirm the post. No mandatory Mini App, feed publication or direct cross-chat send.
+- The answer is a personal uncached result using an opaque owner-bound short-lived Redis token; cached Telegram Photo, standard caption, and a clean model entry link with existing validated referral attribution. Original prompts/references and charging are not part of this action.
+- Roll out unchanged bot settings first. Confirm the production revision, bot health and existing webhook subscriptions preserved, with inline_query added and no dropped pending updates. The Share action is suppressed until Telegram readbacks confirm inline support and routing. Then the authorized operator enables only inline queries through Telegram Bot API, and rechecks status and subscriptions. If verification fails restore the prior inline setting, leaving all other options unchanged.
+- Verify message/album/document paths and callback using local synthetic fixtures. A live Telegram channel post or paid generation is not a release smoke.
