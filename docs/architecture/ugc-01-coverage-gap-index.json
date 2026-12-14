@@ -410,7 +410,7 @@
         "tests/test_trend_admin_content.py::test_happywan_invalid_editor_input_keeps_original[text3]",
         "tests/test_trend_admin_content.py::test_happywan_private_and_public_roll_back_together"
       ],
-      "candidate_pilot_rows": 4,
+      "candidate_pilot_rows": 3,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
     },
@@ -447,7 +447,7 @@
         "tests/test_wan3_manual_trends.py::test_happywan_trend_persists_owned_media_and_public_repeat_load_is_read_only[happywan_prime]",
         "tests/test_web_happywan.py::test_public_web_catalog_lists_happywan_but_not_prime"
       ],
-      "candidate_pilot_rows": 4,
+      "candidate_pilot_rows": 3,
       "baseline_status": "UNKNOWN",
       "coverage_complete": false
     },

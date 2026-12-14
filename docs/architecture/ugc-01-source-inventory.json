@@ -119,16 +119,26 @@
       "role": "user",
       "feature": "trend.repeat.curated_photo_choice",
       "candidates": [
-        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture"
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan]"
       ],
       "model": "happywan",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "79c6cc3dc4f20c2c8fe9f0d6918b9414ab06439f",
+          "run_id": 49301756025,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49301756025",
+          "job_id": 151696009304,
+          "outcome": "passed"
+        },
+        "test_id": "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan]",
+        "source_blob": "831a4e29d5df958a9852ba4c04e5d67ea5c93642",
+        "scope": "Telegram-authenticated HTTP quote/launch flow over a published curated photo repeat; parameterized exact model; synthetic user fixture and captured mock Provider only."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific test node executed and passed. Confirms signed Telegram actor, published choice plus own-photo replacement, quote/launch payload, stale or foreign selections rejected before reserve, and revocation/replay behavior. Does not claim Telegram UI browser coverage, live provider use or production user transaction."
     },
     {
       "scenario": "published curated photo repeat",
@@ -136,16 +146,26 @@
       "role": "user",
       "feature": "trend.repeat.curated_photo_choice",
       "candidates": [
-        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture"
+        "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan_prime]"
       ],
       "model": "happywan_prime",
       "expected": "supported",
-      "status": "UNKNOWN",
+      "status": "VERIFIED",
       "evidence": {
         "baseline_sha": "8db30a2f4376643c4160af88d4c8564fd36c4a19",
-        "execution": null
+        "execution": {
+          "event": "push",
+          "checkout_sha": "79c6cc3dc4f20c2c8fe9f0d6918b9414ab06439f",
+          "run_id": 49301756025,
+          "run_url": "https://github.com/Bambale0/banano_kling/actions/runs/49301756025",
+          "job_id": 151696009304,
+          "outcome": "passed"
+        },
+        "test_id": "tests/test_wan3_happywan_telegram_photo_choices.py::test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_capture[happywan_prime]",
+        "source_blob": "831a4e29d5df958a9852ba4c04e5d67ea5c93642",
+        "scope": "Telegram-authenticated HTTP quote/launch flow over a published curated photo repeat; parameterized exact model; synthetic user fixture and captured mock Provider only."
       },
-      "note": "Candidate coverage only; model parameterization, public seam and actual execution not yet certified."
+      "note": "Exact model-specific test node executed and passed. Confirms signed Telegram actor, published choice plus own-photo replacement, quote/launch payload, stale or foreign selections rejected before reserve, and revocation/replay behavior. Does not claim Telegram UI browser coverage, live provider use or production user transaction."
     },
     {
       "scenario": "published curated photo repeat",
