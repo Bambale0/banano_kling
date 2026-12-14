@@ -1,0 +1,25 @@
+# UGC-03/04/05 — first vertical slice: HappyWan contract source
+
+Date: 2026-12-14. Baseline: `094dd2b8539c60b4e9e6aa80af1c8cf9357cad14` (protected `tanyapi`).
+Scope: UGC-03 first slice only; existing UGC architecture/backlog from #840.
+User requires all supported model features to be inherited rather than reimplemented.
+
+## Preflight
+- UGC-01 coverage index remains incomplete (40 literal IDs UNKNOWN, 213 historical rows).
+- UGC-02 partial #842 merged; #873 still open at preflight. Do not waive gate or merge this draft before prerequisites and current CI are verified.
+- Existing native and browser catalogs already consume happywan_catalog_entries; public access derives from existing tariff/role checks.
+- HappyWan has duplicate provider identities across wan3_models, happywan_settings and happywan_contract; UI catalog repeats technical limits from the wire compiler. Keep existing Wan3ModelSpec registry and wire contract authoritative; no new model registry.
+- Legacy normalize_video_request rounds duration/ratio and reduces audio references to one. Do not enroll HappyWan in generic legacy dispatch merely by advertising a capability; UGC-04 must first preserve exact semantics.
+- Reference ACL/admission stays in existing preview/probe/repeat services. UGC-05 must not use a read-only catalog as authorization.
+- No changes to prices, availability, migrations, DB, provider dispatch, public DTO shape, FSM, UI or production. No live paid calls. Existing operational telemetry unchanged; smoke and runtime verification not performed yet.
+
+## Execution
+1. Add literal characterization tests at catalog/config and pure provider wire seams (this commit).
+2. Make existing model identity and immutable technical constants the source for catalog and validators, preserve exact prior output.
+3. Review diff, run isolated and full required CI; record exact SHA/evidence. No claim of RED on existing characterization or GREEN until executed.
+4. UGC-03 remaining: reviewed read-only canonical projection in existing model_capabilities/model_catalog_service for all families; retain legacy paid dispatch and alias semantics.
+5. UGC-04: versioned request codec + legacy fixture round trips including automatic/source duration, prompt, audio, ordered references and unknown extension fields; integrate existing API/FSM without silently coercing saved data.
+6. UGC-05: stable typed slot facade and existing ownership/visibility/retention checks; foreign/catalog/private/expired assets and exact order tested before rollout.
+7. UGC-12/13 follow-up acceptance: HappyWan/Prime and Seedance both support shared template field authoring, editing, text/number/date and curated photos, no independent copy.
+
+Acceptance for this slice: identical catalog DTO and model ID, ordering, mode labels, valid provider request limits and duration behavior; closed model remains unavailable for non-admin; no new authorization, dispatch or billing paths. Rollback: revert task branch commits; no schema or data changes.
