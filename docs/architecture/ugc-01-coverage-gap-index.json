@@ -11,12 +11,12 @@
     "bot/services/happywan_settings.py": "e24a0691272b71391ed39bdfe048a4cb2496a4ca"
   },
   "evidence_files": {
-    "docs/architecture/ugc-01-source-inventory.json": "be29b1173e0a5ffdd8bae135f38151b7abebd8b0",
+    "docs/architecture/ugc-01-source-inventory.json": "81123ee61480566e37024987919ab2d6731a3cac",
     "docs/architecture/ugc-01-cross-surface-evidence.json": "db496d0435fc7aa3839837421a7f9bdf73e6735b",
     "docs/architecture/ugc-01-image-model-evidence.json": "102ef61bc439a50e534c7a48124b8709a0add454",
     "docs/architecture/ugc-01-video-asset-evidence.json": "528f0555c477233e6c49b45231e31892f37810dc",
     "docs/architecture/ugc-01-legacy-model-evidence.json": "7e069f21108bb59ab69598b458f244366abd98a8",
-    "docs/architecture/ugc-01-video-launch-evidence.json": "c1a85d1aa78eb3a08b35339c01c01ec7126a3ab1",
+    "docs/architecture/ugc-01-video-launch-evidence.json": "a62a56e74f0fbc9714f155ceda5e6687f09e1e28",
     "docs/architecture/ugc-01-web-legacy-evidence.json": "25f592935f5776bfb6364665acb699bd9b62fa26",
     "docs/architecture/ugc-01-catalog-contracts-evidence.json": "a28fae9cc7be31dfb16cf17d1ffab8dda48e9761",
     "docs/architecture/ugc-01-recovery-evidence.json": "71a430b630cbf31ac2307bab0954363ff779c43f",
