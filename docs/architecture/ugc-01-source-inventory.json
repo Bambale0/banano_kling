@@ -369,18 +369,6 @@
   ],
   "followup_candidate_evidence": [
     {
-      "model": "happywan",
-      "feature": "generation.saved_prompt.explicit_launch",
-      "surface": "telegram",
-      "role": "user",
-      "source_sha": "3098672a32adbabfc4234ccf2774c0362aa2d3d2",
-      "test_id": "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch",
-      "scope": "Real FSM callback with synthetic provider capture; verifies one launch under concurrent callbacks; fixture opens HappyWan only.",
-      "source_blob": "5e309ab7d1d973aa606aaef32d2b2224950c927d",
-      "status": "UNKNOWN",
-      "execution": null
-    },
-    {
       "model": "seedance_2",
       "feature": "trend.repeat.curated_photo_choice",
       "surface": "miniapp",
@@ -435,9 +423,16 @@
       "role": "user",
       "source_sha": "5447725fcd50d87478a0a15cd7652547aa842b57",
       "test_id": "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan]",
-      "scope": "Expected parametrized pytest node ID; quote and launch assert model identity; still needs actual collected report.",
-      "status": "UNKNOWN",
-      "execution": null
+      "scope": "Exact model-parameterized Telegram FSM scenario verifies caption/prompt and model identity, a quoted price before user action, explicit Create video click, and exactly one launch under concurrent callbacks. Synthetic quote/provider runtime; no live provider transaction or production billing.",
+      "status": "VERIFIED",
+      "execution": {
+        "checkout_sha": "1c2a2fd30f735ce10c9728d797b94db75a1e58b1",
+        "run_id": 49245098581,
+        "job_id": 151501184477,
+        "outcome": "passed"
+      },
+      "source_blob": "5e6b7116040f10dbbe56a325fa509df77dea7366",
+      "note": "Exact collected node passed in the full protected Safe regression job on the current production SHA. This verifies the scoped flow only; it does not establish full model parity."
     },
     {
       "model": "happywan_prime",
@@ -446,9 +441,16 @@
       "role": "user",
       "source_sha": "5447725fcd50d87478a0a15cd7652547aa842b57",
       "test_id": "tests/test_happywan_telegram_prompt_fragments.py::test_saved_photo_caption_has_explicit_start_and_only_one_launch[happywan_prime]",
-      "scope": "Expected parametrized pytest node ID; quote and launch assert model identity; still needs actual collected report.",
-      "status": "UNKNOWN",
-      "execution": null
+      "scope": "Exact model-parameterized Telegram FSM scenario verifies caption/prompt and model identity, a quoted price before user action, explicit Create video click, and exactly one launch under concurrent callbacks. Synthetic quote/provider runtime; no live provider transaction or production billing.",
+      "status": "VERIFIED",
+      "execution": {
+        "checkout_sha": "1c2a2fd30f735ce10c9728d797b94db75a1e58b1",
+        "run_id": 49245098581,
+        "job_id": 151501184477,
+        "outcome": "passed"
+      },
+      "source_blob": "5e6b7116040f10dbbe56a325fa509df77dea7366",
+      "note": "Exact collected node passed in the full protected Safe regression job on the current production SHA. This verifies the scoped flow only; it does not establish full model parity."
     }
   ],
   "historical_execution_checkpoints": [
