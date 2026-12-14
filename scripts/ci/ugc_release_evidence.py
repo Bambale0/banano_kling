@@ -51,17 +51,13 @@ def verify_frontend_report(report, expected_sha):
     return {"happywan_repeat_tests": len(HAPPYWAN_REPEAT_TESTS), "happywan_source_blob": source_blob}
 
 
-def verify(index, backend, browser, frontend, expected_sha):
+def verify(index, backend, browser, expected_sha, frontend=None):
     combined = combine_evidence(backend, browser, expected_sha, COMMANDS)
     summary = reconcile(index, backend, expected_sha)
     require_indexed_passes(summary)
-    frontend_summary = verify_frontend_report(frontend, expected_sha)
-    return {
-        **summary,
-        **frontend_summary,
-        "browser_commands": len(COMMANDS),
-        "combined_records": len(combined["results"]),
-    }
+    if frontend is not None:
+        summary.update(verify_frontend_report(frontend, expected_sha))
+    return {**summary, "browser_commands": len(COMMANDS), "combined_records": len(combined["results"])}
 
 
 if __name__ == "__main__":
@@ -74,7 +70,7 @@ if __name__ == "__main__":
         json.loads(index_path.read_text(encoding="utf-8")),
         json.loads(pytest_report.read_text(encoding="utf-8")),
         [json.loads(line) for line in browser_report.read_text(encoding="utf-8").splitlines()],
-        json.loads(frontend_report.read_text(encoding="utf-8")),
         sys.argv[1],
+        frontend=json.loads(frontend_report.read_text(encoding="utf-8")),
     )
     print(json.dumps(result, indent=2))
