@@ -24,7 +24,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH
-from bot.services.prompt_fragment_coalescer import PROMPT_FRAGMENT_LONG_QUIET_SECONDS
+from bot.services.prompt_fragment_coalescer import (
+    PROMPT_FRAGMENT_LONG_QUIET_SECONDS,
+    PROMPT_FRAGMENT_LONG_THRESHOLD,
+)
 from bot.services.telegram_draft_prompt_fragments import (
     TelegramDraftPromptFragments,
     prompt_message_identity,
@@ -1691,7 +1694,7 @@ def _happywan_new(model):
             "reference_video_urls": [], "reference_audio_urls": [],
             "first_frame_url": None, "last_frame_url": None,
         }, "pro": False, "quote_hash": None, "attempted": False, "status": None,
-        "input_kind": None, "media_order": {},
+        "input_kind": None, "media_order": {}, "auto_prompt": model == "happywan",
     }
 
 
@@ -1721,6 +1724,7 @@ def _happywan_result_draft(model, saved):
             {url: index - len(recipe[media_field]) for index, url in enumerate(recipe[media_field])}
         )
     draft["prompt_locked"] = True
+    draft["auto_prompt"] = False
     draft["pro"] = True
     return draft
 
@@ -1865,13 +1869,13 @@ async def _happywan_launch_frozen(actor_id, client_request_id, idempotency_key, 
 
 
 async def _happywan_submit_prompt(target, state, draft, actor_id):
-    # Only the revision-bound, explicit callback can use a displayed quote.
+    # Callers are a revision-bound callback or the committed text with its own quote.
     if not draft.get("quote_hash") or not draft.get("quoted_price"):
         await _happywan_show(target, state, draft, actor_id=actor_id)
         return
     draft["attempted"] = True
     await state.update_data(happywan_preview=draft)
-    await _happywan_send_progress(target)
+    await _happywan_send_progress(target, price=draft["quoted_price"])
     outcome = await _happywan_launch_frozen(actor_id, draft["id"], draft["id"], draft["quote_hash"], draft["recipe"])
     draft["status"] = outcome["status"]
     draft["task_id"] = outcome.get("task_id")
@@ -1991,9 +1995,12 @@ async def _queue_happywan_repeat_prompt(message, state, draft, text):
     _HAPPY_PROMPT_FRAGMENTS.add(identity, pending["token"], message, text, commit)
 
 
-async def _happywan_send_progress(target):
+async def _happywan_send_progress(target, *, price=None):
+    text = "Настройки проверены. Отправляю видео в обработку…"
+    if price:
+        text = f"{price}\n{text}"
     try:
-        await target.answer("Настройки проверены. Отправляю видео в обработку…", parse_mode=None)
+        await target.answer(text, parse_mode=None)
     except Exception as exc:  # noqa: BLE001 - response delivery must not change the frozen request
         logger.info("HappyWan Telegram progress message failed: error_type=%s", type(exc).__name__)
 
@@ -2015,6 +2022,22 @@ def _happywan_can_submit_prompt(draft):
     )
 
 
+def _happywan_prompt_can_autostart(draft):
+    if not draft.get("auto_prompt") or not _happywan_can_submit_prompt(draft):
+        return False
+    recipe = draft["recipe"]
+    if recipe["model"] != "happywan":
+        return False
+    mode = recipe["scenario"]
+    if mode == "reference":
+        return any(recipe[field] for field in _HAPPY_RESULT_MEDIA)
+    if mode == "frames":
+        return bool(recipe["first_frame_url"])
+    if mode in {"edit", "extend"}:
+        return bool(recipe["reference_video_urls"])
+    return mode == "text"
+
+
 def _happywan_actions(draft):
     recipe = draft["recipe"]
     mode = recipe["scenario"]
@@ -2027,7 +2050,11 @@ def _happywan_actions(draft):
         if draft["status"] in {None, "unknown"}:
             return _keyboard([row(("Проверить этот запуск", "launch"))])
         return _keyboard([row(("Новая генерация", "new")), [("🔙 К моделям", "video_change_model")]])
-    rows = [row(("✏️ Описать видео (промпт)", "prompt"))]
+    rows = []
+    if not draft.get("auto_prompt"):
+        rows.append(row(("✏️ Описать видео (промпт)", "prompt")))
+    elif draft.get("prompt_locked") or draft.get("prompt_invalid"):
+        rows.append(row(("✏️ Изменить описание", "prompt")))
     if mode == "reference":
         rows.append(row(("📷 Добавить фото-референсы", "media:image")))
     elif mode == "frames":
@@ -2076,8 +2103,10 @@ def _happywan_text(draft):
     ]
     if mode == "reference":
         lines.extend([
-            "Отправьте описание и материалы в любом порядке.",
-            "Проверьте цену и нажмите «Создать видео».",
+            "Сначала отправьте материалы, затем описание." if draft.get("auto_prompt")
+            else "Отправьте описание и материалы в любом порядке.",
+            "После отправки описания бот рассчитает цену и запустит видео."
+            if draft.get("auto_prompt") else "Проверьте цену и нажмите «Создать видео».",
             "",
         ])
     elif mode == "frames":
@@ -2093,15 +2122,18 @@ def _happywan_text(draft):
     elif mode == "frames":
         lines.append(f"Кадры: {'✓' if recipe['first_frame_url'] else '—'} / {'✓' if recipe['last_frame_url'] else '—'}")
     if mode != "reference":
-        lines.append("Запуск только по кнопке «Создать видео».")
+        lines.append("Отправьте описание для автоматического запуска." if draft.get("auto_prompt")
+                     else "Запуск только по кнопке «Создать видео».")
     if _happywan_can_submit_prompt(draft):
-        lines.append("Описание сохранено. Можно добавить материалы перед запуском.")
+        lines.append("Описание сохранено. Если автозапуск не состоялся, проверьте материалы "
+                     "и нажмите «Создать видео», когда появится цена." if draft.get("auto_prompt")
+                     else "Описание сохранено. Можно добавить материалы перед запуском.")
     lines.append(draft.get("quoted_price") or draft.get("quote_notice") or "Стоимость появится после заполнения настроек.")
     if draft.get("launch_notice"):
         lines.append(draft["launch_notice"])
     lines.append("✏️ Промпт: " + (recipe["prompt"][:350] or "не задан"))
     if draft.get("prompt_invalid"):
-        lines.append("Промпт не обновлён. Нажмите «Промпт» и пришлите сокращённый текст.")
+        lines.append("Промпт не обновлён. Выберите редактирование описания и пришлите сокращённый текст.")
     if draft.get("input_kind"):
         lines.append("Отправьте: " + {
             "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд", "duration": "целое число 2–45",
@@ -2123,7 +2155,7 @@ def _happywan_text(draft):
     return "\n".join(lines)
 
 
-async def _happywan_show(target, state, draft, *, edit=False, actor_id=None):
+async def _happywan_show(target, state, draft, *, edit=False, actor_id=None, prompt_committed=False):
     from aiogram.exceptions import TelegramBadRequest
 
     # Rotate callback version on every render: stale confirmations cannot launch a new draft.
@@ -2143,6 +2175,11 @@ async def _happywan_show(target, state, draft, *, edit=False, actor_id=None):
                 draft.update(quote_hash=quote["quote_hash"], quoted_price=_happywan_quote_label(quote))
     await state.set_state(HappyWanPreviewStates.editing)
     await state.update_data(happywan_preview=draft, v_model=draft["recipe"]["model"])
+    if (prompt_committed and actor_id and draft.get("quote_hash")
+            and _happywan_prompt_can_autostart(draft)
+            and _happywan_available(draft["recipe"]["model"], actor_id)):
+        await _happywan_submit_prompt(target, state, draft, actor_id)
+        return
     kwargs = {"reply_markup": _happywan_actions(draft), "parse_mode": None}
     if edit:
         try:
@@ -2324,10 +2361,10 @@ async def _queue_happywan_prompt(message, state, draft, text: str) -> bool:
         pending["scope"] != list(scope)
         or not _HAPPY_PROMPT_FRAGMENTS.is_open(scope, pending["token"])
     ):
-        await message.answer("Промпт уже собирается. Для нового текста нажмите «Промпт».", parse_mode=None)
+        await message.answer("Промпт уже собирается. Для нового текста выберите редактирование описания.", parse_mode=None)
         return True
     if not pending and draft.get("prompt_locked") and draft.get("input_kind") != "prompt":
-        await message.answer("Промпт уже собран. Чтобы заменить его, нажмите «Промпт».", parse_mode=None)
+        await message.answer("Промпт уже собран. Чтобы заменить его, выберите редактирование описания.", parse_mode=None)
         return True
     if pending is None:
         pending = {"scope": list(scope), "token": uuid.uuid4().hex}
@@ -2365,7 +2402,11 @@ async def _queue_happywan_prompt(message, state, draft, text: str) -> bool:
                 )
                 return
             current["recipe"]["prompt"] = "" if combined.strip() == "-" else combined.strip()
-            await _happywan_show(target, state, current, actor_id=message.from_user.id)
+            # A limit-sized tail may still be waiting for another Telegram message.
+            # Keep its quote/manual fallback rather than committing a paid partial job.
+            full_text = len(str(getattr(target, "text", "") or "")) < PROMPT_FRAGMENT_LONG_THRESHOLD
+            await _happywan_show(target, state, current, actor_id=message.from_user.id,
+                                 prompt_committed=full_text)
 
     _HAPPY_PROMPT_FRAGMENTS.add(identity, token, message, text, commit)
     return True

@@ -469,9 +469,10 @@ async def test_happywan_telegram_admin_reference_first_and_idempotent_launch(mod
     monkeypatch.setattr(wan3_prime, "_HAPPY_PROMPT_FRAGMENTS", TelegramDraftPromptFragments(limit=20000, quiet=0.005))
     await wan3_prime.receive_happywan_preview(message("Animate Image1", 88), state)
     await wait_for_prompt(state)
-    assert not runtime.launches
+    assert len(runtime.launches) == (1 if model == "happywan" else 0)
     assert state.data["happywan_preview"]["quoted_price"] == "К списанию: 0 🍌"
-    await action("submit")
+    if model == "happywan_prime":
+        await action("submit")
     runtime.launch_status = "accepted"
     await action("launch")
     assert len(runtime.launches) == 2
@@ -540,7 +541,7 @@ async def test_happywan_photo_first_and_advanced_reference_controls(runtime, mon
     assert "⚙️ Дополнительные настройки · PRO" in labels()
     assert "💰 Рассчитать стоимость" not in labels()
     assert not {"video", "audio"} & {button.callback_data.rsplit("media:", 1)[-1] for row in wan3_prime._happywan_actions(draft()).inline_keyboard for button in row if ":media:" in button.callback_data}
-    assert "Отправьте описание и материалы в любом порядке" in wan3_prime._happywan_text(draft())
+    assert "Сначала отправьте материалы, затем описание" in wan3_prime._happywan_text(draft())
     assert "Кадры:" not in wan3_prime._happywan_text(draft())
     await wan3_prime.receive_happywan_preview(FakeMessage(photo=[FakeFile("photo1")]), state)
     await wan3_prime.receive_happywan_preview(FakeMessage(text="https://example.test/photo.jpg"), state)
@@ -550,10 +551,8 @@ async def test_happywan_photo_first_and_advanced_reference_controls(runtime, mon
     from tests.test_happywan_telegram_prompt_fragments import message, wait_for_prompt
 
     monkeypatch.setattr(wan3_prime, "_HAPPY_PROMPT_FRAGMENTS", TelegramDraftPromptFragments(limit=20000, quiet=0.005))
-    await wan3_prime.receive_happywan_preview(message("Оживи фото", 105), state)
-    await wait_for_prompt(state)
     assert len(draft()["recipe"]["reference_image_urls"]) == 2
-    assert draft()["recipe"]["prompt"] == "Оживи фото"
+    assert not runtime.launches
     blocked = FakeMessage(video=FakeFile("unintended"))
     await wan3_prime.receive_happywan_preview(blocked, state)
     assert "Дополнительные настройки" in blocked.answers[-1][0]
@@ -575,3 +574,7 @@ async def test_happywan_photo_first_and_advanced_reference_controls(runtime, mon
     assert draft()["recipe"]["reference_audio_urls"] == ["https://owned.test/audio/sound"]
     assert "Доп. референсы: видео — 1, аудио — 1" in wan3_prime._happywan_text(draft())
     assert "quote" not in actions()
+    await wan3_prime.receive_happywan_preview(message("Оживи фото", 105), state)
+    await wait_for_prompt(state)
+    assert draft()["recipe"]["prompt"] == "Оживи фото"
+    assert len(runtime.launches) == 1
