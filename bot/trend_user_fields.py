@@ -128,8 +128,11 @@ def _normalize_configured_fields(raw_fields: Any) -> list[dict[str, Any]]:
         original_value = str(original_value_raw or "").strip()
         if len(original_value) > MAX_FIELD_VALUE_LENGTH:
             raise TrendUserFieldsError("Исходное значение поля слишком длинное")
+        # Legacy trends have historically inferred types from labels, even if a
+        # client supplied a conflicting type. Only a new private recipe opts in.
         explicit_type = raw_field.get("type")
-        field_type = explicit_type if explicit_type in ("text", "number", "date") else infer_field_type(label)
+        has_explicit_type = raw_field.get("_explicit_type") is True and explicit_type in ("text", "number", "date")
+        field_type = explicit_type if has_explicit_type else infer_field_type(label)
         normalized.append(
             {
                 "key": key,
@@ -137,6 +140,7 @@ def _normalize_configured_fields(raw_fields: Any) -> list[dict[str, Any]]:
                 "type": field_type,
                 "required": True,
                 "max_length": MAX_FIELD_VALUE_LENGTH,
+                **({"_explicit_type": True} if has_explicit_type else {}),
                 **({"original_value": original_value} if original_value else {}),
             }
         )

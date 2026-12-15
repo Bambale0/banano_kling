@@ -325,14 +325,8 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
         if raw_photo_options is not None and (model not in {'happywan', 'happywan_prime'}
                 or recipe['scenario'] not in {'reference', 'edit'}):
             raise Wan3PrimeValidationError('Варианты фото доступны для HappyWan в режиме референсов или редактирования.')
-        raw_scalar_fields = settings.get('user_fields', [])
-        if raw_scalar_fields is None:
-            raw_scalar_fields = []
-        if not isinstance(raw_scalar_fields, list) or any(
-            not isinstance(field, dict) or 'image_choices' in field or 'image_slot_index' in field
-            or field.get('allow_custom_image') for field in raw_scalar_fields
-        ):
-            raise Wan3PrimeValidationError('Некорректные текстовые или числовые параметры тренда.')
+        # The manual input contract has already validated scalar field shape.
+        raw_scalar_fields = settings.get('user_fields') or []
         if raw_photo_options is not None and (
             not isinstance(raw_photo_options, list) or not raw_photo_options
             or any(not isinstance(field, dict) or not field.get('image_choices') for field in raw_photo_options)

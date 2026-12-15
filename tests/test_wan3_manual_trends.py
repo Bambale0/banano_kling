@@ -308,16 +308,21 @@ async def test_manual_wan_scalar_fields_are_private_required_and_rendered(monkey
     kwargs['prompt'] = 'PRIVATE Alice holds a sign with 37 beside Image1 and Image2'
     kwargs['settings']['wan3_recipe']['prompt'] = kwargs['prompt']
     kwargs['settings']['user_fields'] = [
-        {'key': 'name', 'label': 'Имя', 'type': 'text', 'original_value': 'Alice'},
+        {'key': 'name', 'label': 'Номер', 'type': 'text', 'original_value': 'Alice'},
         {'key': 'amount', 'label': 'Табличка', 'type': 'number', 'original_value': '37'},
     ]
+    invalid_publication = deepcopy(kwargs)
+    invalid_publication['settings']['user_fields'][0].pop('original_value')
+    with pytest.raises(Wan3PrimeValidationError, match='исходное значение'):
+        await publish_manual_trend(admin, **invalid_publication)
     created = await publish_manual_trend(admin, **kwargs)
     assert (await publish_manual_trend(admin, **kwargs))['trend_id'] == created['trend_id']
     viewer_row = await database.get_or_create_user(818181)
     viewer = Wan3PrimeActor(viewer_row.id, viewer_row.telegram_id, is_admin=False)
     public = public_plan(await get_trend_plan(viewer, created['trend_id']))
     assert [field['type'] for field in public['repeat_user_fields']] == ['text', 'number']
-    assert all('original_value' not in field for field in public['repeat_user_fields'])
+    assert all('original_value' not in field and '_explicit_type' not in field
+               for field in public['repeat_user_fields'])
     assert 'Alice' not in repr(public) and 'PRIVATE' not in repr(public)
     request = {**public['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': public['repeat_plan_hash'],
                'repeat_replacements': {'image:0': 'https://viewer.test/own.jpg'}}

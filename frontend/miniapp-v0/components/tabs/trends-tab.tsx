@@ -1393,7 +1393,7 @@ export function TrendsTab() {
                       <Trash2 className="h-4 w-4" />
                     </button>
                     </div>
-                    <label className="block space-y-1 text-xs text-muted-foreground">
+                    {wanScalarFieldsAvailable && <label className="block space-y-1 text-xs text-muted-foreground">
                       <span>Тип поля</span>
                       <select aria-label={'Тип поля ' + field.label} value={field.type} disabled={submitting}
                         onChange={event => setUserFields(current => current.map(item => item.key === field.key
@@ -1403,7 +1403,7 @@ export function TrendsTab() {
                         <option value="number">Число</option>
                         <option value="date">Дата</option>
                       </select>
-                    </label>
+                    </label>}
                     <label className="block space-y-1 text-xs text-muted-foreground">
                       <span>Исходное значение в скрытом промпте{wanScalarFieldsAvailable ? ' (обязательно)' : ' (необязательно)'}</span>
                       <input

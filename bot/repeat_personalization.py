@@ -260,7 +260,7 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str, allow_happywan_choi
 def public_repeat_fields(fields: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [
         {key: value for key, value in dict(field).items()
-         if key not in {"original_value", "image_slot_index"}}
+         if key not in {"original_value", "image_slot_index", "_explicit_type"}}
         for field in fields
     ]
 

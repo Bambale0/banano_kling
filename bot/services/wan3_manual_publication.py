@@ -21,6 +21,17 @@ def manual_publication_input(model, prompt, settings):
     if (not isinstance(raw.get('prompt'), str) or not isinstance(prompt, str) or not prompt.strip()
             or raw['prompt'].strip() != prompt.strip()):
         raise Wan3PrimeValidationError('Текст рецепта не совпадает с промптом тренда.')
+    scalar_fields = settings.get('user_fields')
+    if scalar_fields is not None and (
+        not isinstance(scalar_fields, list) or any(
+            not isinstance(item, dict) or 'image_choices' in item or 'image_slot_index' in item
+            or item.get('allow_custom_image')
+            or not isinstance(item.get('original_value'), str) or not item['original_value'].strip()
+            or item.get('type') not in (None, 'text', 'number', 'date')
+            for item in scalar_fields
+        )
+    ):
+        raise Wan3PrimeValidationError('Укажите тип и исходное значение каждого параметра тренда.')
     required = {'scenario', 'resolution', 'aspect_ratio', 'duration', 'audio', 'nsfw_checker'}
     if not required <= raw.keys():
         raise Wan3PrimeValidationError('Укажите режим, качество, формат, длительность и настройки Wan.')

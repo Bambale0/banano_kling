@@ -239,7 +239,7 @@ def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
         if not isinstance(field, dict):
             raise ValueError("Некорректный параметр повтора")  # noqa: TRY004 - HTTP validation contract
         if "image_choices" not in field and "image_slot_index" not in field and not field.get("allow_custom_image"):
-            pending.append(field)
+            pending.append({**field, "_explicit_type": field.get("type") in ("text", "number", "date")})
             continue
         if (type(field.get("image_slot_index")) is not int
                 or not isinstance(field.get("image_choices"), list) or not field["image_choices"]):
