@@ -19,6 +19,7 @@ from bot.trend_user_fields import (
     configured_user_fields,
     normalize_user_fields_settings,
     render_trend_prompt,
+    validate_trend_field_value,
 )
 
 FEATURE_FLAG = "REPEAT_PERSONALIZATION_ADMIN_PREVIEW_ENABLED"
@@ -259,7 +260,7 @@ def normalize_repeat_fields(raw_fields: Any, *, prompt: str, allow_happywan_choi
 def public_repeat_fields(fields: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [
         {key: value for key, value in dict(field).items()
-         if key not in {"original_value", "image_slot_index"}}
+         if key not in {"original_value", "image_slot_index", "_explicit_type"}}
         for field in fields
     ]
 
@@ -346,6 +347,15 @@ async def validate_saved_catalog_slots(db, source, grant):
         validate_catalog_slots(dict(source), _decode_fields(row["fields_json"]), grant)
 
 
+def validate_repeat_scalar_value(field: Mapping[str, Any], raw_value: Any) -> str:
+    """Shared scalar validation for API rendering and interactive repeat editors."""
+    value = validate_trend_field_value(field, raw_value)
+    choices = list(field.get("choices") or [])
+    if choices and value not in choices:
+        raise ValueError(f"Выберите один из вариантов поля «{field.get('label') or field.get('key')}»")
+    return value
+
+
 def render_repeat_base(
     source_prompt: str,
     fields: Sequence[Mapping[str, Any]],
@@ -377,10 +387,8 @@ def render_repeat_base(
             image_ordinal += 1
             image_index += 1
             continue
-        choices = list(field.get("choices") or [])
-        value = str(values.get(str(field.get("key") or ""), "") or "").strip()
-        if choices and value not in choices:
-            raise ValueError(f"Выберите один из вариантов поля «{field.get('label') or field.get('key')}»")
+        key = str(field["key"])
+        values[key] = validate_repeat_scalar_value(field, values.get(key))
     unknown = set(values) - {str(field["key"]) for field in fields}
     if unknown:
         raise ValueError("Переданы лишние поля повтора")

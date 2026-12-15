@@ -218,3 +218,22 @@ test.each(['wan_3', 'wan_3_prime'] as const)('admin %s publication renders choic
     expect.objectContaining({ recipe: expect.objectContaining({ model, source_feed_gen_id: 42,
       repeat_user_values: { clothes: 'red dress' } }) }), expect.anything()))
 })
+
+
+test.each(['wan_3', 'wan_3_prime'] as const)('curated %s uses the shared scalar fields in its quote', async model => {
+  mocked.fetchWan3PrimeTrendPlan.mockResolvedValue({
+    ...plan(42), recipe: recipe(model),
+    repeat_user_fields: [
+      { key: 'name', label: 'Имя', type: 'text', required: true },
+      { key: 'amount', label: 'Число', type: 'number', required: true },
+    ],
+  })
+  render(<Wan3PrimeForm credits={10} model={model} trendId={42} />)
+  fireEvent.change(await screen.findByLabelText('Имя'), { target: { value: 'Анна' } })
+  expect(mocked.quoteWan3Prime).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Число'), { target: { value: '0' } })
+  await waitFor(() => expect(mocked.quoteWan3Prime).toHaveBeenCalled())
+  expect(mocked.quoteWan3Prime.mock.calls[0][0]).toEqual(expect.objectContaining({
+    recipe: expect.objectContaining({ repeat_user_values: { name: 'Анна', amount: '0' } }),
+  }))
+})

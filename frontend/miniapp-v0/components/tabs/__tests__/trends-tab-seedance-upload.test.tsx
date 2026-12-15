@@ -8,7 +8,7 @@ import { uploadSeedance25Video } from '@/lib/seedance25-api'
 import { genjutsuCall } from '@/lib/genjutsu-api'
 
 jest.mock('@/lib/seedance25-api', () => ({ uploadSeedance25Video: jest.fn() }))
-jest.mock('@/lib/app-context', () => ({ useApp: jest.fn() }))
+jest.mock('@/lib/app-context', () => ({ useApp: jest.fn(), useOptionalApp: jest.fn(() => null) }))
 jest.mock('@/lib/api', () => ({ fetchPrompts: jest.fn(), fetchPromptLink: jest.fn(), deactivatePrompt: jest.fn(), submitPrompt: jest.fn(), uploadFile: jest.fn() }))
 jest.mock('@/lib/seedance-trend-admin-api', () => ({ publishSeedanceTrendUpload: jest.fn() }))
 jest.mock('@/lib/trend-admin-api', () => ({ updateTrendPreview: jest.fn() }))
@@ -40,7 +40,7 @@ beforeEach(() => {
   jest.mocked(useApp).mockReturnValue({
     state: { mode: 'live', user: { isAdmin: true },
       imageModels: [{ id: 'banana_pro', label: 'Banana', ratios: ['1:1'] }],
-      videoModels: ['seedance_2', 'seedance_2_5', 'v3_pro'].map((id) => ({ id, label: id, supports: ['imgtxt'], max_image_references: 2, max_video_references: 2, max_audio_references: 1, durations: id === 'seedance_2_5' ? [-1, 5, 10] : [5, 10], ratios: ['16:9', '9:16'] })),
+      videoModels: ['seedance_2', 'seedance_2_5', 'v3_pro', 'happywan', 'happywan_prime'].map((id) => ({ id, label: id, supports: ['imgtxt'], max_image_references: 2, max_video_references: 2, max_audio_references: 1, durations: id === 'seedance_2_5' ? [-1, 5, 10] : [5, 10], ratios: ['16:9', '9:16'] })),
     }, trendToRun: null, setTrendToRun: jest.fn(),
   } as unknown as ReturnType<typeof useApp>)
   jest.mocked(fetchPrompts).mockResolvedValue([])
@@ -288,4 +288,39 @@ it.each(['seedance_2', 'seedance_2_5'])('uploads curated outfits for %s and publ
     imageChoiceFields: [expect.objectContaining({ label: 'Одежда', image_slot_index: 2,
       image_choices: [expect.objectContaining({ label: 'dress', image_url: 'https://media.example/dress.jpg' })] })],
   }))
+})
+
+
+it.each(['happywan', 'happywan_prime'])('publishes %s through the shared text/number editor with private bindings', async model => {
+  render(<TrendsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Видео-тренд' }))
+  fireEvent.change(screen.getByLabelText('Видео-нейросеть'), { target: { value: model } })
+  await screen.findByLabelText('Что должно происходить?')
+  fireEvent.click(screen.getByRole('button', { name: 'PRO' }))
+  fireEvent.click(screen.getByRole('button', { name: 'По тексту' }))
+  fireEvent.change(screen.getByLabelText('Что должно происходить?'), { target: { value: 'Alice holds a sign with 37' } })
+  fireEvent.change(screen.getByPlaceholderText('Название тренда'), { target: { value: 'Private scalar trend' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Имя' }))
+  fireEvent.change(screen.getByLabelText('Исходное значение для Имя'), { target: { value: 'Alice' } })
+  const fieldName = screen.getByPlaceholderText('Другое поле, например: Цвет волос')
+  fireEvent.change(fieldName, { target: { value: 'Табличка' } })
+  fireEvent.keyDown(fieldName, { key: 'Enter' })
+  fireEvent.change(screen.getByLabelText('Тип поля Табличка'), { target: { value: 'number' } })
+  fireEvent.change(screen.getByLabelText('Исходное значение для Табличка'), { target: { value: '37' } })
+  jest.mocked(submitPrompt).mockResolvedValue({ id: 66, title: 'Private scalar trend', tags: ['trend'], model } as Awaited<ReturnType<typeof submitPrompt>>)
+  await addFiles('Preview тренда', [image('public.jpg')])
+  fireEvent.click(screen.getByRole('button', { name: 'Опубликовать тренд' }))
+  await waitFor(() => expect(submitPrompt).toHaveBeenCalledTimes(1))
+  expect(submitPrompt).toHaveBeenCalledWith(expect.objectContaining({
+    model, promptText: 'Alice holds a sign with 37',
+    generationSettings: expect.objectContaining({
+      wan3_recipe: expect.objectContaining({ model, scenario: 'text' }),
+      user_fields: [
+        expect.objectContaining({ key: 'Имя', type: 'text', original_value: 'Alice' }),
+        expect.objectContaining({ key: 'Табличка', type: 'number', original_value: '37' }),
+      ],
+    }),
+  }))
+  expect(mockedPublish).not.toHaveBeenCalled()
 })
