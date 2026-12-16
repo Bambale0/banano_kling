@@ -43,6 +43,10 @@ This file is repository-specific. It supplements system/platform rules and direc
 
 ---
 
+## Customer-facing model and generation copy
+
+Never show AI infrastructure provider names, logos, routing or fallback labels in customer-facing copy: Telegram and VK bots, Mini App, web, model cards, statuses, error messages, history, share flows and user-facing API responses or documentation. Show the product/model name and a clear next step instead. Never pass raw upstream errors through to customers. Provider details belong in internal logs and explicitly admin-only diagnostics; this is a presentation rule, not a change to model IDs, pricing or provider routing. Cover success and failure copy in integration/release checks.
+
 ## Instruction priority
 
 Follow instructions in this order:

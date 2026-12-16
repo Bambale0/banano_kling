@@ -918,7 +918,7 @@ VIDEO_MODELS = (
     },
     {
         "id": "seedance_2",
-        "label": "Bytedance Seedance 2.0",
+        "label": "Seedance 2.0",
         "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
         "durations": [5, 10, 15],
         "ratios": ["16:9", "9:16", "1:1"],
@@ -2218,8 +2218,6 @@ async def _notify_miniapp_image_task_queued(
         f"• Модель: <code>{html.escape(str(model_label))}</code>\n"
         f"• ID задачи: <code>{html.escape(public_task_id)}</code>"
     )
-    if task_id and task_id != public_task_id:
-        text += f"\n• ID провайдера: <code>{html.escape(task_id)}</code>"
     if unit_cost:
         text += f"\n• Стоимость: <code>{html.escape(str(unit_cost))}🍌</code>"
     if img_ratio:

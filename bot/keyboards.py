@@ -85,7 +85,7 @@ def get_main_menu_keyboard(user_credits: int = 0, telegram_id: int | None = None
     if config.mini_app_url:
         builder.row(
             InlineKeyboardButton(
-                text="✨ Higgsfield Genjutsu",
+                text="✨ Genjutsu",
                 web_app=WebAppInfo(url=_mini_app_url_with_start_param("genjutsu")),
             )
         )
@@ -259,8 +259,8 @@ VIDEO_MODEL_LABELS = {
     "motion_control_v26": "Kling 2.6 Motion Control",
     "grok_imagine": "Grok Imagine",
     "grok_imagine_v15": "Grok Imagine 1.5",
-    "seedance_2": "Bytedance Seedance 2.0",
-    "seedance_2_5": "Bytedance Seedance 2.5",
+    "seedance_2": "Seedance 2.0",
+    "seedance_2_5": "Seedance 2.5",
     "wan_3_prime": "Wan 3.0 Video Prime",
     "happywan": "HappyWan",
     "happywan_prime": "HappyWan Prime",

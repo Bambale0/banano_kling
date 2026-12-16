@@ -903,7 +903,8 @@ test('provider moderation is explained without exposing the misleading provider_
 
   render(<GenjutsuStudio initial={{ run_id: run.id }} onClose={jest.fn()} />)
 
-  expect(await screen.findByText('Модерация провайдера')).toBeInTheDocument()
+  expect(await screen.findByText('Проверка контента')).toBeInTheDocument()
+  expect(screen.queryByText(/Higgsfield/i)).not.toBeInTheDocument()
   expect(screen.getByText(/возможны ложные срабатывания/i)).toBeInTheDocument()
   expect(screen.queryByText(/provider_nsfw/i)).not.toBeInTheDocument()
   expect(screen.getByText(/возврат 128 🍌/i)).toBeInTheDocument()

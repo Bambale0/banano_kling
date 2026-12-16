@@ -14,6 +14,12 @@ jest.mock('@/lib/wan3-prime-api', () => ({
 const mock = api as jest.Mocked<typeof api>
 beforeEach(() => { jest.clearAllMocks(); jest.mocked(useOptionalApp).mockReturnValue(null) })
 
+test.each(['happywan', 'happywan_prime'] as const)('shows a provider-neutral %s label', model => {
+  render(<HappyWanForm model={model} credits={20} />)
+  expect(screen.getByText('Видео из ваших материалов', { exact: true })).toBeVisible()
+  expect(screen.queryByText(/\bKIE\b/i)).not.toBeInTheDocument()
+})
+
 test.each(['happywan', 'happywan_prime'] as const)('opening a published %s restores settings and shows price automatically and submits only after one deliberate click', async model => {
   const saved = { ...initialHappyWanRecipe(model), duration: 12, resolution: '1080P' as const, aspect_ratio: '21:9' as const, audio: false }
   mock.fetchWan3PrimeTrendPlan.mockResolvedValue({

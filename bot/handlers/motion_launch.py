@@ -256,7 +256,7 @@ async def generate_motion(request, api):
                 return _pending(receipt["receipt_id"])
             return web.json_response({
                 "ok": False, "code": "motion_rejected",
-                "error": "Провайдер отклонил запуск Motion. Списание возвращено.",
+                "error": "Не удалось запустить Motion. Списание возвращено.",
             }, status=400)
         await store.unknown(receipt["receipt_id"])
         return _pending(receipt["receipt_id"])
