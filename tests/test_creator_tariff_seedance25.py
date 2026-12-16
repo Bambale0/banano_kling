@@ -337,7 +337,7 @@ async def test_acceptance_guard_is_set_before_first_database_operation(launch_en
     else:
         msg = message()
         await public._public_message_launch(msg, telegram_state(body()), "Camera pans")
-        assert "Видео принято провайдером" in msg.answer.await_args.args[0]
+        assert "Задача отправлена, но статус пока не подтверждён" in msg.answer.await_args.args[0]
     public._launch_provider.assert_awaited_once()
     miniapp.add_credits.assert_not_awaited()
     public.generation_module.add_credits.assert_not_awaited()
