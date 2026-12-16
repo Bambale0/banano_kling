@@ -76,6 +76,26 @@ describe('TaskDetailPanel publication references', () => {
     } as unknown as ReturnType<typeof useApp>)
   })
 
+  it('renders exactly one video download with preview and trend controls', () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    const download = { browser_url: 'https://example.test/download.mp4' }
+    mockedUseApp.mockReturnValue({
+      ...context, state: { ...context.state, user: { ...context.state.user, isAdmin: true } },
+      taskDetail: { ...context.taskDetail!, task_id: 'wan3_synthetic', model: 'wan_3',
+        model_label: 'Wan 3.0', video_download: download },
+    } as ReturnType<typeof useApp>)
+    const view = render(<TaskDetailPanel />)
+    const buttons = screen.getAllByRole('link', { name: 'Скачать видео' })
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toHaveAttribute('href', download.browser_url)
+    expect(view.container.querySelector('video')).toHaveAttribute('src', 'https://example.test/result.mp4')
+    expect(screen.getByText('Повторить Wan со всеми настройками')).toBeInTheDocument()
+    for (let i = 0; i < 5; i++) {
+      view.rerender(<TaskDetailPanel />)
+      expect(screen.getAllByRole('link', { name: 'Скачать видео' })).toHaveLength(1)
+    }
+  })
+
   it.each(['profile', 'feed'] as const)('opens the Telegram post-format picker after publication to %s', async (scope) => {
     const context = mockedUseApp.getMockImplementation()!()
     const shareUrl = 'https://t.me/Neuromixx_bot?start=sharepost_55'

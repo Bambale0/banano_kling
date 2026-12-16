@@ -500,7 +500,7 @@ export function TaskDetailPanel() {
               )}
 
               {taskDetail.status === 'completed' && taskDetail.type === 'video' && taskDetail.video_download && (
-                <StudioVideoDownloadButton key={taskDetail.task_id} download={taskDetail.video_download} />
+                <StudioVideoDownloadButton key={`studio-download:${taskDetail.task_id}`} download={taskDetail.video_download} />
               )}
 
               {taskDetail.result_url && taskDetail.status === 'completed' && (taskDetail.type === 'audio' || taskDetail.type === 'character') && (
@@ -531,12 +531,12 @@ export function TaskDetailPanel() {
 
               {/* Info grid */}
               {taskDetail.type === 'image' && taskDetail.status === 'completed' && taskDetail.result_url
-                ? <VkChatDelivery key={taskDetail.task_id} taskId={taskDetail.task_id} /> : null}
+                ? <VkChatDelivery key={`vk-chat-delivery:${taskDetail.task_id}`} taskId={taskDetail.task_id} /> : null}
               {taskDetail.type === 'video' && taskDetail.status === 'completed' && (
                 <GenjutsuButton taskId={taskDetail.task_id} compact />
               )}
               {state.user.isAdmin && (taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3' || isHappyWanModel(taskDetail.model)) && taskDetail.status === 'completed' && taskDetail.prompt_actions_allowed !== false ? (
-                <Wan3TrendPublisher key={taskDetail.task_id} taskId={taskDetail.task_id} />
+                <Wan3TrendPublisher key={`wan-trend-publisher:${taskDetail.task_id}`} taskId={taskDetail.task_id} />
               ) : null}
               {(taskDetail.model === 'wan_3_prime' || taskDetail.model === 'wan_3') && taskDetail.status !== 'pending' ? (
                   <Button type="button" variant="outline" className="w-full" onClick={() => {
