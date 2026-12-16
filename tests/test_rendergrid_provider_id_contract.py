@@ -82,7 +82,7 @@ def test_rendergrid_terminal_failure_keeps_creation_id_for_support() -> None:
 
 
 @pytest.mark.asyncio
-async def test_done_launch_shows_local_and_rendergrid_provider_ids_separately() -> None:
+async def test_done_launch_shows_only_local_id_in_user_notice() -> None:
     bot = _FakeBot()
 
     await miniapp_module._notify_miniapp_image_task_queued(
@@ -101,7 +101,7 @@ async def test_done_launch_shows_local_and_rendergrid_provider_ids_separately() 
     assert len(bot.messages) == 1
     text = bot.messages[0]["text"]
     assert "ID задачи: <code>img_local_123</code>" in text
-    assert "ID провайдера: <code>rg-creation-123</code>" in text
+    assert "rg-creation-123" not in text
 
 
 @pytest.mark.asyncio

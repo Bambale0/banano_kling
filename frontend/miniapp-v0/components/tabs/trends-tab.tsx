@@ -1148,7 +1148,7 @@ export function TrendsTab() {
               onChange={(event) => setModel(event.target.value)}
               className="h-11 w-full rounded-xl border border-border/50 bg-secondary/70 px-3 text-sm text-foreground outline-none focus:border-gold/50"
             >
-              {trendKind === 'video' && <option value="genjutsu">Higgsfield Genjutsu</option>}
+              {trendKind === 'video' && <option value="genjutsu">Genjutsu</option>}
               {availableModels.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.id === 'wan_3' ? 'Wan 3.0 Video' : item.id === 'wan_3_prime' ? 'Wan 3.0 Video Prime' : item.label.replace('🔥 НОВИНКА', '').trim()}
@@ -1166,7 +1166,7 @@ export function TrendsTab() {
                   {genjutsuRecipes.map((recipe) => <option key={recipe.id} value={recipe.id}>{recipe.title} · {recipe.slots.length} фото{recipe.current_cost !== null ? ` · ${recipe.current_cost}🍌` : ''}</option>)}
                 </select>
               </label>
-              {selectedGenjutsuRecipe ? <p className="text-xs text-muted-foreground">Шагов: {selectedGenjutsuRecipe.steps.length}. Поля и роли берутся из рецепта автоматически; скрытый prompt в карточку тренда не попадает.</p> : <p className="text-xs text-muted-foreground">Создайте рецепт в Higgsfield Genjutsu, затем выберите его здесь.</p>}
+              {selectedGenjutsuRecipe ? <p className="text-xs text-muted-foreground">Шагов: {selectedGenjutsuRecipe.steps.length}. Поля и роли берутся из рецепта автоматически; скрытый prompt в карточку тренда не попадает.</p> : <p className="text-xs text-muted-foreground">Создайте рецепт в Genjutsu, затем выберите его здесь.</p>}
             </div>
           ) : isWanUpload ? (
             <>

@@ -156,7 +156,7 @@ def _public_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
     meta.update(
         {
             "label": "🆕 Seedance 2.5 NEW",
-            "description": "Новая Bytedance video-модель: текст, first/last frame и мультимодальные фото/видео/аудио референсы",
+            "description": "Модель для видео: текст, first/last frame и мультимодальные фото/видео/аудио референсы",
             "admin_only": False,
             "is_new": True,
         }
@@ -220,7 +220,7 @@ async def _public_show_screen(target, state: FSMContext, *, edit: bool = True, a
             media_hint = (
                 "Редактирование: загрузите <b>одно исходное видео 4–30с</b>. "
                 "Длительность и формат кадра сохраняются из исходника. "
-                "Для внешних ссылок длительность проверяет провайдер. "
+                "Для внешних ссылок длительность проверяется при запуске. "
                 f"Сейчас видео: <code>{videos}/1</code>."
             )
     else:
@@ -572,7 +572,7 @@ async def _public_message_launch(message: types.Message, state: FSMContext, prom
     accepted_task_id = None
     processing = await message.answer(
         "🆕 <b>Seedance 2.5 · NEW</b>\n"
-        f"Цена: <code>{quote:g}</code>🍌 · отправляю задачу в Kie.ai…",
+        f"Цена: <code>{quote:g}</code>🍌 · отправляю задачу…",
         parse_mode="HTML",
     )
     try:
@@ -592,10 +592,9 @@ async def _public_message_launch(message: types.Message, state: FSMContext, prom
                 if refunded is False:
                     raise RuntimeError("video_refund_unconfirmed")
                 charged = False
-            error = result.get("error") if isinstance(result, dict) else "provider response has no task_id"
             await processing.delete()
             await message.answer(
-                f"❌ Seedance 2.5 не запустилась: <code>{str(error)[:500]}</code>"
+                "❌ Seedance 2.5 не запустилась. Попробуйте ещё раз."
                 + ("\n🍌 Списание возвращено." if refund_attempted and not charged else ""),
                 parse_mode="HTML",
             )
@@ -636,7 +635,7 @@ async def _public_message_launch(message: types.Message, state: FSMContext, prom
                          accepted_task_id, type(exc).__name__)
             try:
                 await message.answer(
-                    "Видео принято провайдером, но статус пока не подтверждён. "
+                    "Задача отправлена, но статус пока не подтверждён. "
                     "Не повторяйте запуск сразу.\n"
                     f"🆔 <code>{accepted_task_id}</code>", parse_mode="HTML",
                 )
@@ -663,7 +662,7 @@ async def _public_message_launch(message: types.Message, state: FSMContext, prom
             if charged else "\n🍌 Списание возвращено." if refund_attempted else ""
         )
         await message.answer(
-            f"❌ Seedance 2.5: <code>{str(exc)[:500]}</code>" + refund_notice,
+            "❌ Не удалось запустить Seedance 2.5." + refund_notice,
             parse_mode="HTML",
         )
     finally:
@@ -884,13 +883,8 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
                     raise RuntimeError("video_refund_unconfirmed")
                 charged = False
             await record_video_repeat_launch(receipt_id, user.id, phase="rejected", cost=0, terminal=True)
-            error = (
-                "провайдер не принял запрос"
-                if source_feed_gen_id
-                else result.get("error") if isinstance(result, dict) else "provider response has no task_id"
-            )
             return web.json_response(
-                {"ok": False, "error": f"Seedance 2.5 не запустилась: {error}."
+                {"ok": False, "error": "Seedance 2.5 не запустилась. Попробуйте ещё раз."
                  + (" Списание возвращено." if refund_attempted and not charged else "")},
                 status=502,
             )
@@ -983,7 +977,7 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
                          accepted_task_id, type(exc).__name__)
             return web.json_response(
                 {"ok": False, "code": "video_status_pending", "task_id": accepted_task_id if task_persisted or not receipt_id else receipt_id,
-                 "error": "Видео принято провайдером, но статус пока не подтверждён. Не повторяйте запуск сразу."},
+                 "error": "Задача отправлена, но статус пока не подтверждён. Не повторяйте запуск сразу."},
                 status=500,
             )
         if private_repeat:
@@ -1041,7 +1035,7 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
                  "error": "Не удалось подтвердить возврат бананов. Требуется проверка платежа; не повторяйте запуск сразу."},
                 status=500,
             )
-        error = "Не удалось запустить видео. Попробуйте ещё раз." if source_feed_gen_id else str(exc)
+        error = "Не удалось запустить видео. Попробуйте ещё раз."
         return web.json_response({"ok": False, "error": error}, status=500)
 
 

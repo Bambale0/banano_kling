@@ -76,7 +76,7 @@ async def test_sync_image_failure_shows_reason_ids_and_retry_once() -> None:
     assert "Не удалось сгенерировать изображение" in text
     assert "Nano Banana Pro" in text
     assert "img_local_123" in text
-    assert "rg-creation-failed-123" in text
+    assert "rg-creation-failed-123" not in text
     assert "moderation blocked it" in text
     assert "Бананы за эту попытку уже возвращены" in text
 

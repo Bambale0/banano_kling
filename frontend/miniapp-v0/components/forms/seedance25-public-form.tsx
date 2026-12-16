@@ -929,7 +929,7 @@ export function Seedance25PublicForm({ model, credits, isAdmin, promptPreset, on
             value={nsfwChecker}
             onChange={setNsfwChecker}
             label="🛡 Дополнительная проверка контента"
-            hint="Включить NSFW-проверку со стороны Kie"
+            hint="Включить дополнительную проверку материалов и промпта"
           />
         </div>
       </details>

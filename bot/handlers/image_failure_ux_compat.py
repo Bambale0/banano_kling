@@ -71,7 +71,6 @@ def build_image_failure_text(failure: dict[str, Any]) -> str:
     local_task_id = _clean(
         failure.get("local_task_id") or failure.get("task_id")
     )
-    provider_task_id = _clean(failure.get("provider_task_id"))
     img_service = _clean(failure.get("img_service")) or "AI"
     model_label = get_image_model_label(img_service)
     reason = make_user_friendly_generation_error(failure.get("reason")) or (
@@ -90,10 +89,6 @@ def build_image_failure_text(failure: dict[str, Any]) -> str:
             f"• ID генерации: <code>{html.escape(local_task_id or '—')}</code>",
         ]
     )
-    if provider_task_id and provider_task_id != local_task_id:
-        lines.append(
-            f"• ID провайдера: <code>{html.escape(provider_task_id)}</code>"
-        )
     lines.append(f"• Причина: {html.escape(reason)}")
     lines.extend(
         [
