@@ -85,14 +85,14 @@ describe('TaskDetailPanel publication references', () => {
         model_label: 'Wan 3.0', video_download: download },
     } as ReturnType<typeof useApp>)
     const view = render(<TaskDetailPanel />)
-    const buttons = screen.getAllByRole('link', { name: 'Скачать видео', exact: true })
+    const buttons = screen.getAllByRole('link', { name: 'Скачать видео' })
     expect(buttons).toHaveLength(1)
     expect(buttons[0]).toHaveAttribute('href', download.browser_url)
     expect(view.container.querySelector('video')).toHaveAttribute('src', 'https://example.test/result.mp4')
     expect(screen.getByText('Повторить Wan со всеми настройками')).toBeInTheDocument()
     for (let i = 0; i < 5; i++) {
       view.rerender(<TaskDetailPanel />)
-      expect(screen.getAllByRole('link', { name: 'Скачать видео', exact: true })).toHaveLength(1)
+      expect(screen.getAllByRole('link', { name: 'Скачать видео' })).toHaveLength(1)
     }
   })
 
