@@ -316,14 +316,19 @@ async def _validate_seedance_sources(
 
 
 def _seedance25_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
-    durations = [-1, *range(4, 31)]
+    from bot.model_capabilities import require_video_capability, video_catalog_options
+
+    capability = require_video_capability(MODEL_KEY)
+    durations = list(capability.durations)
+    options = video_catalog_options(
+        MODEL_KEY, preferred_ratios=("16:9", "adaptive", "9:16"),
+    )
     quality_costs = preset_manager.get_video_quality_costs(MODEL_KEY)
     metadata = {
         "id": MODEL_KEY,
         "label": "🧪 Seedance 2.5 (admin)",
         "description": "Полный admin-preview Bytedance: first/last frame, мультимодальные фото/видео/аудио референсы, audio generation и web search",
-        "durations": durations,
-        "ratios": ["16:9", "adaptive", "9:16", "1:1", "4:3", "3:4", "21:9"],
+        **options,
         "supports": ["text", "imgtxt", "video"],
         "costs": {
             str(duration): preset_manager.get_video_cost_with_quality(
@@ -334,18 +339,15 @@ def _seedance25_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
             for duration in durations
         },
         "quality_costs": quality_costs,
-        "seedance25_resolutions": ["480p", "720p"],
-        "seedance25_output_formats": ["mp4", "mov"],
-        "seedance25_scenarios": ["text", "first_frame", "first_last", "multimodal"],
-        "supports_generate_audio": True,
-        "supports_return_last_frame": True,
-        "supports_web_search": True,
-        "supports_nsfw_checker": True,
-        "supports_auto_duration": True,
-        "camera_control_via_prompt": True,
-        "max_image_references": 30,
-        "max_video_references": 10,
-        "max_audio_references": 10,
+        "seedance25_resolutions": list(capability.resolutions),
+        "seedance25_output_formats": list(capability.output_formats),
+        "seedance25_scenarios": list(capability.modes),
+        "supports_generate_audio": capability.supports_generated_audio,
+        "supports_return_last_frame": capability.supports_return_last_frame,
+        "supports_web_search": capability.supports_web_search,
+        "supports_nsfw_checker": capability.supports_nsfw_checker,
+        "supports_auto_duration": capability.supports_auto_duration,
+        "camera_control_via_prompt": capability.camera_control_via_prompt,
         "admin_only": True,
     }
 

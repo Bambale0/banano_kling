@@ -7,6 +7,224 @@ provider dispatch, billing action, or admin tariff is exposed here.
 from __future__ import annotations
 
 from bot.kling4_tariff import kling4_public_enabled
+from bot.model_capabilities import video_catalog_options
+
+
+# Only take fields that match the existing product DTO. Other fields below
+# intentionally stay surface-owned (e.g. duration presets and virtual ratios).
+def _catalog_fields(model: str, *fields: str) -> dict:
+    options = video_catalog_options(model)
+    return {field: options[field] for field in fields}
+
+
+_GEMINI_OMNI_SCENARIO_MODELS = {
+    "video": "gemini_omni_video",
+    "audio": "gemini_omni_audio",
+    "character": "gemini_omni_character",
+}
+GEMINI_OMNI_INTERNAL_MODELS = frozenset(_GEMINI_OMNI_SCENARIO_MODELS.values())
+
+
+def resolve_catalog_video_model(model: str, generation_type: str) -> str:
+    """Resolve the Omni product card; leave every other route untouched."""
+    if model != "gemini_omni":
+        return model
+    return _GEMINI_OMNI_SCENARIO_MODELS.get(
+        generation_type, _GEMINI_OMNI_SCENARIO_MODELS["video"]
+    )
+
+
+VIDEO_MODELS = (
+    {
+        "id": "v3_pro",
+        "label": "Kling 3.0",
+        "description": "Флагманский видео-режим",
+        "durations": [5, 10, 15],
+        "supports": ["text", "imgtxt"],
+        **_catalog_fields("v3_pro", "ratios", "max_image_references"),
+    },
+    {
+        "id": "v3_std",
+        "label": "Kling v3",
+        "description": "Быстрее и дешевле для everyday-видео",
+        "durations": [5, 10, 15],
+        "supports": ["text", "imgtxt"],
+        **_catalog_fields("v3_std", "ratios", "max_image_references"),
+    },
+    {
+        "id": "v26_pro",
+        "label": "Kling 2.5 Turbo Pro",
+        "description": "Хорош для image-to-video",
+        "supports": ["text", "imgtxt"],
+        "supports_negative_prompt": True,
+        "supports_cfg_scale": True,
+        "max_image_references": 9,
+        **_catalog_fields("v26_pro", "durations", "ratios"),
+    },
+    {
+        "id": "grok_imagine",
+        "label": "Grok Imagine",
+        "description": "Видео из фото с режимами Normal/Fun/Spicy",
+        "durations": [6, 10, 20, 30],
+        "supports": ["imgtxt"],
+        "grok_modes": ["normal", "fun", "spicy"],
+        "max_image_references": 6,
+        **_catalog_fields("grok_imagine", "ratios"),
+    },
+    {
+        "id": "grok_imagine_v15",
+        "label": "Grok Imagine 1.5 NEW🔥🔥🔥",
+        "description": "Видео 1-15 секунд из одного стартового фото",
+        "durations": list(range(1, 16)),
+        "supports": ["imgtxt"],
+        "grok_resolutions": ["480p", "720p"],
+        "max_image_references": 0,
+        **_catalog_fields("grok_imagine_v15", "ratios"),
+    },
+    {
+        "id": "seedance_2",
+        "label": "Seedance 2.0",
+        "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
+        **video_catalog_options("seedance_2"),
+        "supports": ["text", "imgtxt", "video"],
+    },
+    {
+        "id": "wan_3_prime",
+        "label": "Wan 3.0 Video Prime",
+        "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
+        **video_catalog_options("wan_3_prime"),
+        "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
+        "wan_resolutions": ["480P", "720P", "1080P"],
+        "supports_seed": True,
+        "supports_wan_audio": True,
+        "supports_nsfw_checker": True,
+        "requires_quality_pricing": True,
+    },
+    {
+        "id": "wan_3",
+        "label": "Wan 3.0 Video",
+        "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
+        **video_catalog_options("wan_3"),
+        "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
+        "wan_resolutions": ["480P", "720P", "1080P"],
+        "supports_seed": True,
+        "supports_wan_audio": True,
+        "supports_nsfw_checker": True,
+        "requires_quality_pricing": True,
+    },
+    {
+        "id": "gemini_omni",
+        "label": "Gemini Omni",
+        "description": "Единое меню для Gemini Omni Video, Audio ID и Character ID",
+        "durations": [4, 6, 8, 10],
+        "supports": ["text", "imgtxt", "video", "audio", "character"],
+        "omni_modes": ["video", "audio", "character"],
+        "omni_resolutions": ["720p", "1080p", "4k"],
+        "supports_omni_seed": True,
+        "supports_omni_audio_ids": True,
+        "supports_omni_character_ids": True,
+        "supports_omni_character_audio_ids": True,
+        "omni_base_voices": [
+            "achernar",
+            "achird",
+            "algenib",
+            "algieba",
+            "alnilam",
+            "aoede",
+            "autonoe",
+            "callirrhoe",
+            "charon",
+            "despina",
+            "enceladus",
+            "erinome",
+            "fenrir",
+            "gacrux",
+            "iapetus",
+            "kore",
+            "laomedeia",
+            "leda",
+            "orus",
+            "puck",
+            "pulcherrima",
+            "rasalgethi",
+            "sadachbia",
+            "sadaltager",
+            "schedar",
+            "sulafat",
+            "umbriel",
+            "vindemiatrix",
+            "zephyr",
+            "zubenelgenubi",
+        ],
+        "max_audio_references": 1,
+        **_catalog_fields("gemini_omni_video", "ratios", "max_image_references", "max_video_references"),
+    },
+    {
+        "id": "veo3_fast",
+        "label": "Veo 3.1 Fast",
+        "description": "Быстрый кинематографичный рендер",
+        "durations": [2, 4, 6, 8, 10],
+        "supports": ["text", "imgtxt"],
+        "veo_generation_types": [
+            "TEXT_2_VIDEO",
+            "FIRST_AND_LAST_FRAMES_2_VIDEO",
+            "REFERENCE_2_VIDEO",
+        ],
+        "veo_resolutions": ["720p", "1080p", "4k"],
+        "supports_translation": True,
+        "supports_seed": True,
+        "supports_watermark": True,
+        "max_image_references": 9,
+        **_catalog_fields("veo3_fast", "ratios"),
+    },
+    {
+        "id": "motion_control_v26",
+        "label": "Kling 2.6 Motion Control",
+        "description": "Перенос движения по фото персонажа и видео движения",
+        "durations": [5],
+        "supports": ["motion"],
+        "motion_versions": ["2.6"],
+        "motion_modes": ["720p", "1080p"],
+        "max_image_references": 9,
+        **_catalog_fields("motion_control_v26", "ratios", "max_video_references"),
+    },
+    {
+        "id": "motion_control_v30",
+        "label": "Kling 3.0 Motion Control",
+        "description": "Обновлённая версия Motion Control для фото и видео движения",
+        "durations": [5],
+        "ratios": ["motion"],
+        "supports": ["motion"],
+        "motion_versions": ["3.0"],
+        "motion_modes": ["720p", "1080p"],
+        "max_image_references": 9,
+        **_catalog_fields("motion_control_v30", "max_video_references"),
+    },
+    {
+        "id": "avatar_std",
+        "label": "Kling Avatar Standard",
+        "description": "Говорящий аватар по фото и аудио",
+        "durations": [5],
+        "ratios": ["avatar"],
+        "supports": ["avatar"],
+        "requires_audio": True,
+        "requires_image": True,
+        "max_image_references": 9,
+        "max_audio_references": 1,
+    },
+    {
+        "id": "avatar_pro",
+        "label": "Kling Avatar Pro",
+        "description": "Качественный говорящий аватар по фото и аудио",
+        "durations": [5],
+        "ratios": ["avatar"],
+        "supports": ["avatar"],
+        "requires_audio": True,
+        "requires_image": True,
+        "max_image_references": 9,
+        "max_audio_references": 1,
+    },
+)
 
 # Never serialize pricing/internal fields on the independent-browser read
 # surface. The authoritative quote still belongs to the relevant paid service.
@@ -33,7 +251,6 @@ def native_model_metadata(
     preset_manager = miniapp.preset_manager
     _runtime_image_model_metadata = miniapp._runtime_image_model_metadata
     IMAGE_MODELS = miniapp.available_image_models()
-    VIDEO_MODELS = miniapp.VIDEO_MODELS
     from bot.kling4_api import catalog_entry as official_kling4_catalog
     kling4_catalog_entry = kling4_entry or official_kling4_catalog
     public_flag = kling4_public or miniapp.kling4_public_enabled
@@ -68,10 +285,10 @@ def native_model_metadata(
                     **(
                         {
                             "omni_audio_cost": preset_manager.get_video_cost(
-                                "gemini_omni_audio", 6
+                                resolve_catalog_video_model(item["id"], "audio"), 6
                             ),
                             "omni_character_cost": preset_manager.get_video_cost(
-                                "gemini_omni_character", 6
+                                resolve_catalog_video_model(item["id"], "character"), 6
                             ),
                         }
                         if item["id"] == "gemini_omni"

@@ -6,12 +6,17 @@ import json
 from copy import deepcopy
 
 from bot.services.happywan_billing import _rate, build_quote
-from bot.services.happywan_contract import DEFAULT_SCENARIO, RATIOS, RESOLUTIONS
+from bot.services.happywan_contract import (
+    DEFAULT_SCENARIO,
+    OUTPUT_FORMATS,
+    RATIOS,
+    RESOLUTION_OPTIONS,
+    RESOLUTIONS,
+    valid_duration,
+)
+from bot.services.wan3_models import HAPPYWAN_MODELS
 
-MODEL_KEYS = {
-    "happywan": "happywan/video",
-    "happywan_prime": "happywan/video-prime",
-}
+MODEL_KEYS = {key: spec.provider_model for key, spec in HAPPYWAN_MODELS.items()}
 DEFAULTS = {
     "scenario": DEFAULT_SCENARIO,
     "resolution": "720P",
@@ -51,11 +56,11 @@ def validate_model_config(key, model_config):
     if defaults["scenario"] != DEFAULT_SCENARIO:
         raise ValueError("HappyWan opens in reference mode")
     duration = defaults["duration"]
-    if type(duration) is not int or (duration != -1 and not 2 <= duration <= 45):
+    if not valid_duration(duration):
         raise ValueError("Invalid HappyWan default duration")
     if defaults["resolution"] not in RESOLUTIONS or defaults["aspect_ratio"] not in RATIOS:
         raise ValueError("Invalid HappyWan default resolution or ratio")
-    if defaults["output_format"] not in {"mp4", "mov"} or any(
+    if defaults["output_format"] not in OUTPUT_FORMATS or any(
         type(defaults[field]) is not bool for field in ("audio", "return_last_frame")
     ):
         raise ValueError("Invalid HappyWan default output flags")
@@ -78,7 +83,7 @@ def creator_rate_cells(key):
     if key not in MODEL_KEYS:
         raise ValueError("Unknown HappyWan creator model")
     directions = ("input", "output") if key == "happywan_prime" else ("output",)
-    return tuple((quality, direction) for quality in ("480P", "720P", "1080P") for direction in directions)
+    return tuple((quality, direction) for quality in RESOLUTION_OPTIONS for direction in directions)
 
 
 def validate_creator_rates(raw):

@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any, ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 from bot.config import config
+from bot.model_capabilities import require_video_capability
 from bot.services.kling_service import KlingService
 from bot.services.media_input_utils import canonicalize_local_upload_url
 from bot.services.seedance25_identity import (
@@ -32,6 +34,7 @@ from bot.services.seedance_reference_binding import (
 )
 
 logger = logging.getLogger(__name__)
+_SEEDANCE25_CAPABILITY = require_video_capability("seedance_2_5")
 
 
 def get_seedance25_callback_url() -> str:
@@ -67,27 +70,19 @@ class Seedance25Service(KlingService):
     MODEL_NAME = "bytedance/seedance-2-5"
     DEFAULT_ASPECT_RATIO = "16:9"
 
-    ALLOWED_RATIOS = {
-        "1:1",
-        "4:3",
-        "3:4",
-        "16:9",
-        "9:16",
-        "21:9",
-        "adaptive",
-    }
-    ALLOWED_RESOLUTIONS = {"480p", "720p"}
-    ALLOWED_OUTPUT_FORMATS = {"mp4", "mov"}
+    ALLOWED_RATIOS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.aspect_ratios)
+    ALLOWED_RESOLUTIONS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.resolutions)
+    ALLOWED_OUTPUT_FORMATS: ClassVar[set[str]] = set(_SEEDANCE25_CAPABILITY.output_formats)
 
-    MIN_DURATION = 4
-    MAX_DURATION = 30
+    MIN_DURATION = min(value for value in _SEEDANCE25_CAPABILITY.durations if value > 0)
+    MAX_DURATION = max(_SEEDANCE25_CAPABILITY.durations)
     AUTO_DURATION = -1
     # KIE prompt schema: https://docs.kie.ai/market/bytedance/seedance-2-5
     MAX_PROMPT_LENGTH = 30_000
 
-    MAX_REFERENCE_IMAGES = 30
-    MAX_REFERENCE_VIDEOS = 10
-    MAX_REFERENCE_AUDIO = 10
+    MAX_REFERENCE_IMAGES = _SEEDANCE25_CAPABILITY.max_reference_images
+    MAX_REFERENCE_VIDEOS = _SEEDANCE25_CAPABILITY.max_reference_videos
+    MAX_REFERENCE_AUDIO = _SEEDANCE25_CAPABILITY.max_reference_audio
 
     @classmethod
     def normalize_aspect_ratio(cls, value: str, *, scenario: str) -> str:
