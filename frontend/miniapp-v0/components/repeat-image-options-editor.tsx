@@ -46,8 +46,8 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
       {busy ? 'Загрузка…' : 'Добавить изображение варианта'}
       <input type="file" accept="image/*" disabled={busy || options.length >= 12} className="sr-only"
         onChange={async event => {
-          const file = event.target.files?.[0]
-          event.target.value = ''
+          const picker = event.currentTarget
+          const file = picker.files?.[0]
           if (!file || busy) return
           setBusy(true); onBusyChange(true); setError('')
           try {
@@ -63,6 +63,9 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
           } catch (cause) {
             if (alive.current) setError(personalizationError(cause, 'Не удалось загрузить изображение'))
           } finally {
+            // Some mobile pickers invalidate the selected file on reset. Keep it
+            // readable through upload (including a fallback transport).
+            picker.value = ''
             if (alive.current) { setBusy(false); onBusyChange(false) }
           }
         }} />
