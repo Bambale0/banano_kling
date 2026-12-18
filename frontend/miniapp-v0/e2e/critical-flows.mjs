@@ -1534,3 +1534,6 @@ await import('./wan3-prime.mjs')
 
 // Old bot-published works remain reachable with owner reference settings.
 await import('./studio-history.mjs')
+
+// Manual administration uses the shared photo editor for both HappyWan models.
+await import('./happywan-manual-trend.mjs')
