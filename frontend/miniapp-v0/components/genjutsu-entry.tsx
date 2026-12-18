@@ -22,7 +22,7 @@ export function GenjutsuButton({ taskId, compact = false }: { taskId?: string; c
   }, [])
   if (!visible) return null
   return <Button variant="outline" size={compact ? 'sm' : 'default'} className={compact ? '' : 'h-auto min-h-10 w-full whitespace-normal border-gold/30'} onClick={() => openGenjutsu(taskId ? { task_id: taskId } : {})}>
-    {taskId ? 'Изменить в Genjutsu' : 'Higgsfield Genjutsu · движение, замены и стиль'}
+    {taskId ? 'Изменить в Genjutsu' : 'Genjutsu · движение, замены и стиль'}
   </Button>
 }
 
@@ -72,7 +72,7 @@ export function GenjutsuEntry({ onOpenChange }: { onOpenChange?: (open: boolean)
   return <Dialog open={options !== null} onOpenChange={open => { if (!open) window.dispatchEvent(new Event('genjutsu:request-close')) }}>
     <DialogContent showCloseButton={false} className="inset-0 top-0 left-0 h-[100dvh] max-h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 gap-0 overflow-x-hidden overflow-y-auto rounded-none border-0 genjutsu-dialog-scrollport px-3 sm:inset-auto sm:top-[50%] sm:left-[50%] sm:h-auto sm:max-h-[94dvh] sm:w-[calc(100vw-2rem)] sm:max-w-[760px] sm:translate-x-[-50%] sm:translate-y-[-50%] sm:gap-4 sm:rounded-[28px] sm:border sm:p-6" style={{ paddingTop: 'max(1.5rem, calc(max(0px, var(--tg-safe-area-inset-top, 0px)) + max(0px, var(--tg-content-safe-area-inset-top, 0px))), var(--miniapp-safe-top, 0px))', paddingBottom: 'max(1.5rem, var(--miniapp-safe-bottom))' }} onPointerDownOutside={event => event.preventDefault()}>
       <DialogTitle className="sr-only">Студия Genjutsu</DialogTitle>
-      <DialogDescription className="sr-only">Редактирование видео с помощью Higgsfield. Перед запуском показывается стоимость.</DialogDescription>
+      <DialogDescription className="sr-only">Редактирование видео в Genjutsu. Перед запуском показывается стоимость.</DialogDescription>
       {options && <Studio key={session} initial={options} onClose={close} />}
     </DialogContent>
   </Dialog>

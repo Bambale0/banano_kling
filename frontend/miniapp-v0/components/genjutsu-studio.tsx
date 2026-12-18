@@ -39,8 +39,8 @@ const moderationErrors = new Set(['provider_nsfw', 'provider_moderation'])
 
 function stepFailure(errorCode: string) {
   if (moderationErrors.has(errorCode)) return {
-    title: 'Модерация провайдера',
-    detail: 'Higgsfield отклонил запрос по content safety. Это не означает, что контент обязательно NSFW: возможны ложные срабатывания. Попробуйте уточнить формулировку или заменить референс.',
+    title: 'Проверка контента',
+    detail: 'Запрос не прошёл проверку контента. Возможны ложные срабатывания. Попробуйте уточнить формулировку или заменить референс.',
   }
   return { title: 'Ошибка генерации', detail: `Технический код: ${errorCode}. Результаты остальных шагов не потеряны.` }
 }
@@ -417,7 +417,6 @@ export function GenjutsuStudio({ initial = {}, onClose }: {
     <header className="flex min-w-0 items-center justify-between gap-3 border-b border-white/[0.06] px-1 py-3 sm:px-2">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="inline-flex h-7 items-center rounded-full border border-white/10 bg-white/[0.035] px-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Higgsfield</span>
           <span className="text-lg font-semibold tracking-tight">Genjutsu</span>
           <span className="mx-1 hidden h-5 w-px bg-white/20 sm:block" aria-hidden="true" />
           <label className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/[0.07] px-2.5 py-1 text-xs font-medium text-amber-200">

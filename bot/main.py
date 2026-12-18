@@ -899,7 +899,7 @@ def _get_task_model_label(model: str | None, task_type: str | None = None) -> st
         "glow": "Kling Glow",
         "grok_imagine": "Grok Imagine",
         "grok_imagine_v15": "Grok Imagine 1.5 NEW🔥🔥🔥",
-        "seedance_2": "Bytedance Seedance 2.0",
+        "seedance_2": "Seedance 2.0",
         "grok_imagine_i2i": "Grok Imagine i2i",
         "v3_std": "Kling 3 Std",
         "v3_pro": "Kling 3 Pro",
@@ -1691,23 +1691,6 @@ def _public_task_id(task, fallback_task_id: str | None = None) -> str:
         return stored_task_id
     return stored_task_id or str(fallback_task_id or "")
 
-def _provider_task_id_line(task, fallback_task_id: str | None = None) -> str:
-    public_id = _public_task_id(task, fallback_task_id)
-    candidates = []
-    stored_task_id = str(getattr(task, "task_id", "") or "").strip() if task else ""
-    if stored_task_id:
-        candidates.append(stored_task_id)
-    for alias in _extract_task_id_aliases(task):
-        candidates.append(alias)
-    fallback = str(fallback_task_id or "").strip()
-    if fallback:
-        candidates.append(fallback)
-    for candidate in candidates:
-        if candidate and candidate != public_id and not candidate.startswith("img_"):
-            return f"\n• ID провайдера: <code>{_html_fragment(candidate)}</code>"
-    return ""
-
-
 def _build_plain_result_link_text(
     *,
     media_label: str,
@@ -1809,7 +1792,6 @@ async def _send_polled_nexus_image_result(
         "✅ <b>Изображение готово</b>\n"
         f"• Модель: <code>{_html_fragment(model_label)}</code>\n"
         f"• ID задачи: <code>{_html_fragment(display_task_id)}</code>"
-        f"{_provider_task_id_line(task, task_lookup_id)}"
     )
     if getattr(task, "cost", None):
         full_caption += f"\n• Стоимость: <code>{_html_fragment(task.cost)}🍌</code>"
@@ -5071,7 +5053,7 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
         elif "kling/v2-5-turbo" in model_lower:
             service_name = "Kling 2.5 Turbo Pro"
         elif "seedance" in model_lower:
-            service_name = "Bytedance Seedance 2.0"
+            service_name = "Seedance 2.0"
         elif "veo" in model_lower or is_veo_payload:
             service_name = "Veo 3.1"
         elif "gemini-omni-video" in model_lower:
@@ -5356,7 +5338,6 @@ async def handle_kie_ai_webhook(request: web.Request) -> web.Response:
                 f"✅ <b>{'Видео' if is_video else 'Изображение'} готово</b>\n"
                 f"• Модель: <code>{_html_fragment(model_label)}</code>\n"
                 f"• ID задачи: <code>{_html_fragment(display_task_id)}</code>"
-                f"{_provider_task_id_line(task, task_id)}"
             )
             if task.cost:
                 full_caption += f"\n• Стоимость: <code>{_html_fragment(task.cost)}🍌</code>"

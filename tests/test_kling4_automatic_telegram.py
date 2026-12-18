@@ -220,6 +220,66 @@ async def test_reference_type_detected_without_selecting_a_field(
     engine.launch.assert_not_awaited()
 
 
+async def test_automatic_audio_fills_the_named_voice_slot_at_the_limit(
+    telegram, engine, monkeypatch
+):
+    from bot import wan3_prime_api
+
+    state, _message, query = telegram
+    query.data = "k4:open"
+    await kling4.callback(query, state)
+    recipe = (await state.get_data())["k4_recipe"]
+    recipe["input"]["voices"] = [
+        {"name": "First", "audio_url": "https://owned.test/first.mp3"},
+        {"name": "Narrator", "audio_url": ""},
+        {"name": "Last", "audio_url": "https://owned.test/last.mp3"},
+    ]
+    await kling4.save(state, recipe)
+    monkeypatch.setattr(
+        wan3_prime_api,
+        "store_telegram_wan3_prime_media",
+        AsyncMock(return_value={"url": "https://owned.test/speech.mp3"}),
+    )
+
+    await kling4.automatic(incoming(query, 10, audio=file("speech.mp3")), state)
+    voices = (await state.get_data())["k4_recipe"]["input"]["voices"]
+    assert voices == [
+        {"name": "First", "audio_url": "https://owned.test/first.mp3"},
+        {"name": "Narrator", "audio_url": "https://owned.test/speech.mp3"},
+        {"name": "Last", "audio_url": "https://owned.test/last.mp3"},
+    ]
+
+
+@pytest.mark.parametrize("mention_empty", [False, True])
+async def test_prompt_handles_an_empty_voice_in_a_saved_telegram_draft(
+    telegram, engine, mention_empty
+):
+    state, _message, query = telegram
+    query.data = "k4:open"
+    await kling4.callback(query, state)
+    recipe = (await state.get_data())["k4_recipe"]
+    uploaded = {"name": "Voice2", "audio_url": "https://owned.test/speech.mp3"}
+    empty = {"name": "Voice", "audio_url": ""}
+    recipe["input"]["voices"] = [empty, uploaded]
+    await kling4.save(state, recipe)
+    prompt = incoming(query, 10, "Use @Voice" if mention_empty else "Use @Voice2")
+
+    await kling4.automatic(prompt, state)
+    await settled()
+
+    if mention_empty:
+        engine.quote.assert_not_awaited()
+        assert "Добавьте аудио для @Voice" in prompt.answer.await_args.args[0]
+        assert (await state.get_data())["k4_recipe"]["input"]["voices"] == [
+            empty,
+            uploaded,
+        ]
+    else:
+        engine.quote.assert_awaited_once()
+        assert engine.quote.await_args.args[1]["input"]["voices"] == [uploaded]
+        assert engine.launch.await_args.args[1]["input"]["voices"] == [uploaded]
+
+
 async def test_caption_waits_for_entire_album_and_preserves_telegram_order(
     telegram, engine, monkeypatch
 ):

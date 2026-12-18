@@ -34,6 +34,7 @@ from PIL import Image
 
 from bot import db as db_backend
 from bot.config import config
+from bot.utils.user_facing_errors import make_user_friendly_generation_error
 from bot.services.generation_origin import generation_origin_from_context
 from bot.services.kie_market_service import kie_market_service
 from bot.services.kie_webhook_verification import serialize_kie_callback
@@ -1242,17 +1243,17 @@ def _seedance25_failure_text(
 ) -> str:
     if _is_seedance25_copyright_failure(code, fail_msg):
         reason = (
-            "KIE/ByteDance отклонил один из исходных материалов из-за "
+            "Один из исходных материалов не прошёл проверку из-за "
             "ограничений авторских прав. Попробуйте другой референс или исходник."
         )
     else:
-        reason = str(fail_msg or "ошибка провайдера").strip()[:600]
+        reason = (make_user_friendly_generation_error(fail_msg) or "Не удалось завершить генерацию.")[:600]
 
     error_text = str(fail_msg or "").lower()
     editing_hint = ""
     if all(part in error_text for part in ("video editing", "duration", "must be -1")):
         editing_hint = (
-            "\n\nПровайдер определил задачу как редактирование видео. "
+            "\n\nМодель распознала задачу как редактирование видео. "
             "Выберите режим «Редактировать видео» и одно исходное видео 4–30 секунд; "
             "длительность и формат кадра сохраняются из исходника. "
             "Этот режим пока доступен администратору."

@@ -23,7 +23,7 @@ _MODEL_ALIASES = {
     "gemini-3-pro-image-preview": DEFAULT_FEED_MODEL,
     "nano-banana-3": "banana_3",
 }
-_MODEL_LABELS: dict[str, str] = {DEFAULT_FEED_MODEL: "Nano Banana Pro", "genjutsu": "Higgsfield Genjutsu", "banana_3": "Nano Banana 3"}
+_MODEL_LABELS: dict[str, str] = {DEFAULT_FEED_MODEL: "Nano Banana Pro", "genjutsu": "Genjutsu", "banana_3": "Nano Banana 3"}
 _SELECTED_MODEL_BY_TELEGRAM_ID: dict[int, str] = {}
 _FILTER_CACHE: dict[
     tuple[str, str, int | None, bool],

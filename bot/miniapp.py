@@ -26,7 +26,13 @@ from bot.config import config
 from bot.creator_tariff import VideoQuote, quote_video_for_actor
 from bot.kling4_api import catalog_entry as kling4_catalog_entry
 from bot.kling4_tariff import kling4_public_enabled
-from bot.model_capabilities import video_catalog_options
+from bot.model_catalog_service import (
+    GEMINI_OMNI_INTERNAL_MODELS,
+    VIDEO_MODELS,
+)
+from bot.model_catalog_service import (
+    resolve_catalog_video_model as _resolve_gemini_omni_model,
+)
 from bot.payment_platform_policy import vk_payment_provider_denied
 from bot.services.generation_origin import (
     generation_origin_from_context,
@@ -867,211 +873,6 @@ async def _resolve_actor_image_unit_cost(
         )
     return _resolve_image_unit_cost(img_service, img_quality)
 
-VIDEO_MODELS = (
-    {
-        "id": "v3_pro",
-        "label": "Kling 3.0",
-        "description": "Флагманский видео-режим",
-        "durations": [5, 10, 15],
-        "ratios": ["16:9", "9:16", "1:1"],
-        "supports": ["text", "imgtxt"],
-        "max_image_references": 9,
-    },
-    {
-        "id": "v3_std",
-        "label": "Kling v3",
-        "description": "Быстрее и дешевле для everyday-видео",
-        "durations": [5, 10, 15],
-        "ratios": ["16:9", "9:16", "1:1"],
-        "supports": ["text", "imgtxt"],
-        "max_image_references": 9,
-    },
-    {
-        "id": "v26_pro",
-        "label": "Kling 2.5 Turbo Pro",
-        "description": "Хорош для image-to-video",
-        "durations": [5, 10],
-        "ratios": ["16:9", "9:16", "1:1"],
-        "supports": ["text", "imgtxt"],
-        "supports_negative_prompt": True,
-        "supports_cfg_scale": True,
-        "max_image_references": 9,
-    },
-    {
-        "id": "grok_imagine",
-        "label": "Grok Imagine",
-        "description": "Видео из фото с режимами Normal/Fun/Spicy",
-        "durations": [6, 10, 20, 30],
-        "ratios": ["16:9", "9:16", "1:1", "3:2", "2:3"],
-        "supports": ["imgtxt"],
-        "grok_modes": ["normal", "fun", "spicy"],
-        "max_image_references": 6,
-    },
-    {
-        "id": "grok_imagine_v15",
-        "label": "Grok Imagine 1.5 NEW🔥🔥🔥",
-        "description": "Видео 1-15 секунд из одного стартового фото",
-        "durations": list(range(1, 16)),
-        "ratios": ["auto", "16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"],
-        "supports": ["imgtxt"],
-        "grok_resolutions": ["480p", "720p"],
-        "max_image_references": 0,
-    },
-    {
-        "id": "seedance_2",
-        "label": "Bytedance Seedance 2.0",
-        "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
-        **video_catalog_options("seedance_2"),
-        "supports": ["text", "imgtxt", "video"],
-    },
-    {
-        "id": "wan_3_prime",
-        "label": "Wan 3.0 Video Prime",
-        "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
-        **video_catalog_options("wan_3_prime"),
-        "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
-        "wan_resolutions": ["480P", "720P", "1080P"],
-        "supports_seed": True,
-        "supports_wan_audio": True,
-        "supports_nsfw_checker": True,
-        "requires_quality_pricing": True,
-    },
-    {
-        "id": "wan_3",
-        "label": "Wan 3.0 Video",
-        "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
-        **video_catalog_options("wan_3"),
-        "supports": ["text", "imgtxt", "first_last", "video", "edit", "file", "link"],
-        "wan_resolutions": ["480P", "720P", "1080P"],
-        "supports_seed": True,
-        "supports_wan_audio": True,
-        "supports_nsfw_checker": True,
-        "requires_quality_pricing": True,
-    },
-    {
-        "id": "gemini_omni",
-        "label": "Gemini Omni",
-        "description": "Единое меню для Gemini Omni Video, Audio ID и Character ID",
-        "durations": [4, 6, 8, 10],
-        "ratios": ["16:9", "9:16"],
-        "supports": ["text", "imgtxt", "video", "audio", "character"],
-        "omni_modes": ["video", "audio", "character"],
-        "omni_resolutions": ["720p", "1080p", "4k"],
-        "supports_omni_seed": True,
-        "supports_omni_audio_ids": True,
-        "supports_omni_character_ids": True,
-        "supports_omni_character_audio_ids": True,
-        "omni_base_voices": [
-            "achernar",
-            "achird",
-            "algenib",
-            "algieba",
-            "alnilam",
-            "aoede",
-            "autonoe",
-            "callirrhoe",
-            "charon",
-            "despina",
-            "enceladus",
-            "erinome",
-            "fenrir",
-            "gacrux",
-            "iapetus",
-            "kore",
-            "laomedeia",
-            "leda",
-            "orus",
-            "puck",
-            "pulcherrima",
-            "rasalgethi",
-            "sadachbia",
-            "sadaltager",
-            "schedar",
-            "sulafat",
-            "umbriel",
-            "vindemiatrix",
-            "zephyr",
-            "zubenelgenubi",
-        ],
-        "max_image_references": 7,
-        "max_video_references": 1,
-        "max_audio_references": 1,
-    },
-    {
-        "id": "veo3_fast",
-        "label": "Veo 3.1 Fast",
-        "description": "Быстрый кинематографичный рендер",
-        "durations": [2, 4, 6, 8, 10],
-        "ratios": ["16:9", "9:16", "Auto"],
-        "supports": ["text", "imgtxt"],
-        "veo_generation_types": [
-            "TEXT_2_VIDEO",
-            "FIRST_AND_LAST_FRAMES_2_VIDEO",
-            "REFERENCE_2_VIDEO",
-        ],
-        "veo_resolutions": ["720p", "1080p", "4k"],
-        "supports_translation": True,
-        "supports_seed": True,
-        "supports_watermark": True,
-        "max_image_references": 9,
-    },
-    {
-        "id": "motion_control_v26",
-        "label": "Kling 2.6 Motion Control",
-        "description": "Перенос движения по фото персонажа и видео движения",
-        "durations": [5],
-        "ratios": ["1:1"],
-        "supports": ["motion"],
-        "motion_versions": ["2.6"],
-        "motion_modes": ["720p", "1080p"],
-        "max_image_references": 9,
-        "max_video_references": 1,
-    },
-    {
-        "id": "motion_control_v30",
-        "label": "Kling 3.0 Motion Control",
-        "description": "Обновлённая версия Motion Control для фото и видео движения",
-        "durations": [5],
-        "ratios": ["motion"],
-        "supports": ["motion"],
-        "motion_versions": ["3.0"],
-        "motion_modes": ["720p", "1080p"],
-        "max_image_references": 9,
-        "max_video_references": 1,
-    },
-    {
-        "id": "avatar_std",
-        "label": "Kling Avatar Standard",
-        "description": "Говорящий аватар по фото и аудио",
-        "durations": [5],
-        "ratios": ["avatar"],
-        "supports": ["avatar"],
-        "requires_audio": True,
-        "requires_image": True,
-        "max_image_references": 9,
-        "max_audio_references": 1,
-    },
-    {
-        "id": "avatar_pro",
-        "label": "Kling Avatar Pro",
-        "description": "Качественный говорящий аватар по фото и аудио",
-        "durations": [5],
-        "ratios": ["avatar"],
-        "supports": ["avatar"],
-        "requires_audio": True,
-        "requires_image": True,
-        "max_image_references": 9,
-        "max_audio_references": 1,
-    },
-)
-
-GEMINI_OMNI_INTERNAL_MODELS = {
-    "gemini_omni_video",
-    "gemini_omni_audio",
-    "gemini_omni_character",
-}
-
-
 def _find_video_model_meta(model: str) -> dict[str, Any] | None:
     meta = next((item for item in VIDEO_MODELS if item["id"] == model), None)
     if meta:
@@ -1079,16 +880,6 @@ def _find_video_model_meta(model: str) -> dict[str, Any] | None:
     if model in GEMINI_OMNI_INTERNAL_MODELS:
         return next((item for item in VIDEO_MODELS if item["id"] == "gemini_omni"), None)
     return None
-
-
-def _resolve_gemini_omni_model(model: str, generation_type: str) -> str:
-    if model != "gemini_omni":
-        return model
-    if generation_type == "audio":
-        return "gemini_omni_audio"
-    if generation_type == "character":
-        return "gemini_omni_character"
-    return "gemini_omni_video"
 
 
 def _video_pricing_quality(
@@ -2207,8 +1998,6 @@ async def _notify_miniapp_image_task_queued(
         f"• Модель: <code>{html.escape(str(model_label))}</code>\n"
         f"• ID задачи: <code>{html.escape(public_task_id)}</code>"
     )
-    if task_id and task_id != public_task_id:
-        text += f"\n• ID провайдера: <code>{html.escape(task_id)}</code>"
     if unit_cost:
         text += f"\n• Стоимость: <code>{html.escape(str(unit_cost))}🍌</code>"
     if img_ratio:
@@ -6811,6 +6600,7 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
         if _repeat_personalization_allowed(telegram_id):
             from bot.repeat_personalization import (
                 public_enabled,
+                repeat_catalog_image_slot_indices,
                 repeat_image_mode_supported,
             )
 
@@ -6818,6 +6608,8 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
             detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail) and (
                 detail.get("model") not in {"happywan", "happywan_prime"} or public_enabled()
             )
+            if detail["repeat_image_choices_supported"] and detail.get("model") in {"happywan", "happywan_prime"}:
+                detail["repeat_image_slot_indices"] = repeat_catalog_image_slot_indices(detail)
             detail["repeat_user_fields"] = await get_repeat_fields(
                 int(detail.get("feed_id") or 0)
             )

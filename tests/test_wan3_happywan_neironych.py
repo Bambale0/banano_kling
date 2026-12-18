@@ -318,6 +318,79 @@ async def test_native_shared_lifecycle_reservation_and_receipt_recovery(native, 
 
 
 @pytest.mark.asyncio
+async def test_worker_retries_native_503_while_result_polling_is_blocked(native, monkeypatch):
+    import asyncio
+
+    from bot import database
+    from bot.services.preset_manager import preset_manager
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeActor, Wan3PrimeLifecycle
+
+    service, clock = native
+    config = preset_manager.get_price_config()
+    config.setdefault("costs_reference", {}).setdefault("video_models", {})["happywan"] = {
+        "public_enabled": True, "billing_rates": {
+            "480P": {"output": "1.5"}, "720P": {"output": "2.5"}, "1080P": {"output": "4"},
+        },
+    }
+    monkeypatch.setattr(preset_manager, "get_price_config", lambda: config)
+    monkeypatch.setattr(service, "available", AsyncMock(return_value=True))
+    user = await database.get_or_create_user(123457)
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE users SET credits=100 WHERE id=?", (user.id,))
+        await db.commit()
+    actor = Wan3PrimeActor(user_id=user.id, telegram_id=123457)
+    lifecycle = Wan3PrimeLifecycle()
+    request = {"model": "happywan", "scenario": "text", "prompt": "Cup on table",
+               "duration": 5, "resolution": "720P", "aspect_ratio": "9:16", "audio": False}
+    quote = await lifecycle.quote(actor, request)
+    accepted = asyncio.Event()
+    parked = asyncio.Event()
+    bind = lifecycle._bind_provider_id
+
+    async def observe_bind(task_id, operation_id):
+        await bind(task_id, operation_id)
+        accepted.set()
+
+    async def blocked_result_polling():
+        await parked.wait()
+
+    monkeypatch.setattr(lifecycle, "_bind_provider_id", observe_bind)
+    monkeypatch.setattr(lifecycle, "reconcile_once", blocked_result_polling)
+    upstream = AsyncMock(side_effect=service.APIError(503, 60))
+    monkeypatch.setattr(service, "_request_json", upstream)
+    launched = await lifecycle.launch(actor, request, quote, "worker-retry-503")
+    task = launched["task_id"]
+    assert launched["status"] == "unknown"
+    key = service.native_id(task).removeprefix(service.PREFIX)
+    clock[0] += 59
+    await lifecycle._recover_native_happywan(limit=10)
+    upstream.assert_awaited_once()
+    clock[0] += 1
+    upstream.side_effect = [
+        service.APIError(404),
+        (202, {"request_id": "video-recovered-503", "client_request_id": key}),
+    ]
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE wan3_prime_intents SET lease_until=NULL,next_attempt_at=NULL WHERE internal_task_id=?", (task,))
+        await db.commit()
+    await lifecycle.start_worker()
+    try:
+        await asyncio.wait_for(accepted.wait(), timeout=5)
+        first, lookup, second = upstream.await_args_list
+        assert lookup.args[0] == "GET"
+        assert lookup.args[2].endswith(key)
+        assert first.args == second.args
+        assert first.kwargs == second.kwargs
+        assert first.kwargs["key"] == key
+        async with database.db_backend.connect(database.DATABASE_PATH) as db:
+            balance = await (await db.execute("SELECT credits FROM users WHERE id=?", (user.id,))).fetchone()
+        assert balance[0] == 100 - quote.reserve_credits
+        assert (await lifecycle.status(actor, task))["status"] == "submitted"
+    finally:
+        await lifecycle.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_native_reference_uses_https_without_kie_upload(native, monkeypatch):
     service, _ = native
     from bot.services.happywan_transport import submit_happywan

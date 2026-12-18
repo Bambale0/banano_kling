@@ -1,0 +1,473 @@
+[
+  {
+    "id": "v3_pro",
+    "label": "Kling 3.0",
+    "description": "Флагманский видео-режим",
+    "durations": [
+      5,
+      10,
+      15
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "supports": [
+      "text",
+      "imgtxt"
+    ],
+    "max_image_references": 9
+  },
+  {
+    "id": "v3_std",
+    "label": "Kling v3",
+    "description": "Быстрее и дешевле для everyday-видео",
+    "durations": [
+      5,
+      10,
+      15
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "supports": [
+      "text",
+      "imgtxt"
+    ],
+    "max_image_references": 9
+  },
+  {
+    "id": "v26_pro",
+    "label": "Kling 2.5 Turbo Pro",
+    "description": "Хорош для image-to-video",
+    "durations": [
+      5,
+      10
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "supports": [
+      "text",
+      "imgtxt"
+    ],
+    "supports_negative_prompt": true,
+    "supports_cfg_scale": true,
+    "max_image_references": 9
+  },
+  {
+    "id": "grok_imagine",
+    "label": "Grok Imagine",
+    "description": "Видео из фото с режимами Normal/Fun/Spicy",
+    "durations": [
+      6,
+      10,
+      20,
+      30
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "3:2",
+      "2:3"
+    ],
+    "supports": [
+      "imgtxt"
+    ],
+    "grok_modes": [
+      "normal",
+      "fun",
+      "spicy"
+    ],
+    "max_image_references": 6
+  },
+  {
+    "id": "grok_imagine_v15",
+    "label": "Grok Imagine 1.5 NEW🔥🔥🔥",
+    "description": "Видео 1-15 секунд из одного стартового фото",
+    "durations": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "ratios": [
+      "auto",
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3"
+    ],
+    "supports": [
+      "imgtxt"
+    ],
+    "grok_resolutions": [
+      "480p",
+      "720p"
+    ],
+    "max_image_references": 0
+  },
+  {
+    "id": "seedance_2",
+    "label": "Seedance 2.0",
+    "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
+    "durations": [
+      5,
+      10,
+      15
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "1:1"
+    ],
+    "supports": [
+      "text",
+      "imgtxt",
+      "video"
+    ],
+    "max_image_references": 9,
+    "max_video_references": 3,
+    "max_audio_references": 3
+  },
+  {
+    "id": "wan_3_prime",
+    "label": "Wan 3.0 Video Prime",
+    "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
+    "durations": [
+      -1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "ratios": [
+      "adaptive",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "supports": [
+      "text",
+      "imgtxt",
+      "first_last",
+      "video",
+      "edit",
+      "file",
+      "link"
+    ],
+    "wan_resolutions": [
+      "480P",
+      "720P",
+      "1080P"
+    ],
+    "supports_seed": true,
+    "supports_wan_audio": true,
+    "supports_nsfw_checker": true,
+    "requires_quality_pricing": true,
+    "max_image_references": 10,
+    "max_video_references": 5,
+    "max_audio_references": 5
+  },
+  {
+    "id": "wan_3",
+    "label": "Wan 3.0 Video",
+    "description": "Wan 3.0: текст, кадры, референсы, edit, документы и ссылки",
+    "durations": [
+      -1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "ratios": [
+      "adaptive",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+    ],
+    "supports": [
+      "text",
+      "imgtxt",
+      "first_last",
+      "video",
+      "edit",
+      "file",
+      "link"
+    ],
+    "wan_resolutions": [
+      "480P",
+      "720P",
+      "1080P"
+    ],
+    "supports_seed": true,
+    "supports_wan_audio": true,
+    "supports_nsfw_checker": true,
+    "requires_quality_pricing": true,
+    "max_image_references": 10,
+    "max_video_references": 5,
+    "max_audio_references": 5
+  },
+  {
+    "id": "gemini_omni",
+    "label": "Gemini Omni",
+    "description": "Единое меню для Gemini Omni Video, Audio ID и Character ID",
+    "durations": [
+      4,
+      6,
+      8,
+      10
+    ],
+    "ratios": [
+      "16:9",
+      "9:16"
+    ],
+    "supports": [
+      "text",
+      "imgtxt",
+      "video",
+      "audio",
+      "character"
+    ],
+    "omni_modes": [
+      "video",
+      "audio",
+      "character"
+    ],
+    "omni_resolutions": [
+      "720p",
+      "1080p",
+      "4k"
+    ],
+    "supports_omni_seed": true,
+    "supports_omni_audio_ids": true,
+    "supports_omni_character_ids": true,
+    "supports_omni_character_audio_ids": true,
+    "omni_base_voices": [
+      "achernar",
+      "achird",
+      "algenib",
+      "algieba",
+      "alnilam",
+      "aoede",
+      "autonoe",
+      "callirrhoe",
+      "charon",
+      "despina",
+      "enceladus",
+      "erinome",
+      "fenrir",
+      "gacrux",
+      "iapetus",
+      "kore",
+      "laomedeia",
+      "leda",
+      "orus",
+      "puck",
+      "pulcherrima",
+      "rasalgethi",
+      "sadachbia",
+      "sadaltager",
+      "schedar",
+      "sulafat",
+      "umbriel",
+      "vindemiatrix",
+      "zephyr",
+      "zubenelgenubi"
+    ],
+    "max_image_references": 7,
+    "max_video_references": 1,
+    "max_audio_references": 1
+  },
+  {
+    "id": "veo3_fast",
+    "label": "Veo 3.1 Fast",
+    "description": "Быстрый кинематографичный рендер",
+    "durations": [
+      2,
+      4,
+      6,
+      8,
+      10
+    ],
+    "ratios": [
+      "16:9",
+      "9:16",
+      "Auto"
+    ],
+    "supports": [
+      "text",
+      "imgtxt"
+    ],
+    "veo_generation_types": [
+      "TEXT_2_VIDEO",
+      "FIRST_AND_LAST_FRAMES_2_VIDEO",
+      "REFERENCE_2_VIDEO"
+    ],
+    "veo_resolutions": [
+      "720p",
+      "1080p",
+      "4k"
+    ],
+    "supports_translation": true,
+    "supports_seed": true,
+    "supports_watermark": true,
+    "max_image_references": 9
+  },
+  {
+    "id": "motion_control_v26",
+    "label": "Kling 2.6 Motion Control",
+    "description": "Перенос движения по фото персонажа и видео движения",
+    "durations": [
+      5
+    ],
+    "ratios": [
+      "1:1"
+    ],
+    "supports": [
+      "motion"
+    ],
+    "motion_versions": [
+      "2.6"
+    ],
+    "motion_modes": [
+      "720p",
+      "1080p"
+    ],
+    "max_image_references": 9,
+    "max_video_references": 1
+  },
+  {
+    "id": "motion_control_v30",
+    "label": "Kling 3.0 Motion Control",
+    "description": "Обновлённая версия Motion Control для фото и видео движения",
+    "durations": [
+      5
+    ],
+    "ratios": [
+      "motion"
+    ],
+    "supports": [
+      "motion"
+    ],
+    "motion_versions": [
+      "3.0"
+    ],
+    "motion_modes": [
+      "720p",
+      "1080p"
+    ],
+    "max_image_references": 9,
+    "max_video_references": 1
+  },
+  {
+    "id": "avatar_std",
+    "label": "Kling Avatar Standard",
+    "description": "Говорящий аватар по фото и аудио",
+    "durations": [
+      5
+    ],
+    "ratios": [
+      "avatar"
+    ],
+    "supports": [
+      "avatar"
+    ],
+    "requires_audio": true,
+    "requires_image": true,
+    "max_image_references": 9,
+    "max_audio_references": 1
+  },
+  {
+    "id": "avatar_pro",
+    "label": "Kling Avatar Pro",
+    "description": "Качественный говорящий аватар по фото и аудио",
+    "durations": [
+      5
+    ],
+    "ratios": [
+      "avatar"
+    ],
+    "supports": [
+      "avatar"
+    ],
+    "requires_audio": true,
+    "requires_image": true,
+    "max_image_references": 9,
+    "max_audio_references": 1
+  }
+]

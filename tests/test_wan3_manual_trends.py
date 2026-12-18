@@ -259,6 +259,7 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
     group = {'key': 'clothes', 'label': 'Одежда', 'image_slot_index': 1,
              'image_choices': [{'id': 'coat', 'label': 'Пальто', 'image_url': foreign}]}
     settings['happywan_repeat_fields'] = [group]
+    settings['user_fields'] = [{'key': 'caption', 'label': 'Надпись', 'type': 'text', 'original_value': 'PRIVATE'}]
     with pytest.raises(ValueError, match='своего аккаунта'):
         await publish_manual_trend(admin, **kwargs)
     async with database.db_backend.connect() as conn:
@@ -280,9 +281,10 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
     first = 'https://miniapp.test/uploads/refs/image/818181/first.jpg'
     own = 'https://miniapp.test/uploads/refs/image/818181/own.jpg'
     request = {**public['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': public['repeat_plan_hash'],
-               'repeat_replacements': {'image:0': first}, 'repeat_user_values': {'clothes': 'coat'}}
+               'repeat_replacements': {'image:0': first}, 'repeat_user_values': {'clothes': 'coat', 'caption': 'HELLO'}}
     effective, _, context, _ = await compile_repeat(viewer, request, wan3_prime_probe)
     assert effective['reference_image_urls'] == [first, url]
+    assert 'HELLO' in effective['prompt'] and 'PRIVATE' not in effective['prompt']
     request['repeat_user_values']['clothes'] = f'upload:{own}'
     active_context = context
     effective, _, _, _ = await compile_repeat(viewer, request, wan3_prime_probe)
@@ -293,3 +295,48 @@ async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(mo
         conn.row_factory = database.db_backend.Row
         with pytest.raises(Wan3PrimeValidationError):
             await repeat.verify_repeat_in_transaction(conn, active_context)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('model', ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime'])
+async def test_manual_wan_scalar_fields_are_private_required_and_rendered(monkeypatch, tmp_path, model):
+    from bot.services import wan3_prime_repeat as repeat
+
+    admin, kwargs = await setup_publication(monkeypatch, tmp_path, model)
+    monkeypatch.setattr(repeat, 'ensure_repeat_model_available', lambda *_: None)
+    kwargs['prompt'] = 'PRIVATE Alice holds a sign with 37 beside Image1 and Image2'
+    kwargs['settings']['wan3_recipe']['prompt'] = kwargs['prompt']
+    kwargs['settings']['user_fields'] = [
+        {'key': 'name', 'label': 'Номер', 'type': 'text', 'original_value': 'Alice'},
+        {'key': 'amount', 'label': 'Табличка', 'type': 'number', 'original_value': '37'},
+    ]
+    invalid_publication = deepcopy(kwargs)
+    invalid_publication['settings']['user_fields'][0].pop('original_value')
+    with pytest.raises(Wan3PrimeValidationError, match='исходное значение'):
+        await publish_manual_trend(admin, **invalid_publication)
+    created = await publish_manual_trend(admin, **kwargs)
+    assert (await publish_manual_trend(admin, **kwargs))['trend_id'] == created['trend_id']
+    viewer_row = await database.get_or_create_user(818181)
+    viewer = Wan3PrimeActor(viewer_row.id, viewer_row.telegram_id, is_admin=False)
+    public = public_plan(await get_trend_plan(viewer, created['trend_id']))
+    assert [field['type'] for field in public['repeat_user_fields']] == ['text', 'number']
+    assert all('original_value' not in field and '_explicit_type' not in field
+               for field in public['repeat_user_fields'])
+    assert 'Alice' not in repr(public) and 'PRIVATE' not in repr(public)
+    request = {**public['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': public['repeat_plan_hash'],
+               'repeat_replacements': {'image:0': 'https://viewer.test/own.jpg'}}
+    with pytest.raises(Wan3PrimeValidationError, match='Заполните параметры'):
+        await compile_repeat(viewer, request, wan3_prime_probe)
+    for invalid in ({}, {'name': 'Bob', 'amount': 'many'}, {'name': 'Bob', 'amount': '5', 'extra': 'bad'}):
+        with pytest.raises(Wan3PrimeValidationError):
+            await compile_repeat(viewer, {**request, 'repeat_user_values': invalid}, wan3_prime_probe)
+    effective, _, context, _ = await compile_repeat(
+        viewer, {**request, 'repeat_user_values': {'name': 'Bob', 'amount': '0'}}, wan3_prime_probe,
+    )
+    assert 'Bob holds a sign with 0 beside Image1 and Image2' in effective['prompt']
+    assert 'Alice' not in effective['prompt']
+    assert effective['reference_image_urls'][0] == 'https://viewer.test/own.jpg'
+    async with database.db_backend.connect() as conn:
+        conn.row_factory = database.db_backend.Row
+        await repeat.verify_repeat_in_transaction(conn, context)

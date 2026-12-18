@@ -33,7 +33,7 @@ class _FakeBot:
         return kwargs
 
 
-def test_public_generation_started_text_keeps_trace_ids() -> None:
+def test_public_generation_started_text_keeps_only_public_task_id() -> None:
     text = build_generation_started_text(
         model_label="Nano Banana Pro",
         aspect_ratio="9:16",
@@ -51,11 +51,11 @@ def test_public_generation_started_text_keeps_trace_ids() -> None:
     assert "Запущено задач: <code>1</code>" in text
     assert "Списано: <code>2.5</code>🍌" in text
     assert "ID задачи: <code>img_a642ba273747</code>" in text
-    assert "ID провайдера: <code>b73caaef54145e94e221414a09d76b04</code>" in text
+    assert "b73caaef54145e94e221414a09d76b04" not in text
     assert "Я пришлю его сюда сразу после готовности." in text
 
 
-def test_legacy_telegram_summary_is_normalized_without_losing_trace_ids() -> None:
+def test_legacy_telegram_summary_is_normalized_with_only_public_task_id() -> None:
     legacy = (
         "🚀 <b>Генерация запущена</b>\n"
         "• Модель: <code>Nano Banana Pro</code>\n"
@@ -75,7 +75,7 @@ def test_legacy_telegram_summary_is_normalized_without_losing_trace_ids() -> Non
     assert "Запущено задач: <code>1</code>" in text
     assert "Списано: <code>2.5</code>🍌" in text
     assert "ID задачи: <code>img_a642ba273747</code>" in text
-    assert "ID провайдера: <code>b73caaef54145e94e221414a09d76b04</code>" in text
+    assert "b73caaef54145e94e221414a09d76b04" not in text
     assert "1–3 минут" in text
     assert text.endswith("Я пришлю его сюда сразу после готовности.")
 
@@ -86,7 +86,7 @@ def test_non_generation_message_is_unchanged() -> None:
 
 
 @pytest.mark.asyncio
-async def test_message_proxy_preserves_trace_ids_and_adds_task_label() -> None:
+async def test_message_proxy_hides_provider_id_and_adds_task_label() -> None:
     message = _FakeMessage()
     proxy = _FriendlyMessageProxy(message, reference_count=3)
 
@@ -103,7 +103,7 @@ async def test_message_proxy_preserves_trace_ids_and_adds_task_label() -> None:
     sent_text = message.calls[0][0]
     assert "Референсов: <code>3</code>" in sent_text
     assert "ID задачи: <code>img_internal</code>" in sent_text
-    assert "ID провайдера: <code>provider_internal</code>" in sent_text
+    assert "provider_internal" not in sent_text
 
 
 @pytest.mark.asyncio
@@ -131,7 +131,7 @@ async def test_miniapp_and_pinterest_success_always_send_started_confirmation(st
     assert "🚀 <b>Генерация запущена</b>" in sent["text"]
     assert "Nano Banana Pro" in sent["text"]
     assert "ID задачи: <code>img-trace-id</code>" in sent["text"]
-    assert "ID провайдера: <code>provider-trace-id</code>" in sent["text"]
+    assert "provider-trace-id" not in sent["text"]
     assert "Я пришлю его сюда сразу после готовности." in sent["text"]
 
 

@@ -64,6 +64,6 @@ export function Wan3TrendDraftEditor({ model, disabled, onChange }: {
         </select>
       </label>) : <p className="text-xs text-muted-foreground">В рецепте пока нет материалов для замены.</p>}
     </section>
-    <p className="text-xs text-muted-foreground">Поля шаблона и веб-страницы для ручных трендов Wan пока недоступны. Промпт сохраняется целиком.</p>
+    <p className="text-xs text-muted-foreground">Промпт сохраняется целиком и скрыт от пользователей. Ниже можно настроить текстовые и числовые поля для повтора. Веб-страницы недоступны в ручных трендах.</p>
   </div>
 }

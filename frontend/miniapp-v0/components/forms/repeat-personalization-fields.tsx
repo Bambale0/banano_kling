@@ -132,6 +132,7 @@ export function RepeatPersonalizationFields({
             <Input
               aria-label={field.label}
               type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+              step={field.type === 'number' ? 'any' : undefined}
               value={values[field.key] || ''}
               maxLength={field.max_length}
               placeholder={field.placeholder || `Введите: ${field.label.toLowerCase()}`}
@@ -146,5 +147,11 @@ export function RepeatPersonalizationFields({
 }
 
 export function repeatValuesComplete(fields: TrendUserField[], values: Record<string, string>) {
-  return fields.every((field) => (field.required === false && !field.image_choices?.length) || Boolean(values[field.key]?.trim()))
+  return fields.every(field => {
+    const value = values[field.key]?.trim() || ''
+    if (!value) return field.required === false && !field.image_choices?.length
+    if (field.image_choices?.length) return true
+    if (field.choices?.length && !field.choices.includes(value)) return false
+    return field.type !== 'number' || /^-?\d+(?:[.,]\d+)?$/.test(value)
+  })
 }

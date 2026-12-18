@@ -14,6 +14,12 @@ jest.mock('@/lib/wan3-prime-api', () => ({
 const mock = api as jest.Mocked<typeof api>
 beforeEach(() => { jest.clearAllMocks(); jest.mocked(useOptionalApp).mockReturnValue(null) })
 
+test.each(['happywan', 'happywan_prime'] as const)('shows a provider-neutral %s label', model => {
+  render(<HappyWanForm model={model} credits={20} />)
+  expect(screen.getByText('Видео из ваших материалов', { exact: true })).toBeVisible()
+  expect(screen.queryByText(/\bKIE\b/i)).not.toBeInTheDocument()
+})
+
 test.each(['happywan', 'happywan_prime'] as const)('opening a published %s restores settings and shows price automatically and submits only after one deliberate click', async model => {
   const saved = { ...initialHappyWanRecipe(model), duration: 12, resolution: '1080P' as const, aspect_ratio: '21:9' as const, audio: false }
   mock.fetchWan3PrimeTrendPlan.mockResolvedValue({
@@ -219,4 +225,31 @@ test.each(['trend', 'publication'] as const)('HappyWan %s offers the existing to
   expect(screen.queryByRole('region', { name: 'Пополнение для генерации' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Создать видео' })).toBeEnabled()
   expect(mock.generateHappyWan).not.toHaveBeenCalled()
+})
+
+
+test.each(['happywan', 'happywan_prime'] as const)('curated %s text and number fields survive quote and launch', async model => {
+  mock.fetchWan3PrimeTrendPlan.mockResolvedValue({
+    ok: true, trend_id: 42, repeat_plan_hash: 'scalar-recipe',
+    recipe: initialHappyWanRecipe(model), slots: [],
+    repeat_user_fields: [
+      { key: 'name', label: 'Имя', type: 'text', required: true },
+      { key: 'amount', label: 'Число', type: 'number', required: true },
+    ],
+  })
+  mock.quoteHappyWan.mockResolvedValue(exampleQuote(3, 'scalar-quote'))
+  mock.generateHappyWan.mockResolvedValue({ ok: true, status: 'queued', model, internal_task_id: 'scalar-task', reserve_cost: 3 })
+  render(<HappyWanForm trendId={42} model={model} credits={20} />)
+  const name = await screen.findByLabelText('Имя')
+  const create = screen.getByRole('button', { name: 'Создать видео' })
+  expect(create).toBeDisabled()
+  fireEvent.change(name, { target: { value: 'Анна' } })
+  expect(create).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Число'), { target: { value: '0' } })
+  await waitFor(() => expect(create).toBeEnabled())
+  expect(mock.quoteHappyWan.mock.calls[mock.quoteHappyWan.mock.calls.length - 1][0].recipe.repeat_user_values).toEqual({ name: 'Анна', amount: '0' })
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+  fireEvent.click(create)
+  await waitFor(() => expect(mock.generateHappyWan).toHaveBeenCalledTimes(1))
+  expect(mock.generateHappyWan.mock.calls[0][0].recipe.repeat_user_values).toEqual({ name: 'Анна', amount: '0' })
 })
