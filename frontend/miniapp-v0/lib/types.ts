@@ -213,6 +213,7 @@ export interface TaskDetail extends Task {
   publication_reference_video_indices?: number[]
   repeat_personalization_editor_enabled?: boolean
   repeat_image_choices_supported?: boolean
+  repeat_image_slot_indices?: number[]
   repeat_user_fields?: TrendUserField[]
   request_data?: {
     source_reference_images?: string[]
