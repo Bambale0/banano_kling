@@ -6820,6 +6820,7 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
         if _repeat_personalization_allowed(telegram_id):
             from bot.repeat_personalization import (
                 public_enabled,
+                repeat_catalog_image_slot_indices,
                 repeat_image_mode_supported,
             )
 
@@ -6827,6 +6828,8 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
             detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail) and (
                 detail.get("model") not in {"happywan", "happywan_prime"} or public_enabled()
             )
+            if detail["repeat_image_choices_supported"] and detail.get("model") in {"happywan", "happywan_prime"}:
+                detail["repeat_image_slot_indices"] = repeat_catalog_image_slot_indices(detail)
             detail["repeat_user_fields"] = await get_repeat_fields(
                 int(detail.get("feed_id") or 0)
             )

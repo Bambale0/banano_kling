@@ -98,6 +98,8 @@ export function TaskDetailPanel() {
   const [selectedRepeatReferenceImages, setSelectedRepeatReferenceImages] = useState<Set<number>>(new Set())
   const [selectedRepeatReferenceVideos, setSelectedRepeatReferenceVideos] = useState<Set<number>>(new Set())
   const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
+  const imageSlotInputs = useRef(new Map<string, HTMLSelectElement>())
+  const isHappyWan = taskDetail?.model === 'happywan' || taskDetail?.model === 'happywan_prime'
   const catalogImageSlots = new Set(repeatUserFields.flatMap((field) =>
     field.image_choices?.length && field.image_slot_index !== undefined ? [field.image_slot_index] : [],
   ))
@@ -119,6 +121,8 @@ export function TaskDetailPanel() {
       ?? publicationReferenceImages.map((_, index) => index),
     [taskDetail?.publication_reference_image_indices, publicationReferenceImages],
   )
+  const catalogSlotIndices = taskDetail?.repeat_image_slot_indices
+    ?? publicationReferenceImages.map((_, index) => publicationReferenceImageIndices[index] ?? index)
   const publicationReferenceVideoIndices = useMemo(
     () => taskDetail?.publication_reference_video_indices
       ?? publicationReferenceVideos.map((_, index) => index),
@@ -279,6 +283,14 @@ export function TaskDetailPanel() {
 
   const handlePublish = async () => {
     if (!taskDetail || publishBusy) return
+    if (isHappyWan && taskDetail.repeat_personalization_editor_enabled) {
+      const unmapped = repeatUserFields.find(field => field.image_choices?.length &&
+        (field.image_slot_index === undefined || !catalogSlotIndices.includes(field.image_slot_index)))
+      if (unmapped) {
+        imageSlotInputs.current.get(unmapped.key)?.focus()
+        return
+      }
+    }
     const target = publicationScope === 'profile' ? 'свой профиль' : 'ленту и свой профиль'
     if (!isPublished && !confirmPublication(target)) return
     const repeatFieldsForPublication = repeatUserFields.map((field) =>
@@ -967,7 +979,7 @@ export function TaskDetailPanel() {
                             className="min-h-10 rounded-md border border-border/60 bg-background px-3 text-sm text-foreground"
                           />
                           {!field.image_choices?.length ? <RepeatChoicesEditor
-                            key={`${taskDetail.task_id}:${field.key}`}
+                            key={`${taskDetail.task_id}:text:${field.key}`}
                             field={field}
                             index={index}
                             onChange={(choices) => updateRepeatUserField(index, { choices })}
@@ -990,35 +1002,41 @@ export function TaskDetailPanel() {
                           >
                             <X className="h-4 w-4" />
                           </Button>
-                          {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
-                            privatePreview={taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime'}
-                            onChange={patch => updateRepeatUserField(index, patch)}
-                            onBusyChange={busy => setImageOptionUploads(current => ({ ...current, [field.key]: busy }))} /> : null}
-                          {taskDetail.type === 'video' && field.image_choices?.length && publicationReferenceImages.length > 0 ? (
+                          {taskDetail.type === 'video' && field.image_choices?.length && catalogSlotIndices.length > 0 ? (
                             <label className="col-span-full space-y-1 text-xs text-muted-foreground">
                               <span>Какое фото автора заменяет «{field.label || 'этот вариант'}»?</span>
                               <select aria-label={`Фото для варианта ${field.label || index + 1}`}
+                                ref={(node) => {
+                                  if (node) imageSlotInputs.current.set(field.key, node)
+                                  else imageSlotInputs.current.delete(field.key)
+                                }}
+                                required={isHappyWan}
                                 value={field.image_slot_index ?? ''}
                                 onChange={(event) => updateRepeatUserField(index, {
                                   image_slot_index: event.target.value === '' ? undefined : Number(event.target.value),
                                 })}
-                                className="block min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground">
-                                <option value="">{taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime'
+                                className="block min-h-11 w-full rounded-lg border border-border bg-background px-3 text-base text-foreground">
+                                <option value="">{isHappyWan
                                   ? 'Выберите фото' : 'Автоматически — последние доступные фото'}</option>
-                                {publicationReferenceImages.map((_, imageIndex) => (
-                                  <option key={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
-                                    value={publicationReferenceImageIndices[imageIndex] ?? imageIndex}
-                                    disabled={((taskDetail.model === 'happywan' || taskDetail.model === 'happywan_prime') &&
-                                      selectedRepeatReferenceImages.has(publicationReferenceImageIndices[imageIndex] ?? imageIndex))
+                                {catalogSlotIndices.map((slotIndex, optionIndex) => (
+                                  <option key={slotIndex} value={slotIndex}
+                                    disabled={(isHappyWan && selectedRepeatReferenceImages.has(slotIndex))
                                       || repeatUserFields.some((other, otherIndex) => otherIndex !== index
-                                      && Boolean(other.image_choices?.length)
-                                      && other.image_slot_index === (publicationReferenceImageIndices[imageIndex] ?? imageIndex))}>
-                                    Фото {imageIndex + 1}
+                                        && Boolean(other.image_choices?.length) && other.image_slot_index === slotIndex)}>
+                                    Фото {taskDetail.repeat_image_slot_indices ? slotIndex + 1 : optionIndex + 1}
                                   </option>
                                 ))}
                               </select>
+                              {isHappyWan && (field.image_slot_index === undefined || !catalogSlotIndices.includes(field.image_slot_index)) ? (
+                                <span className="block text-foreground">Выберите номер фото, чтобы опубликовать варианты.</span>
+                              ) : null}
                             </label>
                           ) : null}
+                          {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
+                            privatePreview={isHappyWan}
+                            uploadUnavailable={isHappyWan && !catalogSlotIndices.length}
+                            onChange={patch => updateRepeatUserField(index, patch)}
+                            onBusyChange={busy => setImageOptionUploads(current => ({ ...current, [field.key]: busy }))} /> : null}
                         </div>
                       ))}
                       <Button type="button" variant="outline" size="sm" disabled={repeatUserFields.length >= 6} onClick={addRepeatUserField}>

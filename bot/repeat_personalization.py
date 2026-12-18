@@ -265,6 +265,35 @@ def public_repeat_fields(fields: Sequence[Mapping[str, Any]]) -> list[dict[str, 
     ]
 
 
+def _catalog_image_positions(slots):
+    # "index" in a Wan frame slot can be zero just like image:0.
+    # Use the absolute ordinal among image slots, not the per-field index.
+    image_positions = [
+        pos for pos, slot in enumerate(slots)
+        if slot.get("kind", "image") in {"image", "images"}
+    ]
+    return {
+        ordinal: position for ordinal, position in enumerate(image_positions)
+        if slots[position].get("role") == "reference"
+        and slots[position].get("binding") == "upload"
+    }
+
+
+def repeat_catalog_image_slot_indices(source) -> list[int]:
+    """Only recipe ordinals, never links or details of the original media."""
+    from bot.video_repeat_reference_contract import build_video_repeat_plan
+
+    try:
+        # Offer the underlying slots even when their source URLs are redacted
+        # or unavailable for preview. Publication validates the submitted grant.
+        plan = build_video_repeat_plan({
+            **source, "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+        })
+    except ValueError:
+        return []
+    return list(_catalog_image_positions(plan["images"])) if plan else []
+
+
 def assign_catalog_image_slots(
     slots: Sequence[Mapping[str, Any]],
     fields: Sequence[Mapping[str, Any]],
@@ -283,17 +312,7 @@ def assign_catalog_image_slots(
     image_fields = [field for field in fields if field.get("image_choices")]
     if not image_fields:
         return result
-    # "index" in a Wan frame slot can be zero just like image:0.
-    # Use the absolute ordinal among image slots, not the per-field index.
-    image_positions = [
-        pos for pos, slot in enumerate(result)
-        if slot.get("kind", "image") in {"image", "images"}
-    ]
-    candidates = {
-        ordinal: position for ordinal, position in enumerate(image_positions)
-        if result[position].get("role") == "reference"
-        and result[position].get("binding") == "upload"
-    }
+    candidates = _catalog_image_positions(result)
     if len(candidates) < len(image_fields):
         if any(field.get("image_slot_index") is not None for field in image_fields):
             raise ValueError("Для выбранных вариантов не хватает заменяемых фото")
