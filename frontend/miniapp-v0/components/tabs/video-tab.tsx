@@ -290,17 +290,17 @@ export function VideoTab() {
 
           {effectiveMode === 'seedance25' && !keepSeedanceRepeatInCatalog ? (
             <div className="glass rounded-2xl border border-cyan/20 p-5">
-              <p className="text-xs uppercase tracking-[0.18em] text-cyan/80 mb-2">Seedance queue</p>
+              <p className="text-xs uppercase tracking-[0.18em] text-cyan/80 mb-2">Статус генерации</p>
               <h3 className="font-serif text-lg text-foreground mb-2">Seedance 2.5</h3>
               {seedanceQueued ? (
                 <div className="space-y-2 text-sm">
-                  <p>✅ Задача отправлена в Kie.ai.</p>
+                  <p>✅ Задача отправлена.</p>
                   <p className="break-all font-mono text-xs text-muted-foreground">{seedanceQueued.task_id}</p>
                   <p className="text-xs text-muted-foreground">
                     {seedanceQueued.admin_free
                       ? 'Для администратора списание отключено.'
                       : `Списано ${seedanceQueued.cost}🍌.`}{' '}
-                    Результат придёт в Telegram. Если callback задержится, включён polling fallback.
+                    Бот пришлёт результат в Telegram, когда видео будет готово.
                   </p>
                 </div>
               ) : (

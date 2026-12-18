@@ -986,10 +986,7 @@ def _format_public_task_id_lines(provider_task_id: str | None, local_task_id: st
     provider_id = str(provider_task_id or "").strip()
     local_id = str(local_task_id or "").strip()
     public_id = local_id or provider_id
-    provider_line = ""
-    if provider_id and provider_id != public_id:
-        provider_line = f"• ID провайдера: <code>{html.escape(provider_id)}</code>\n"
-    return html.escape(public_id), provider_line
+    return html.escape(public_id), ""
 
 
 
@@ -3276,7 +3273,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
                 f"• ID задачи: <code>{local_task_id}</code>\n"
                 f"• Формат: <code>{img_ratio.replace(':', '∶')}</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
-                "Жду ответ провайдера.",
+                "Жду подтверждения запуска.",
                 parse_mode="HTML",
             )
         except TelegramBadRequest:
@@ -3584,7 +3581,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
                 f"• ID задачи: <code>{local_task_id}</code>\n"
                 f"• Формат: <code>{img_ratio.replace(':', '∶')}</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
-                "Жду ответ провайдера.",
+                "Жду подтверждения запуска.",
                 parse_mode="HTML",
             )
         except TelegramBadRequest:
@@ -8498,7 +8495,7 @@ async def run_no_preset_video_from_callback(
         if not is_admin and not provider_accepted and not refund_attempted:
             await refund_original_charge()
         await callback.message.answer(
-            "Видео принято провайдером. Проверяем сохранение результата; повторно не запускайте."
+            "Видео принято в обработку. Проверяем сохранение результата; повторно не запускайте."
             if provider_accepted else
             "❌ Не получилось повторить видео. Проверьте баланс перед новым запуском."
         )
@@ -9075,7 +9072,7 @@ async def run_no_preset_video_from_message(
             charged = False
             await add_credits(message.from_user.id, cost)
         await message.answer(
-            "Задача принята провайдером. Проверяем сохранение результата; повторно не запускайте."
+            "Задача принята в обработку. Проверяем сохранение результата; повторно не запускайте."
             if provider_accepted else
             "❌ Не получилось завершить запуск генерации. Бананы за попытку уже возвращены."
         )
@@ -9733,13 +9730,13 @@ async def handle_image_prompt_text(message: types.Message, state: FSMContext):
             ids_preview += f"\n• ещё <code>{extra_count}</code>"
         try:
             await processing_msg.edit_text(
-                "🖼 <b>Задача создана и отправляется провайдеру</b>\n"
+                "🖼 <b>Задача создана и отправляется в обработку</b>\n"
                 f"• Модель: <code>{model_label}</code>\n"
                 f"• Формат: <code>{ratio_label}</code>\n"
                 "• Результат: <code>1 изображение</code>\n"
                 f"• Референсы: <code>{len(reference_images)}</code>\n\n"
                 f"{ids_preview}\n\n"
-                "Жду ответ провайдера.",
+                "Жду подтверждения запуска.",
                 parse_mode="HTML",
             )
         except TelegramBadRequest:

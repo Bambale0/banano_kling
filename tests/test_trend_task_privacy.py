@@ -332,3 +332,39 @@ async def test_legacy_prompt_match_preserves_outer_unicode_whitespace(monkeypatc
     })
     assert payload["task"]["prompt_hidden"] is True
     assert payload["task"]["prompt_preview"] == ""
+
+
+@pytest.mark.asyncio
+async def test_happywan_owner_detail_can_bind_hidden_photo_slots_without_exposing_sources(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot import miniapp, repeat_personalization
+
+    task_id = "hidden-happywan"
+    secret = "https://example.test/hidden-coat.jpg"
+    owned_detail = {
+        "task_id": task_id, "feed_id": 41, "type": "video", "model": "happywan",
+        "prompt": "", "prompt_hidden": True,
+        "request_data": {
+            "model": "happywan", "scenario": "reference",
+            "source_reference_images": [secret],
+            "reference_image_urls": [secret, "https://example.test/hidden-person.jpg"],
+        },
+        "publication_reference_images": [],
+    }
+    get_detail = AsyncMock(return_value=owned_detail)
+    monkeypatch.setattr(miniapp, "_fetch_task_detail", get_detail)
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(5150, {})))
+    monkeypatch.setattr(miniapp, "_repeat_personalization_allowed", lambda _: True)
+    monkeypatch.setattr(miniapp, "get_repeat_fields", AsyncMock(return_value=[]))
+    monkeypatch.setenv(repeat_personalization.PUBLIC_FEATURE_FLAG, "1")
+    request = SimpleNamespace(app={}, json=AsyncMock(return_value={"task_id": task_id}))
+    response = await miniapp.miniapp_task_detail(request)
+    import json
+    task = json.loads(response.text)["task"]
+    get_detail.assert_awaited_once_with(5150, task_id)
+    assert task["repeat_image_slot_indices"] == [0, 1]
+    assert secret not in response.text
+    assert "publication_reference_images" not in task
+    assert task["prompt_hidden"] is True

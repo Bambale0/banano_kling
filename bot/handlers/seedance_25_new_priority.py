@@ -41,7 +41,7 @@ def _priority_model_meta(*, tariff: str = "standard") -> dict[str, Any]:
     meta.update(
         {
             "label": MODEL_LABEL,
-            "description": "Новая Bytedance video-модель: текст, first/last frame и мультимодальные фото/видео/аудио референсы",
+            "description": "Модель для видео: текст, first/last frame и мультимодальные фото/видео/аудио референсы",
             "admin_only": False,
             "is_new": True,
             "priority": 1000,

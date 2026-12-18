@@ -76,6 +76,26 @@ describe('TaskDetailPanel publication references', () => {
     } as unknown as ReturnType<typeof useApp>)
   })
 
+  it('renders exactly one video download with preview and trend controls', () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    const download = { browser_url: 'https://example.test/download.mp4' }
+    mockedUseApp.mockReturnValue({
+      ...context, state: { ...context.state, user: { ...context.state.user, isAdmin: true } },
+      taskDetail: { ...context.taskDetail!, task_id: 'wan3_synthetic', model: 'wan_3',
+        model_label: 'Wan 3.0', video_download: download },
+    } as ReturnType<typeof useApp>)
+    const view = render(<TaskDetailPanel />)
+    const buttons = screen.getAllByRole('link', { name: 'Скачать видео' })
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toHaveAttribute('href', download.browser_url)
+    expect(view.container.querySelector('video')).toHaveAttribute('src', 'https://example.test/result.mp4')
+    expect(screen.getByText('Повторить Wan со всеми настройками')).toBeInTheDocument()
+    for (let i = 0; i < 5; i++) {
+      view.rerender(<TaskDetailPanel />)
+      expect(screen.getAllByRole('link', { name: 'Скачать видео' })).toHaveLength(1)
+    }
+  })
+
   it.each(['profile', 'feed'] as const)('opens the Telegram post-format picker after publication to %s', async (scope) => {
     const context = mockedUseApp.getMockImplementation()!()
     const shareUrl = 'https://t.me/Neuromixx_bot?start=sharepost_55'
@@ -126,6 +146,32 @@ describe('TaskDetailPanel publication references', () => {
       repeatUserFields: [expect.objectContaining({ image_slot_index: 1, image_choices: [
         expect.objectContaining({ image_url: 'happywan-choice-draft:opaque' }),
       ] })],
+    })))
+  })
+
+  it('selects a hidden HappyWan source by slot number, without exposing original photos', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!, task_id: 'happywan-hidden', model: 'happywan', model_label: 'HappyWan',
+      prompt: '', prompt_hidden: true, prompt_actions_allowed: false, request_data: {},
+      publication_reference_images: [], repeat_image_slot_indices: [1, 2],
+      repeat_personalization_editor_enabled: true, repeat_image_choices_supported: true,
+      repeat_user_fields: [{ key: 'clothes', label: 'Одежда', type: 'text', required: true,
+        max_length: 80, image_choices: [{ id: 'coat', label: 'Пальто', image_url: 'happywan-choice-draft:opaque' }] }],
+    } } as ReturnType<typeof useApp>)
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/ }))
+    const slot = screen.getByLabelText('Фото для варианта Одежда')
+    expect(screen.queryByRole('option', { name: 'Фото 1' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Открыть фото-референс/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
+    expect(mockedPublish).not.toHaveBeenCalled()
+    expect(slot).toHaveFocus()
+    fireEvent.change(slot, { target: { value: '2' } })
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('happywan-hidden', expect.objectContaining({
+      repeatReferenceImageIndices: [], repeatReferenceVideoIndices: [],
+      repeatUserFields: [expect.objectContaining({ image_slot_index: 2 })],
     })))
   })
 

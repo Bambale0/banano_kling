@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-_PROVIDER_RE = re.compile(r"\b(?:kie\.ai|kie)\b", re.IGNORECASE)
+_PROVIDER_RE = re.compile(r"(?<![a-z0-9])(?:kie(?:\.ai)?|argolink|rendergrid|cometapi|openrouter|higgsfield|byte[ -]?dance|infai|piapi|replicate|neironych|neuronych|neuronuch|нейроныч)(?![a-z0-9])", re.IGNORECASE)
 _API_KEY_RE = re.compile(r"\b(api\s*key|KIE_AI_API_KEY|authorization)\b", re.IGNORECASE)
 _OVERLOAD_RE = re.compile(
     r"(system load|too high|try again later|server exception|temporar|overload|busy)",

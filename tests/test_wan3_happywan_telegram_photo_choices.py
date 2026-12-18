@@ -191,3 +191,49 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
         replay = await client.post("/generate", json=payload)
         assert replay.status == 200 and (await replay.json())["status"] == "accepted"
         assert provider.creates == 2 and await balance(viewer.user_id) == 100 - 2 * expected_cost
+
+
+@pytest.mark.asyncio
+async def test_telegram_can_fill_scalar_fields_without_losing_photo_selection():
+    from bot.handlers import wan3_prime as wan
+    from tests.test_wan3_prime_telegram_fsm import FakeCallback, FakeMessage, FakeState
+
+    source = plan()
+    source["repeat_user_fields"].extend([
+        {"key": "name", "label": "Имя", "type": "text", "required": True},
+        {"key": "amount", "label": "Табличка", "type": "number", "required": True},
+    ])
+    draft = _draft_from_repeat_plan(source, {
+        "repeat_replacements": {"image:0": "https://test/person"},
+        "repeat_user_values": {"clothes": "coat"},
+    })
+    state = FakeState()
+    message = FakeMessage()
+    await wan._show_dashboard(message, state, draft)
+    with pytest.raises(ValueError, match="Имя"):
+        validate_wan3_draft(draft)
+    buttons = {b.text: b.callback_data for row in message.edits[-1][1]["reply_markup"].inline_keyboard for b in row}
+    await wan.router.callback_query.trigger(FakeCallback(buttons["➕ Имя"]), state=state, raw_state=await state.get_state())
+    await wan.router.message.trigger(FakeMessage(text="Анна"), state=state, raw_state=await state.get_state())
+    await wan.router.callback_query.trigger(FakeCallback(buttons["➕ Табличка"]), state=state, raw_state=await state.get_state())
+    invalid = FakeMessage(text="много")
+    await wan.router.message.trigger(invalid, state=state, raw_state=await state.get_state())
+    assert "числом" in invalid.answers[-1][0]
+    await wan.router.message.trigger(FakeMessage(text="0"), state=state, raw_state=await state.get_state())
+    saved = wan.draft_from_state(await state.get_data())
+    validate_wan3_draft(saved)
+    assert build_wan3_payload(saved)["repeat_user_values"] == {"clothes": "coat", "name": "Анна", "amount": "0"}
+
+
+@pytest.mark.parametrize("model", ["wan_3", "wan_3_prime"])
+def test_wan_scalar_repeat_restores_and_validates_the_same_fields(model):
+    source = plan()
+    source["recipe"]["model"] = model
+    source["slots"] = []
+    source["repeat_user_fields"] = [{"key": "amount", "label": "Число", "type": "number"}]
+    draft = _draft_from_repeat_plan(source)
+    with pytest.raises(ValueError, match="Число"):
+        validate_wan3_draft(draft)
+    restored = _draft_from_repeat_plan(source, {"repeat_user_values": {"amount": "0"}})
+    validate_wan3_draft(restored)
+    assert build_wan3_payload(restored)["repeat_user_values"] == {"amount": "0"}

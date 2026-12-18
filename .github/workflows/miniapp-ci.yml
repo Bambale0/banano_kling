@@ -93,6 +93,8 @@ jobs:
           lib/__tests__/shared-account-api.test.ts
           components/__tests__/task-detail-publication-references.test.tsx
           __tests__/wan3-manual-trend.test.tsx
+          components/__tests__/trend-photo-choice-editor.test.tsx
+          components/tabs/__tests__/trends-tab-seedance-upload.test.tsx
           components/__tests__/balance-sheet-payment.test.tsx
           components/generation-funding-offer.test.tsx
           components/__tests__/trend-runner-user-fields.test.tsx

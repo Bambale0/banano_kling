@@ -233,10 +233,15 @@ def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
     from bot.repeat_personalization import normalize_repeat_fields
 
     if not isinstance(raw_fields, list) or not raw_fields:
-        raise ValueError("Добавьте группы вариантов фото")
+        raise ValueError("Добавьте параметры повтора")
     pending = []
     for field in raw_fields:
-        if (not isinstance(field, dict) or type(field.get("image_slot_index")) is not int
+        if not isinstance(field, dict):
+            raise ValueError("Некорректный параметр повтора")  # noqa: TRY004 - HTTP validation contract
+        if "image_choices" not in field and "image_slot_index" not in field and not field.get("allow_custom_image"):
+            pending.append({**field, "_explicit_type": field.get("type") in ("text", "number", "date")})
+            continue
+        if (type(field.get("image_slot_index")) is not int
                 or not isinstance(field.get("image_choices"), list) or not field["image_choices"]):
             raise ValueError("Выберите заменяемое фото и добавьте варианты")
         options = []
@@ -250,7 +255,7 @@ def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
 
 
 async def attach_trend_choices(db, *, trend_id: int, owner_telegram_id: int, fields):
-    assets = {choice_identity(option["image_url"]) for field in fields for option in field["image_choices"]}
+    assets = {choice_identity(option["image_url"]) for field in fields for option in field.get("image_choices") or ()}
     if any(not item or item[0] != -trend_id for item in assets):
         raise ValueError("Фотография варианта недоступна")
     for asset in sorted(item[1] for item in assets if item):

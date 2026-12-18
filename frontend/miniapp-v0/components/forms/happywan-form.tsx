@@ -90,7 +90,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
   const locked = working || attempted || Boolean(disabled)
   const uploadIssue = Object.values(uploadIssues).some(Boolean) ? 'Завершите загрузку или удалите незагруженные файлы.' : ''
   const repeatFields = plan?.repeat_user_fields || []
-  const personalizationIssue = repeatValuesComplete(repeatFields, recipe.repeat_user_values || {}) ? '' : 'Выберите варианты изображений.'
+  const personalizationIssue = repeatValuesComplete(repeatFields, recipe.repeat_user_values || {}) ? '' : 'Заполните параметры повтора и выберите необходимые варианты фото.'
   const issue = uploadIssue || (repeat
     ? !plan || plan.slots.some(slot => slot.binding === 'upload' && !recipe.repeat_replacements?.[slot.key])
       ? 'Загрузите файлы для всех заменяемых мест.' : personalizationIssue
@@ -251,7 +251,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     <section className={CARD}>
       <div className="flex items-start justify-between gap-2">
         <div><h3 className="font-serif text-lg font-semibold">{recipe.model === 'happywan_prime' ? 'HappyWan Prime' : 'HappyWan'}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">Видео из ваших материалов · KIE</p></div>
+          <p className="mt-1 text-xs text-muted-foreground">Видео из ваших материалов</p></div>
         {isAdmin ? <span className="rounded-full border border-cyan/30 px-2 py-1 text-[10px] text-cyan">Админ</span> : null}
       </div>
       {!repeat ? <div className="grid grid-cols-2 gap-2" aria-label="Сложность редактора">

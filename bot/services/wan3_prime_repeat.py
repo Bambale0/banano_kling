@@ -313,6 +313,8 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
     if not isinstance(edits, str):
         raise Wan3PrimeValidationError("Изменения должны быть текстом")
     original = str(compiled.get("prompt") or "")
+    if plan.get("trend_id") and fields and "repeat_user_values" not in public_input:
+        raise Wan3PrimeValidationError("Заполните параметры повтора тренда", status=409)
     if "repeat_user_values" in public_input:
         from bot.repeat_personalization import (
             append_repeat_images,

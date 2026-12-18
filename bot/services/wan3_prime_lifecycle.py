@@ -280,6 +280,7 @@ class Wan3PrimeLifecycle:
         self.miniapp_root = miniapp_root
         self.telegram_bot = None
         self._runner = None
+        self._native_recovery_runner = None
 
     async def init_schema(self) -> None:
         from bot.services.wan3_prime_schema import execute_wan_ddl
@@ -363,6 +364,29 @@ class Wan3PrimeLifecycle:
         if self._runner is None or self._runner.done():
             self._runner = asyncio.create_task(self._recovery_loop(), name='wan3-prime-recovery')
 
+        if type(self.transport) is LazyWan3PrimeTransport and (
+            self._native_recovery_runner is None or self._native_recovery_runner.done()
+        ):
+            self._native_recovery_runner = asyncio.create_task(
+                self._native_recovery_loop(), name="happywan-native-recovery",
+            )
+
+    async def _native_recovery_loop(self) -> None:
+        from bot.services import happywan_neironych as native
+
+        schema_ready = False
+        while True:
+            try:
+                if not schema_ready:
+                    await native.init_schema()
+                    schema_ready = True
+                await self._recover_native_happywan(limit=50)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retry independently of result delivery
+                logger.error("HappyWan submission recovery iteration failed: error_type=%s", type(exc).__name__)
+            await asyncio.sleep(12)
+
     async def _recovery_loop(self) -> None:
         await asyncio.sleep(1)
         while True:
@@ -376,11 +400,13 @@ class Wan3PrimeLifecycle:
             await asyncio.sleep(12)
 
     async def cleanup(self) -> None:
-        if self._runner is not None:
-            self._runner.cancel()
+        runners = [runner for runner in (self._runner, self._native_recovery_runner) if runner is not None]
+        for runner in runners:
+            runner.cancel()
+        for runner in runners:
             with contextlib.suppress(asyncio.CancelledError):
-                await self._runner
-            self._runner = None
+                await runner
+        self._runner = self._native_recovery_runner = None
         if hasattr(self.transport, "close"):
             await self.transport.close()
 
@@ -978,8 +1004,6 @@ class Wan3PrimeLifecycle:
 
             await recover_expired_submissions()
             await recover_candidates(self, limit=limit)
-            if type(self.transport) is LazyWan3PrimeTransport:
-                await self._recover_native_happywan(limit=limit)
         async with db_backend.connect(_database_path()) as db:
             db.row_factory = db_backend.Row
             if provider_task_id:
@@ -1049,7 +1073,8 @@ class Wan3PrimeLifecycle:
                 WHERE i.status='unknown' AND i.settled=0 AND i.provider_task_id IS NULL
                 AND (i.next_attempt_at IS NULL OR i.next_attempt_at<=CURRENT_TIMESTAMP)
                 AND (i.lease_until IS NULL OR i.lease_until<=CURRENT_TIMESTAMP)
-                ORDER BY i.updated_at LIMIT ?""", (limit,))).fetchall()
+                AND (n.request_id IS NOT NULL OR n.state='rejected' OR n.next_attempt_epoch<=?)
+                ORDER BY i.updated_at, i.id LIMIT ?""", (native._now(), limit))).fetchall()
         for task_id, operation in rows:
             if not await self._claim_reconcile_lease(task_id, respect_backoff=True):
                 continue

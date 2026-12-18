@@ -918,7 +918,7 @@ VIDEO_MODELS = (
     },
     {
         "id": "seedance_2",
-        "label": "Bytedance Seedance 2.0",
+        "label": "Seedance 2.0",
         "description": "Мультимодальная видео-модель с текстом, фото и видео-рефами",
         "durations": [5, 10, 15],
         "ratios": ["16:9", "9:16", "1:1"],
@@ -2218,8 +2218,6 @@ async def _notify_miniapp_image_task_queued(
         f"• Модель: <code>{html.escape(str(model_label))}</code>\n"
         f"• ID задачи: <code>{html.escape(public_task_id)}</code>"
     )
-    if task_id and task_id != public_task_id:
-        text += f"\n• ID провайдера: <code>{html.escape(task_id)}</code>"
     if unit_cost:
         text += f"\n• Стоимость: <code>{html.escape(str(unit_cost))}🍌</code>"
     if img_ratio:
@@ -6822,6 +6820,7 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
         if _repeat_personalization_allowed(telegram_id):
             from bot.repeat_personalization import (
                 public_enabled,
+                repeat_catalog_image_slot_indices,
                 repeat_image_mode_supported,
             )
 
@@ -6829,6 +6828,8 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
             detail["repeat_image_choices_supported"] = repeat_image_mode_supported(detail) and (
                 detail.get("model") not in {"happywan", "happywan_prime"} or public_enabled()
             )
+            if detail["repeat_image_choices_supported"] and detail.get("model") in {"happywan", "happywan_prime"}:
+                detail["repeat_image_slot_indices"] = repeat_catalog_image_slot_indices(detail)
             detail["repeat_user_fields"] = await get_repeat_fields(
                 int(detail.get("feed_id") or 0)
             )

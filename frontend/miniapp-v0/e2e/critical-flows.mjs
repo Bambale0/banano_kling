@@ -1128,7 +1128,7 @@ try {
 
   // Genjutsu is reachable from the shared product shell and loads its real lazy UI.
   await page.getByRole('button', { name: 'Студия', exact: true }).click()
-  await page.getByRole('button', { name: /Higgsfield Genjutsu/ }).click()
+  await page.getByRole('button', { name: /^Genjutsu · движение, замены и стиль$/ }).click()
   const genjutsuRegion = page.getByRole('region', { name: 'Студия Genjutsu' })
   await genjutsuRegion.waitFor()
   await page.getByText('Интеграция ещё не настроена.', { exact: false }).waitFor()

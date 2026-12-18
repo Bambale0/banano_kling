@@ -6,8 +6,7 @@ Mini App notifier historically only spoke for queued tasks. Fast provider respon
 "started" acknowledgement at all.
 
 This compatibility layer keeps provider, billing and persistence logic untouched. It
-normalizes the outbound start message, preserves the local/provider IDs used for support
-and log tracing, and broadens the Mini App acknowledgement to all successful launches
+normalizes the outbound start message, preserves a single support identifier, and broadens the Mini App acknowledgement to all successful launches
 (queued or already done).
 """
 
@@ -68,16 +67,9 @@ def build_generation_started_text(
     if unit_cost not in (None, "", 0, 0.0):
         lines.append(f"• Списано: <code>{html.escape(_clean_number(unit_cost))}</code>🍌")
 
-    trace_lines: list[str] = []
-    if local_task_id:
-        trace_lines.append(f"• ID задачи: <code>{html.escape(str(local_task_id))}</code>")
-    if provider_task_id:
-        trace_lines.append(
-            f"• ID провайдера: <code>{html.escape(str(provider_task_id))}</code>"
-        )
-    if trace_lines:
-        lines.append("")
-        lines.extend(trace_lines)
+    public_task_id = local_task_id or provider_task_id
+    if public_task_id:
+        lines.extend(["", f"• ID задачи: <code>{html.escape(str(public_task_id))}</code>"])
 
     lines.extend(
         [
@@ -94,7 +86,7 @@ def sanitize_generation_started_text(
     *,
     reference_count: int | None = None,
 ) -> Any:
-    """Normalize the legacy Telegram start summary while preserving trace IDs."""
+    """Normalize the legacy Telegram start summary while preserving the public task ID."""
 
     if not isinstance(text, str) or _GENERATION_STARTED_MARKER not in text:
         return text
@@ -108,7 +100,7 @@ def sanitize_generation_started_text(
             task_id = task_match.group(1)
             line = f"• ID задачи: <code>{task_id}</code>"
         elif stripped.startswith("• ID провайдера:"):
-            line = stripped
+            continue
         if stripped.startswith("• Референсов:"):
             has_reference_line = True
         if stripped in _ETA_VARIANTS:

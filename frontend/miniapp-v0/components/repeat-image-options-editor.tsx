@@ -8,8 +8,9 @@ import { uploadFile } from '@/lib/api'
 import { normalizeMiniAppMediaUrl } from '@/lib/media-url'
 import { createTrendRunRequestId } from '@/lib/trend-api'
 
-export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privatePreview = false }: {
+export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privatePreview = false, uploadUnavailable = false }: {
   privatePreview?: boolean
+  uploadUnavailable?: boolean
   field: TrendUserField
   onChange: (patch: Partial<TrendUserField>) => void
   onBusyChange: (busy: boolean) => void
@@ -40,6 +41,7 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
           }}>Удалить</button>
       </div>)}
     </div>
+    {uploadUnavailable ? <p className="text-xs text-muted-foreground">В этой работе нет исходных фото, которые можно заменить вариантом.{options.length ? ' Удалите варианты из этого параметра, чтобы сохранить публикацию.' : ''}</p> : (
     <label className="inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-border px-3 text-xs">
       {busy ? 'Загрузка…' : 'Добавить изображение варианта'}
       <input type="file" accept="image/*" disabled={busy || options.length >= 12} className="sr-only"
@@ -65,6 +67,7 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
           }
         }} />
     </label>
+    )}
     {options.length ? privatePreview
       ? <p className="text-xs text-muted-foreground">При повторе можно выбрать этот вариант или загрузить своё фото.</p>
       : <label className="flex items-center gap-2 text-xs">
