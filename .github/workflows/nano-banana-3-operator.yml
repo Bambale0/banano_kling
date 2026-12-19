@@ -1,0 +1,70 @@
+name: Operate Nano Banana 3 production rates
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+        description: Exact SHA from verified production deploy
+      operation:
+        required: true
+        type: choice
+        options: [preview, publish, reconcile]
+        description: Publish applies only the privately approved rates to this one model
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: tanya-nano3-production-operator
+  cancel-in-progress: false
+
+jobs:
+  operate:
+    name: Apply exact scoped Nano Banana 3 change
+    environment: production-nano3-operator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify the protected release completed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == refs/heads/tanyapi && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          deploy="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production-reliable.yml/runs" \
+            -f head_sha="$EXPECTED_SHA" -f branch=tanyapi -F per_page=20 \
+            --jq '[.workflow_runs[] | select(.conclusion=="success")] | first | .id // empty')"
+          [[ "$deploy" =~ ^[0-9]+$ ]]
+      - name: Publish using the existing pinned production SSH and deploy lock
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          PRIVATE_REQUEST: ${{ secrets.NANO3_OPERATOR_APPROVED_REQUEST }}
+          PROD_SSH_HOST: ${{ secrets.PROD_SSH_HOST }}
+          PROD_SSH_USER: ${{ secrets.PROD_SSH_USER }}
+          PROD_SSH_PORT: ${{ secrets.PROD_SSH_PORT }}
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          PROD_PROJECT_PATH: ${{ secrets.PROD_PROJECT_PATH }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "$PROD_SSH_HOST" && -n "$PROD_SSH_PRIVATE_KEY" && -n "$PROD_SSH_KNOWN_HOSTS" && -n "$PRIVATE_REQUEST" ]]
+          [[ "$OPERATION" == preview || "$OPERATION" == publish || "$OPERATION" == reconcile ]]
+          mkdir -m 0700 -- "$RUNNER_TEMP/nano3-ssh"
+          trap 'rm -rf -- "$RUNNER_TEMP/nano3-ssh"' EXIT
+          umask 077
+          printf '%s\n' "$PROD_SSH_PRIVATE_KEY" | tr -d '\r' >"$RUNNER_TEMP/nano3-ssh/key"
+          printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" | tr -d '\r' >"$RUNNER_TEMP/nano3-ssh/known_hosts"
+          project="${PROD_PROJECT_PATH:-/root/tanya/banano_kling}"
+          printf -v remote 'bash %q %q %q' "$project/scripts/tanya-nano3-operator.sh" "$project" "$GITHUB_SHA"
+          jq -ce --arg action "$OPERATION" '. + {action:$action}' <<<"$PRIVATE_REQUEST" |
+            ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+              -o UserKnownHostsFile="$RUNNER_TEMP/nano3-ssh/known_hosts" \
+              -i "$RUNNER_TEMP/nano3-ssh/key" -p "${PROD_SSH_PORT:-22}" -- \
+              "${PROD_SSH_USER:-root}@$PROD_SSH_HOST" "$remote"
