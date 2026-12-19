@@ -582,7 +582,7 @@ class VideoPromptService:
                 )
             except (
                 aiohttp.ClientError,
-                asyncio.TimeoutError,
+                TimeoutError,
                 RuntimeError,
                 ValueError,
                 TypeError,

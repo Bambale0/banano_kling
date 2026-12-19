@@ -78,7 +78,7 @@ class NeironychMedia:
                         retryable = status in (408, 409, 425, 429) or status >= 500
                         if not retryable or attempt == attempts:
                             raise RuntimeError(f"Media analysis HTTP {status}")
-                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                except (aiohttp.ClientError, TimeoutError) as exc:
                     logger.warning("neironych_media operation=%s attempt=%s error=%s",
                                    operation, attempt, type(exc).__name__)
                     if attempt == attempts:
