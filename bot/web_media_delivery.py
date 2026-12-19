@@ -90,6 +90,17 @@ def _media_type(prefix: bytes, media_type: str) -> tuple[str, str]:
     raise ValueError("Unexpected or unsupported result file signature")
 
 
+def remote_media_max_bytes(media_type: str) -> int:
+    max_bytes = _MAX_IMAGE_BYTES if media_type == "image" else _MAX_VIDEO_BYTES
+    max_bytes = int(os.getenv(
+        "WEB_GENERATION_MAX_IMAGE_BYTES" if media_type == "image"
+        else "WEB_GENERATION_MAX_VIDEO_BYTES", str(max_bytes),
+    ))
+    if not 1_000_000 <= max_bytes <= 2 * 1024 * 1024 * 1024:
+        raise ValueError("Unsafe web media size limit")
+    return max_bytes
+
+
 async def archive_web_result(source_url: str, task_id: str, asset_key: str, media_type: str) -> str:
     """Never expose expiring provider CDN URLs as final results.
 
@@ -103,13 +114,7 @@ async def archive_web_result(source_url: str, task_id: str, asset_key: str, medi
         raise ValueError("Untrusted provider result host")
     if media_type not in ("image", "video"):
         raise ValueError("Unsupported web media type")
-    max_bytes = _MAX_IMAGE_BYTES if media_type == "image" else _MAX_VIDEO_BYTES
-    max_bytes = int(os.getenv(
-        "WEB_GENERATION_MAX_IMAGE_BYTES" if media_type == "image"
-        else "WEB_GENERATION_MAX_VIDEO_BYTES", str(max_bytes),
-    ))
-    if not 1_000_000 <= max_bytes <= 2 * 1024 * 1024 * 1024:
-        raise ValueError("Unsafe web media size limit")
+    max_bytes = remote_media_max_bytes(media_type)
     timeout = aiohttp.ClientTimeout(total=150, sock_connect=12, sock_read=40)
     connector = aiohttp.TCPConnector(
         resolver=_PublicOnlyResolver(), use_dns_cache=False, ttl_dns_cache=0,
