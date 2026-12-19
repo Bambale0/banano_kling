@@ -5955,13 +5955,13 @@ async def _credit_feed_repeat_on_webhook_completion(task_lookup_id: str) -> None
         async with db_backend.connect(DATABASE_PATH) as db:
             db.row_factory = db_backend.Row
             cursor = await db.execute(
-                "SELECT task_id, user_id, cost, source_feed_gen_id FROM generation_tasks WHERE task_id = ?",
+                "SELECT task_id, user_id, cost, source_feed_gen_id, parent_generation_id FROM generation_tasks WHERE task_id = ?",
                 (task_lookup_id,),
             )
             row = await cursor.fetchone()
             if row is None:
                 cursor = await db.execute(
-                    """SELECT task_id, user_id, cost, source_feed_gen_id
+                    """SELECT task_id, user_id, cost, source_feed_gen_id, parent_generation_id
                        FROM generation_tasks
                        WHERE task_id = ?
                           OR EXISTS (
@@ -5980,10 +5980,24 @@ async def _credit_feed_repeat_on_webhook_completion(task_lookup_id: str) -> None
                     (task_lookup_id, task_lookup_id),
                 )
                 row = await cursor.fetchone()
-        if not row or row["source_feed_gen_id"] is None:
-            return
+            if not row or row["source_feed_gen_id"] is None:
+                return
+            entry_id = int(row["source_feed_gen_id"])
+            parent_id = _generation_attr(row, "parent_generation_id")
+            if parent_id and int(parent_id) != entry_id:
+                # A published repost may outlive the original listing. Use the same
+                # visible entry as launch, without turning a private retry into a post.
+                parent = await db.execute(
+                    "SELECT id FROM generation_tasks WHERE id = ? AND status = 'completed' "
+                    "AND (is_public_feed = 1 OR is_profile_visible = 1) "
+                    "AND (source_feed_gen_id = ? OR (source_feed_gen_id IS NULL "
+                    "AND action_type IN ('repeat', 'remix') AND parent_generation_id = ?))",
+                    (parent_id, entry_id, entry_id),
+                )
+                if await parent.fetchone():
+                    entry_id = int(parent_id)
         credited = await credit_feed_prompt_repeat(
-            int(row["source_feed_gen_id"]),
+            entry_id,
             int(row["user_id"]),
             repeat_task_id=str(row["task_id"] or ""),
             credits_spent=float(row["cost"] or 0),
@@ -7132,6 +7146,38 @@ async def _credit_prompt_repeat_reward_in_db(
     return True
 
 
+async def _original_feed_reward_source(db: db_backend.Connection, entry_id: int):
+    """Check publication access at entry, then follow stored prompt ancestry only."""
+    seen: set[int] = set()
+    current_id = entry_id
+    while current_id not in seen:
+        seen.add(current_id)
+        cursor = await db.execute(
+            """
+            SELECT id, user_id, source_feed_gen_id, parent_generation_id, action_type,
+                   is_profile_visible, is_public_feed
+            FROM generation_tasks
+            WHERE id = ? AND type IN ('image', 'video') AND status = 'completed'
+            """,
+            (current_id,),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            logger.warning("Missing feed reward ancestor entry=%s ancestor=%s", entry_id, current_id)
+            return None
+        if current_id == entry_id and not (row["is_profile_visible"] or row["is_public_feed"]):
+            return None
+        ancestor = row["source_feed_gen_id"]
+        # Older repeats may only have a parent. Edits and animations are not repeats.
+        if ancestor is None and row["action_type"] in ("repeat", "remix"):
+            ancestor = row["parent_generation_id"]
+        if ancestor is None:
+            return row
+        current_id = int(ancestor)
+    logger.warning("Cyclic feed reward ancestry entry=%s ancestor=%s", entry_id, current_id)
+    return None
+
+
 async def credit_feed_prompt_repeat(
     source_generation_id: int | str,
     repeater_user_id: int,
@@ -7141,19 +7187,7 @@ async def credit_feed_prompt_repeat(
 ) -> bool:
     async with db_backend.connect(DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
-        cursor = await db.execute(
-            """
-            SELECT id, user_id
-            FROM generation_tasks
-            WHERE id = ?
-              AND type IN ('image', 'video')
-              AND status = 'completed'
-              AND (COALESCE(is_profile_visible, 0) = 1 OR is_public_feed = 1)
-            LIMIT 1
-            """,
-            (int(source_generation_id),),
-        )
-        source = await cursor.fetchone()
+        source = await _original_feed_reward_source(db, int(source_generation_id))
         if not source:
             return False
         credited = await _credit_prompt_repeat_reward_in_db(
