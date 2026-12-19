@@ -143,7 +143,8 @@ class Config:
     # Legacy API Keys (optional fallbacks)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 
-    # OpenRouter Qwen 3.8 — primary video prompt analysis
+    NEIRONYCH_VIDEO_FRAMES: int = int(os.getenv("NEIRONYCH_VIDEO_FRAMES", "24"))
+    # OpenRouter Qwen 3.8 — text analysis
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_BASE_URL: str = os.getenv(
         "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"

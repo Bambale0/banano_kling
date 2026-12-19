@@ -146,9 +146,10 @@ async def test_video_prompt_uses_qwen38_before_kie(monkeypatch) -> None:
     from bot.database import set_bot_setting
 
     await set_bot_setting("media_analysis_provider", "qwen38")
-    qwen = video_module.openrouter_qwen38_service
+    qwen = video_module.neironych_media
+    monkeypatch.setattr(video_module, "_extract_frame_data_urls_sync", lambda *a, **kw: ["a", "b"])
     monkeypatch.setattr(qwen, "enabled", True)
-    monkeypatch.setattr(qwen, "model", "qwen/qwen3.8-max-0902")
+    monkeypatch.setattr(qwen, "model", "qwen3.8-max")
     monkeypatch.setattr(
         qwen,
         "analyze_video",
@@ -159,19 +160,17 @@ async def test_video_prompt_uses_qwen38_before_kie(monkeypatch) -> None:
     service._analyze_with_gpt55 = AsyncMock()
     service._analyze_frames_with_gpt55 = AsyncMock()
 
+    service._download_video_bytes = AsyncMock(return_value=b"video")
+    monkeypatch.setattr(video_module, "_probe_video_duration_sync", lambda _: 12)
     result = await service.analyze_video(
         video_url="https://example.test/clip.mp4",
         duration_seconds=12,
     )
 
     assert result["prompt_ru"] == "Русский посекундный промпт для Seedance 2.0"
-    assert result["provider"] == "qwen/qwen3.8-max-0902"
+    assert result["provider"] == "qwen3.8-max"
     qwen.analyze_video.assert_awaited_once_with(
-        video_url="https://example.test/clip.mp4",
-        user_instruction=_build_video_prompt_instruction(12),
-        system_prompt=None,
-        json_response=False,
-        reasoning_effort="minimal",
+        frames=["a", "b"], duration=12, user_instruction=_build_video_prompt_instruction(12),
     )
     service._analyze_with_gpt55.assert_not_awaited()
     service._analyze_frames_with_gpt55.assert_not_awaited()
@@ -182,9 +181,10 @@ async def test_video_prompt_prefers_probed_file_duration(monkeypatch) -> None:
     from bot.database import set_bot_setting
 
     await set_bot_setting("media_analysis_provider", "qwen38")
-    qwen = video_module.openrouter_qwen38_service
+    qwen = video_module.neironych_media
+    monkeypatch.setattr(video_module, "_extract_frame_data_urls_sync", lambda *a, **kw: ["a", "b"])
     monkeypatch.setattr(qwen, "enabled", True)
-    monkeypatch.setattr(qwen, "model", "qwen/qwen3.8-max-0902")
+    monkeypatch.setattr(qwen, "model", "qwen3.8-max")
     monkeypatch.setattr(
         qwen,
         "analyze_video",

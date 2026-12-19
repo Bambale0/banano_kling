@@ -1135,7 +1135,7 @@ async def test_photo_prompt_service_uses_qwen38_for_image_only(monkeypatch):
         }
     )
     monkeypatch.setattr(
-        "bot.services.photo_prompt_service.openrouter_qwen38_service",
+        "bot.services.photo_prompt_service.neironych_media",
         qwen,
     )
     service._analyze_with_gpt55 = AsyncMock()

@@ -342,7 +342,7 @@ async def test_selected_gemini_does_not_auto_fallback_to_qwen(surface, monkeypat
         "video": video_prompt_service,
         "v2_photo": prompt_analyzer_v2_service,
     }[surface]
-    monkeypatch.setattr(module, "openrouter_qwen38_service", qwen)
+    monkeypatch.setattr(module, "neironych_media", qwen)
     app = web.Application()
     app.router.add_post("/gemini-3.1-pro/v1/chat/completions", provider)
     async with TestServer(app) as server:
@@ -405,7 +405,7 @@ async def test_analysis_trace_links_gemini_retry_to_user(
         "video": video_prompt_service,
         "v2_photo": prompt_analyzer_v2_service,
     }[surface]
-    monkeypatch.setattr(module, "openrouter_qwen38_service", qwen)
+    monkeypatch.setattr(module, "neironych_media", qwen)
     app = web.Application()
     app.router.add_post("/gemini-3.1-pro/v1/chat/completions", provider)
     caplog.set_level(logging.INFO)
@@ -461,7 +461,7 @@ async def test_analysis_terminal_failure_is_sanitized_and_does_not_leak_context(
     qwen = AsyncMock()
     qwen.enabled = True
     qwen.analyze_image.side_effect = RuntimeError(secret)
-    monkeypatch.setattr(module, "openrouter_qwen38_service", qwen)
+    monkeypatch.setattr(module, "neironych_media", qwen)
 
     async def provider(request):
         return web.json_response({"private": secret}, status=401)

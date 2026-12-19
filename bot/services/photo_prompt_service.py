@@ -16,7 +16,7 @@ from bot.services.kie_gemini31_service import (
     trace_analysis_provider,
     trace_media_analysis,
 )
-from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
+from bot.services.neironych_media import neironych_media
 from bot.services.photo_analysis_media import image_source_to_analysis_input
 
 logger = logging.getLogger(__name__)
@@ -268,10 +268,10 @@ class PhotoPromptService:
         image_url: str,
         user_instruction: str,
     ) -> Dict[str, Any]:
-        if not openrouter_qwen38_service.enabled:
-            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+        if not neironych_media.enabled:
+            raise RuntimeError("NEIRONYCH_API_KEY is not configured")
 
-        raw_output = await openrouter_qwen38_service.analyze_image(
+        raw_output = await neironych_media.analyze_image(
             image_url=image_url,
             system_prompt=SYSTEM_PROMPT,
             user_instruction=user_instruction,

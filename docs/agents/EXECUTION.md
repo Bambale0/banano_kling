@@ -1,3 +1,9 @@
+## 2026-12-19 — Qwen photo and video migration
+
+- Baseline tanyapi 6834d176. Preserve media_analysis_provider=qwen38 and existing prices, voice, text, Gemini and video recovery paths. No bot copy changes.
+- Neironych accepts images only for multimodal Qwen. Use ordered, timestamped frames without audio as approved. No OpenRouter fallback for media.
+- Two red adapter tests before implementation. Isolated production-image smoke against the live gateway returned 200 twice on first attempt. A red image and red-to-blue 2s clip (4 frames) were correctly recognized. Verify deployed SHA, container health and gateway logs after CI.
+
 ## 2026-12-12 — Recover large image parser rejections (#817)
 
 - At 16:49:15 UTC a 21,387,890 byte image failed with missing_start_boundary above both JSON thresholds. Retain initial transport selection. Allow one JSON retry through 24 MiB for image_reference only on confirmed invalid_multipart 400.
