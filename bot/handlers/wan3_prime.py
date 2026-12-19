@@ -24,7 +24,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from bot.repeat_personalization import validate_repeat_scalar_value
-from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH
+from bot.services.happywan_contract import HAPPYWAN_MAX_PROMPT_LENGTH, HAPPYWAN_SECONDS
 from bot.services.prompt_fragment_coalescer import (
     PROMPT_FRAGMENT_LONG_QUIET_SECONDS,
     PROMPT_FRAGMENT_LONG_THRESHOLD,
@@ -442,7 +442,7 @@ def settings_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
 
 
 def _wan3_durations(draft: Wan3PrimeDraft) -> tuple[int, ...]:
-    return (-1, *range(2, 46)) if draft.happywan_result_repeat else DURATIONS
+    return (-1, *HAPPYWAN_SECONDS) if draft.happywan_result_repeat else DURATIONS
 
 
 def _wan3_draft_label(draft: Wan3PrimeDraft) -> str:
@@ -463,7 +463,7 @@ def dashboard_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
     rows = [
         [("📎 Материалы", "wan3_materials"), ("✏️ Промпт", "wan3_prompt")],
         [("− 1 с", f"wan3_quick_duration:{max(2, seconds - 1)}"),
-         (duration_label, "wan3_duration_number"),
+         (duration_label, "wan3_duration" if draft.happywan_result_repeat else "wan3_duration_number"),
          ("+ 1 с", f"wan3_quick_duration:{min(_wan3_durations(draft)[-1], seconds + 1)}")],
         [("🔊 Звук: вкл" if draft.audio else "🔇 Звук: выкл", "wan3_toggle:audio"),
          ("⚙️ Настройки", "wan3_settings")],
@@ -1183,12 +1183,29 @@ async def receive_wan3_seed(message: types.Message, state: FSMContext):
     await _show_dashboard(message, state, draft)
 
 
+def _happywan_time_rows(current: int, prefix: str) -> list[list[tuple[str, str]]]:
+    # Common shortcuts only. Every supported second can also be typed directly.
+    return [
+        [(("✓ " if value == current else "") + f"{value} с", f"{prefix}{value}")
+         for value in group if value in HAPPYWAN_SECONDS]
+        for group in ((2, 5, 10, 15), (20, 25, 30, 45))
+    ]
+
+
+def _happywan_time_text(current: int) -> str:
+    selected = "Auto" if current == -1 else f"{current} с"
+    return (f"⏱ Длительность видео · {selected}\n\n"
+            f"Выберите время кнопкой или отправьте число от {HAPPYWAN_SECONDS[0]} до {HAPPYWAN_SECONDS[-1]}.\n"
+            "Auto — модель выберет длительность сама.")
+
+
 def duration_keyboard(draft: Wan3PrimeDraft) -> types.InlineKeyboardMarkup:
     value = 5 if draft.duration == -1 else draft.duration
     return _keyboard([
         [("−", f"wan3_duration_step:{max(2, value - 1)}"),
          (f"{value} с · ввести число", "wan3_duration_number"),
          ("+", f"wan3_duration_step:{min(_wan3_durations(draft)[-1], value + 1)}")],
+        *(_happywan_time_rows(draft.duration, "wan3_quick_duration:") if draft.happywan_result_repeat else []),
         [("✓ Auto" if draft.duration == -1 else "Auto", "wan3_duration_step:-1")],
         [("Готово · к задаче", "wan3_dashboard")],
     ])
@@ -1200,6 +1217,7 @@ async def _show_duration(callback, state, draft):
 
     try:
         await callback.message.edit_text(
+            _happywan_time_text(draft.duration) if draft.happywan_result_repeat else
             "Длительность: " + ("Auto" if draft.duration == -1 else f"{draft.duration} с")
             + "\nИспользуйте −/+ или отправьте целое число 2..30. Auto выбирается отдельно."
             + "\nИсходное видео + результат: не более 30 с. Точную совместимость и стоимость проверит расчёт.",
@@ -1249,8 +1267,9 @@ async def step_wan3_duration(callback: types.CallbackQuery, state: FSMContext):
     invalidate_quote(draft)
     await state.update_data(**draft_to_state(draft))
     if callback.data.startswith("wan3_quick_duration:"):
-        await _show_dashboard(callback.message, state, draft)
-        await callback.answer("Длительность обновлена. Стоимость нужно пересчитать.")
+        await _show_dashboard(callback.message, state, draft, actor_id=callback.from_user.id)
+        await callback.answer("Длительность обновлена." if draft.happywan_result_repeat
+                              else "Длительность обновлена. Стоимость нужно пересчитать.")
     else:
         await _show_duration(callback, state, draft)
 
@@ -1274,7 +1293,7 @@ async def receive_wan3_duration(message: types.Message, state: FSMContext):
     except ValueError as exc:
         await message.answer(str(exc), parse_mode=None)
         return
-    await _show_dashboard(message, state, draft)
+    await _show_dashboard(message, state, draft, actor_id=message.from_user.id)
 
 
 @router.callback_query(StateFilter(*Wan3PrimeStates.__all_states__), F.data == "wan3_quote")
@@ -2107,6 +2126,12 @@ def _happywan_actions(draft):
         if draft["status"] in {None, "unknown"}:
             return _keyboard([row(("Проверить этот запуск", "launch"))])
         return _keyboard([row(("Новая генерация", "new")), [("🔙 К моделям", "video_change_model")]])
+    if draft.get("input_kind") == "duration" and mode != "edit":
+        return _keyboard([
+            *_happywan_time_rows(recipe["duration"], prefix + "seconds:"),
+            row(("✓ Auto" if recipe["duration"] == -1 else "Auto", "auto")),
+            row(("↩️ Назад без изменений", "duration_back")),
+        ])
     rows = []
     if not draft.get("auto_prompt"):
         rows.append(row(("✏️ Описать видео (промпт)", "prompt")))
@@ -2131,7 +2156,9 @@ def _happywan_actions(draft):
         rows.append(row(("Удалить материалы", "clear")))
     rows.append(row(*[(quality, "quality:" + quality) for quality in RESOLUTIONS]))
     if mode != "edit":
-        rows.append(row(("Длительность", "duration"), ("Auto", "auto")))
+        seconds = recipe["duration"]
+        selected = "Auto" if seconds == -1 else f"{seconds} с"
+        rows.append(row((f"⏱ Длительность · {selected}", "duration"), ("Auto", "auto")))
     rows.append(row(("🔊 Звук результата: вкл" if recipe["audio"] else "🔇 Звук результата: выкл", "audio")))
     if draft["pro"] and mode not in {"edit", "extend"}:
         ratios = (*RATIOS, "21:9")
@@ -2149,7 +2176,11 @@ def _happywan_actions(draft):
 def _happywan_text(draft):
     recipe = draft["recipe"]
     label = "HappyWan Prime" if recipe["model"] == "happywan_prime" else "HappyWan"
+    if draft.get("input_kind") == "duration":
+        return _happywan_time_text(recipe["duration"])
     duration = "Auto" if recipe["duration"] == -1 else str(recipe["duration"]) + " с"
+    if recipe["scenario"] == "edit":
+        duration = "длительность исходного видео"
     mode = recipe["scenario"]
     ratio = "Автоформат" if recipe["aspect_ratio"] == "adaptive" else recipe["aspect_ratio"]
     lines = [
@@ -2193,7 +2224,7 @@ def _happywan_text(draft):
         lines.append("Промпт не обновлён. Выберите редактирование описания и пришлите сокращённый текст.")
     if draft.get("input_kind"):
         lines.append("Отправьте: " + {
-            "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд", "duration": "целое число 2–45",
+            "prompt": "текст инструкции. Если Telegram разделит его, отправьте части подряд",
             "image": "фото-референсы или ссылку на изображение",
             "video": "исходное видео или ссылку на него (не готовый результат)",
             "audio": "исходное аудио или ссылку на него",
@@ -2355,6 +2386,13 @@ async def happywan_preview_action(callback: types.CallbackQuery, state: FSMConte
                     draft["input_kind"] = "prompt"
                 elif action == "duration" and recipe["scenario"] != "edit":
                     draft["input_kind"] = "duration"
+                elif action == "duration_back" and recipe["scenario"] != "edit":
+                    draft["input_kind"] = None
+                elif action.startswith("seconds:") and recipe["scenario"] != "edit":
+                    seconds = int(action.split(":", 1)[1])
+                    if seconds not in HAPPYWAN_SECONDS:
+                        raise ValueError("Недопустимая длительность")
+                    recipe["duration"] = seconds
                 elif action == "auto" and recipe["scenario"] != "edit":
                     recipe["duration"] = -1
                 elif action == "audio":
@@ -2501,8 +2539,8 @@ async def receive_happywan_preview(message: types.Message, state: FSMContext):
             return
         try:
             if kind == "duration":
-                if not re.fullmatch(r"\d+", text) or not 2 <= int(text) <= 45 or recipe["scenario"] == "edit":
-                    raise ValueError("Длительность: целое число 2–45 секунд.")
+                if not re.fullmatch(r"\d+", text) or int(text) not in HAPPYWAN_SECONDS or recipe["scenario"] == "edit":
+                    raise ValueError(f"Длительность: целое число {HAPPYWAN_SECONDS[0]}–{HAPPYWAN_SECONDS[-1]} секунд.")
                 recipe["duration"] = int(text)
             elif is_media:
                 if kind not in _HAPPY_FIELDS:

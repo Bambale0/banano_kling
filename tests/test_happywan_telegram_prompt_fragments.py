@@ -438,3 +438,92 @@ async def test_auto_stale_quote_stops_and_requires_explicit_retry(runtime):
     await callback(state, "submit")
     assert len(runtime.launches) == 1
     assert attempts[0]["idempotency_key"] == attempts[1]["idempotency_key"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["happywan", "happywan_prime"])
+async def test_duration_buttons_refresh_quote_and_launch_selected_seconds(runtime, model):
+    state = await open_draft(model)
+    await dispatch(state, message(None, 301, photo=[FakeFile("portrait")], caption="Снег"))
+    draft = await snapshot(state)
+    initial = draft["quote_hash"]
+    picker = await callback(state, "duration")
+    text, kwargs = picker.message.edits[-1]
+    assert "от 2 до 45" in text
+    buttons = {b.text: b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row}
+    assert "15 с" in buttons and "45 с" in buttons
+    assert not any(key.startswith("▶") for key in buttons)
+    for _ in range(2):
+        await wan.router.callback_query.trigger(FakeCallback(buttons["15 с"]), state=state,
+                                                raw_state=await state.get_state())
+    draft = await snapshot(state)
+    assert draft["recipe"]["duration"] == 15 and draft["input_kind"] is None
+    assert draft["quote_hash"] != initial and len(runtime.quotes) == 2 and not runtime.launches
+    assert runtime.quotes[-1]["recipe"]["duration"] == 15
+    await callback(state, "submit")
+    assert [item["recipe"]["duration"] for item in runtime.launches] == [15]
+    assert runtime.launches[0]["quote_hash"] == draft["quote_hash"]
+
+
+@pytest.mark.asyncio
+async def test_duration_manual_auto_cancel_and_edit_guard(runtime):
+    state = await open_draft()
+    await callback(state, "duration")
+    await dispatch(state, message("46", 310))
+    assert (await snapshot(state))["input_kind"] == "duration"
+    await dispatch(state, message("37", 311))
+    assert (await snapshot(state))["recipe"]["duration"] == 37
+    await callback(state, "duration")
+    await callback(state, "duration_back")
+    assert (await snapshot(state))["input_kind"] is None
+    assert (await snapshot(state))["recipe"]["duration"] == 37
+    await callback(state, "auto")
+    assert (await snapshot(state))["recipe"]["duration"] == -1
+    await callback(state, "seconds:2")
+    assert (await snapshot(state))["recipe"]["duration"] == 2
+    await callback(state, "seconds:46")
+    assert (await snapshot(state))["recipe"]["duration"] == 2
+    await callback(state, "pro")
+    await callback(state, "mode:edit")
+    await callback(state, "seconds:10")
+    assert (await snapshot(state))["recipe"]["duration"] == -1
+    assert not runtime.launches
+
+
+@pytest.mark.asyncio
+async def test_repeat_duration_uses_happywan_limits_and_presets(runtime):
+    draft = wan.Wan3PrimeDraft(model="happywan", happywan_result_repeat=True, duration=7)
+    cb = FakeCallback("wan3_duration")
+    await wan._show_duration(cb, FakeState(), draft)
+    text, kwargs = cb.message.edits[-1]
+    assert "от 2 до 45" in text and "не более 30" not in text
+    assert any(b.callback_data == "wan3_quick_duration:45"
+               for row in kwargs["reply_markup"].inline_keyboard for b in row)
+
+
+@pytest.mark.asyncio
+async def test_duration_before_prompt_survives_upload_and_autostart(runtime):
+    state = await open_draft()
+    await callback(state, "duration")
+    await callback(state, "seconds:10")
+    await dispatch(state, message(None, 320, photo=[FakeFile("portrait")]))
+    await dispatch(state, message("Пусть идёт снег", 321))
+    await wait_for_prompt(state)
+    assert [item["recipe"]["duration"] for item in runtime.launches] == [10]
+    assert runtime.quotes[-1]["recipe"]["duration"] == 10
+
+
+@pytest.mark.asyncio
+async def test_trend_duration_button_requotes_with_original_slots(runtime):
+    draft = wan._draft_from_repeat_plan({
+        "recipe": {"model": "happywan_prime", "scenario": "reference", "duration": 8},
+        "trend_id": 45, "repeat_plan_hash": "plan",
+        "slots": [{"kind": "image", "key": "image:0", "role": "reference", "binding": "upload", "index": 0}],
+    }, {"repeat_replacements": {"image:0": "https://owned.test/image/first"}})
+    state = FakeState()
+    await wan._show_dashboard(FakeMessage(), state, draft, actor_id=101)
+    for action in ("wan3_duration", "wan3_quick_duration:45"):
+        await wan.router.callback_query.trigger(FakeCallback(action), state=state, raw_state=await state.get_state())
+    assert [item["recipe"]["duration"] for item in runtime.quotes] == [8, 45]
+    assert runtime.quotes[-1]["recipe"]["repeat_replacements"] == draft.repeat_replacements
+    assert not runtime.launches

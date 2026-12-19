@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 HAPPYWAN_MAX_PROMPT_LENGTH = 20_000
+HAPPYWAN_SECONDS = range(2, 46)
 MODELS = frozenset({"happywan/video", "happywan/video-prime"})
 DEFAULT_SCENARIO = "reference"
 RATIOS = frozenset({"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"})
@@ -38,7 +39,7 @@ def build_request(*, model, scenario=DEFAULT_SCENARIO, prompt="", images=None,
         raise ValueError("Invalid HappyWan prompt")
     if resolution not in RESOLUTIONS or aspect_ratio not in RATIOS:
         raise ValueError("Invalid HappyWan output settings")
-    if type(duration) is not int or (duration != -1 and not 2 <= duration <= 45):
+    if type(duration) is not int or (duration != -1 and duration not in HAPPYWAN_SECONDS):
         raise ValueError("Invalid HappyWan duration")
     if output_format not in {"mp4", "mov"} or any(
         type(value) is not bool for value in (audio, return_last_frame, nsfw_checker)
