@@ -156,6 +156,10 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
     provider = Provider()
     lifecycle = Wan3PrimeLifecycle(preset_manager=prices, transport=provider)
     app = web.Application()
+    from bot import miniapp
+
+    monkeypatch.setattr(miniapp, "DATABASE_PATH", database.DATABASE_PATH)
+    app.router.add_post("/detail", miniapp.miniapp_task_detail)
     app["wan3_prime_lifecycle"] = lifecycle
     for route, handler in [("quote", api._quote_route), ("generate", api._launch_route)]:
         app.router.add_post("/" + route, api._http_boundary(handler))
@@ -185,7 +189,19 @@ async def test_curated_happywan_choice_and_own_photo_pass_real_quote_and_launch_
             accepted = await client.post("/generate", json=payload)
             assert accepted.status == 200, await accepted.text()
             assert provider.recipe.prepared_input["reference_image_urls"] == [portrait, expected]
+            task_id = (await accepted.json())["internal_task_id"]
+            detail = await client.post("/detail", json={**auth, "task_id": task_id})
+            assert detail.status == 200, await detail.text()
+            task = (await detail.json())["task"]
+            hint = {"index": 1, "label": "Одежда"}
+            if selection == "coat":
+                hint["preview"] = choice_url
+                catalog_task_id = task_id
+            assert task["repeat_photo_targets"] == [hint]
+            assert portrait not in repr(task) and own not in repr(task) and "PRIVATE" not in repr(task)
         await database.deactivate_prompt(trend["trend_id"], author_id=admin.user_id)
+        detail = await client.post("/detail", json={**auth, "task_id": catalog_task_id})
+        assert "repeat_photo_targets" not in (await detail.json())["task"]
         revoked = await client.post("/generate", json={**payload, "idempotency_key": "new-after-revocation"})
         assert revoked.status == 404, await revoked.text()
         replay = await client.post("/generate", json=payload)

@@ -149,6 +149,38 @@ describe('TaskDetailPanel publication references', () => {
     })))
   })
 
+  it('matches a unique trend label, allows visual overrides and prepends uploads', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!, task_id: 'photo-target', model: 'happywan', prompt_hidden: true,
+      publication_reference_images: [], repeat_image_slot_indices: [1, 4, 5],
+      repeat_photo_targets: [{ index: 4, label: 'Одежда', preview: 'https://example.test/coat.jpg' }],
+      repeat_personalization_editor_enabled: true, repeat_image_choices_supported: true,
+      repeat_user_fields: [{ key: 'coat', label: ' одежда ', type: 'text', required: true,
+        image_choices: [{ id: 'old', label: 'Старый', image_url: 'happywan-choice-draft:old' }] },
+        { key: 'cake', label: 'Торт', type: 'text', required: true, image_slot_index: 5,
+          image_choices: [{ id: 'pie', label: 'Пирог', image_url: 'happywan-choice-draft:pie' }] }],
+    } } as ReturnType<typeof useApp>)
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/ }))
+    const coat = screen.getAllByRole('button', { name: 'Фото 5 · Одежда' })
+    expect(coat[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(coat[0].querySelector('img')).toHaveAttribute('src', 'https://example.test/coat.jpg')
+    expect(coat[1]).toBeDisabled()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Фото 2' })[0])
+    jest.mocked(uploadFile).mockResolvedValueOnce({ url: 'happywan-choice-draft:new' } as Awaited<ReturnType<typeof uploadFile>>)
+    fireEvent.change(screen.getAllByLabelText('Добавить изображение варианта')[0], {
+      target: { files: [new File(['test'], 'Новый.jpg', { type: 'image/jpeg' })] },
+    })
+    await screen.findByDisplayValue('Новый')
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('photo-target', expect.objectContaining({
+      repeatUserFields: [expect.objectContaining({ image_slot_index: 1, image_choices: [
+        expect.objectContaining({ label: 'Новый' }), expect.objectContaining({ label: 'Старый' }),
+      ] }), expect.objectContaining({ image_slot_index: 5 })],
+    })))
+  })
+
   it('selects a hidden HappyWan source by slot number, without exposing original photos', async () => {
     const context = mockedUseApp.getMockImplementation()!()
     mockedUseApp.mockReturnValue({ ...context, taskDetail: {

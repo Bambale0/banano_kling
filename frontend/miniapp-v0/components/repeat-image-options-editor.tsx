@@ -57,8 +57,8 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
               if (privatePreview) {
                 try { previews.current.set(id, URL.createObjectURL(file)) } catch { /* Local preview is optional. */ }
               }
-              changeRef.current({ type: 'text', choices: [], image_choices: [...(fieldRef.current.image_choices || []),
-                { id, label: (file.name.replace(/\.[^.]+$/, '') || 'Вариант').slice(0, 80), image_url: uploaded.url }] })
+              changeRef.current({ type: 'text', choices: [], image_choices: [
+                { id, label: (file.name.replace(/\.[^.]+$/, '') || 'Вариант').slice(0, 80), image_url: uploaded.url }, ...(fieldRef.current.image_choices || [])] })
             }
           } catch (cause) {
             if (alive.current) setError(personalizationError(cause, 'Не удалось загрузить изображение'))

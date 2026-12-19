@@ -6870,6 +6870,10 @@ async def miniapp_task_detail(request: web.Request) -> web.Response:
             )
             if detail["repeat_image_choices_supported"] and detail.get("model") in {"happywan", "happywan_prime"}:
                 detail["repeat_image_slot_indices"] = repeat_catalog_image_slot_indices(detail)
+                from bot.services.repeat_photo_targets import owner_photo_targets
+
+                if targets := await owner_photo_targets(telegram_id, detail):
+                    detail["repeat_photo_targets"] = targets
             detail["repeat_user_fields"] = await get_repeat_fields(
                 int(detail.get("feed_id") or 0)
             )
