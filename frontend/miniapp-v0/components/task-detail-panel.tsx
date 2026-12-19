@@ -29,6 +29,7 @@ import { SeedanceTrendPublisher } from '@/components/seedance-trend-publisher'
 import { Wan3TrendPublisher } from '@/components/wan3-trend-publisher'
 import { isHappyWanModel } from '@/components/forms/happywan-form'
 import type { TrendUserField } from '@/lib/types'
+import { bindKnownPhotos, PhotoTarget } from '@/components/repeat-photo-targets'
 import { RepeatImageOptionsEditor } from '@/components/repeat-image-options-editor'
 
 const EMPTY_REFERENCE_URLS: string[] = []
@@ -171,7 +172,10 @@ export function TaskDetailPanel() {
     setFeedBlurred(Boolean(taskDetail?.feed_blurred))
     setPublicationScope(taskDetail?.publication_scope === 'profile' ? 'profile' : 'feed')
     setAdultContent(Boolean(taskDetail?.is_adult_content))
-    setRepeatUserFields(taskDetail?.repeat_user_fields || [])
+    setRepeatUserFields(bindKnownPhotos(
+      taskDetail?.repeat_user_fields || [], new Set(savedRepeatImages),
+      taskDetail?.repeat_photo_targets, taskDetail?.repeat_image_slot_indices,
+    ))
     setImageOptionUploads({})
     const savedSelection = taskDetail?.feed_reference_selection
     setSelectedReferenceImages(new Set(savedSelection?.images ?? publicationReferenceImageIndices))
@@ -200,6 +204,8 @@ export function TaskDetailPanel() {
     taskDetail?.feed_reference_selection,
     taskDetail?.feed_repeat_reference_selection,
     taskDetail?.repeat_user_fields,
+    taskDetail?.repeat_photo_targets,
+    taskDetail?.repeat_image_slot_indices,
     publicationReferenceImageIndices,
     publicationReferenceVideoIndices,
     publicationEditorOpen,
@@ -227,9 +233,11 @@ export function TaskDetailPanel() {
         return next
       })
     }
-    setRepeatUserFields((current) => current.map((field, fieldIndex) =>
-      fieldIndex === index ? { ...field, ...patch } : field
-    ))
+    setRepeatUserFields((current) => {
+      const updated = current.map((field, fieldIndex) => fieldIndex === index ? { ...field, ...patch } : field)
+      return patch.image_choices || patch.label !== undefined
+        ? bindKnownPhotos(updated, selectedRepeatReferenceImages, taskDetail?.repeat_photo_targets, taskDetail?.repeat_image_slot_indices) : updated
+    })
   }
 
   const addRepeatUserField = () => {
@@ -1003,8 +1011,20 @@ export function TaskDetailPanel() {
                             <X className="h-4 w-4" />
                           </Button>
                           {taskDetail.type === 'video' && field.image_choices?.length && catalogSlotIndices.length > 0 ? (
-                            <label className="col-span-full space-y-1 text-xs text-muted-foreground">
-                              <span>Какое фото автора заменяет «{field.label || 'этот вариант'}»?</span>
+                            <div className="col-span-full min-w-0 space-y-2 text-xs text-muted-foreground">
+                              <p>Какое фото заменяет «{field.label || 'этот вариант'}»?</p>
+                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                {catalogSlotIndices.map(slotIndex => {
+                                  const hint = taskDetail.repeat_photo_targets?.find(item => item.index === slotIndex)
+                                  const position = publicationReferenceImageIndices.indexOf(slotIndex)
+                                  const url = position >= 0 ? publicationReferenceImages[position] : undefined
+                                  return <PhotoTarget key={slotIndex} index={slotIndex} label={hint?.label}
+                                    url={url || hint?.preview} selected={field.image_slot_index === slotIndex}
+                                    disabled={(isHappyWan && selectedRepeatReferenceImages.has(slotIndex))
+                                      || (catalogImageSlots.has(slotIndex) && field.image_slot_index !== slotIndex)}
+                                    choose={() => updateRepeatUserField(index, { image_slot_index: slotIndex })} />
+                                })}
+                              </div>
                               <select aria-label={`Фото для варианта ${field.label || index + 1}`}
                                 ref={(node) => {
                                   if (node) imageSlotInputs.current.set(field.key, node)
@@ -1018,19 +1038,19 @@ export function TaskDetailPanel() {
                                 className="block min-h-11 w-full rounded-lg border border-border bg-background px-3 text-base text-foreground">
                                 <option value="">{isHappyWan
                                   ? 'Выберите фото' : 'Автоматически — последние доступные фото'}</option>
-                                {catalogSlotIndices.map((slotIndex, optionIndex) => (
+                                {catalogSlotIndices.map(slotIndex => (
                                   <option key={slotIndex} value={slotIndex}
                                     disabled={(isHappyWan && selectedRepeatReferenceImages.has(slotIndex))
                                       || repeatUserFields.some((other, otherIndex) => otherIndex !== index
                                         && Boolean(other.image_choices?.length) && other.image_slot_index === slotIndex)}>
-                                    Фото {taskDetail.repeat_image_slot_indices ? slotIndex + 1 : optionIndex + 1}
+                                    Фото {slotIndex + 1}
                                   </option>
                                 ))}
                               </select>
                               {isHappyWan && (field.image_slot_index === undefined || !catalogSlotIndices.includes(field.image_slot_index)) ? (
                                 <span className="block text-foreground">Выберите номер фото, чтобы опубликовать варианты.</span>
                               ) : null}
-                            </label>
+                            </div>
                           ) : null}
                           {taskDetail.repeat_image_choices_supported ? <RepeatImageOptionsEditor key={`${taskDetail.task_id}:${field.key}`} field={field}
                             privatePreview={isHappyWan}

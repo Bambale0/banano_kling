@@ -23,7 +23,15 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
   const fieldRef = useRef(field)
   const changeRef = useRef(onChange)
   fieldRef.current = field; changeRef.current = onChange
-  useEffect(() => { alive.current = true; return () => { alive.current = false; previews.current.forEach(url => URL.revokeObjectURL(url)); previews.current.clear() } }, [])
+  useEffect(() => {
+    alive.current = true
+    const urls = previews.current
+    return () => {
+      alive.current = false
+      urls.forEach(url => URL.revokeObjectURL(url))
+      urls.clear()
+    }
+  }, [])
   return <fieldset disabled={busy} className="space-y-2 sm:col-span-4">
     <legend className="text-xs text-muted-foreground">Варианты с изображениями</legend>
     <div className="grid grid-cols-3 gap-2">
@@ -57,8 +65,8 @@ export function RepeatImageOptionsEditor({ field, onChange, onBusyChange, privat
               if (privatePreview) {
                 try { previews.current.set(id, URL.createObjectURL(file)) } catch { /* Local preview is optional. */ }
               }
-              changeRef.current({ type: 'text', choices: [], image_choices: [...(fieldRef.current.image_choices || []),
-                { id, label: (file.name.replace(/\.[^.]+$/, '') || 'Вариант').slice(0, 80), image_url: uploaded.url }] })
+              changeRef.current({ type: 'text', choices: [], image_choices: [
+                { id, label: (file.name.replace(/\.[^.]+$/, '') || 'Вариант').slice(0, 80), image_url: uploaded.url }, ...(fieldRef.current.image_choices || [])] })
             }
           } catch (cause) {
             if (alive.current) setError(personalizationError(cause, 'Не удалось загрузить изображение'))

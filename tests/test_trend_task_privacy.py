@@ -368,3 +368,28 @@ async def test_happywan_owner_detail_can_bind_hidden_photo_slots_without_exposin
     assert secret not in response.text
     assert "publication_reference_images" not in task
     assert task["prompt_hidden"] is True
+
+
+def test_repeat_target_hints_only_show_selected_published_choices():
+    from bot.services.happywan_repeat_choices import choice_url
+    from bot.services.repeat_photo_targets import photo_targets
+
+    public = choice_url(-37, "a" * 32)
+    plan = {
+        "hash": "v1",
+        "slots": [
+            {"kind": "video"},
+            {"kind": "image", "binding": "fixed", "url": "secret"},
+            {"kind": "image", "binding": "choice", "choice_key": "coat"},
+        ],
+        "personalization_fields": [{
+            "key": "coat", "label": "Одежда", "original_value": "private",
+            "image_choices": [{"id": "red", "image_url": public}],
+        }],
+    }
+    saved = {"repeat_plan_hash": "v1", "repeat_user_values": {"coat": "red"}}
+    assert photo_targets(plan, saved, [0, 1]) == [{"index": 1, "label": "Одежда", "preview": public}]
+    assert photo_targets(plan, saved, [0]) == []
+    assert photo_targets(plan, dict(saved, repeat_plan_hash="old"), [1]) == []
+    saved["repeat_user_values"]["coat"] = "upload:secret"
+    assert photo_targets(plan, saved, [1]) == [{"index": 1, "label": "Одежда"}]
