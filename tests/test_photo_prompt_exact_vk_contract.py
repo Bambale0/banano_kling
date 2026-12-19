@@ -147,7 +147,7 @@ async def test_main_telegram_photo_service_uses_qwen38_not_legacy_vk_route(
 
     monkeypatch.setattr(
         photo_prompt_module,
-        "openrouter_qwen38_service",
+        "neironych_media",
         FakeQwen(),
     )
     monkeypatch.setattr(

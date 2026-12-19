@@ -18,7 +18,7 @@ from bot.services.kie_gemini31_service import (
     trace_analysis_provider,
     trace_media_analysis,
 )
-from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
+from bot.services.neironych_media import neironych_media
 from bot.services.photo_prompt_service import (
     GPT_MAX_ATTEMPTS as GPT55_MAX_ATTEMPTS,
 )
@@ -559,32 +559,40 @@ class VideoPromptService:
 
         qwen_error: Exception | None = None
 
-        if openrouter_qwen38_service.enabled:
+        if neironych_media.enabled:
             trace_analysis_provider("qwen38")
             try:
-                raw_output = await openrouter_qwen38_service.analyze_video(
-                    video_url=video_url,
-                    user_instruction=user_instruction,
-                    system_prompt=None,
-                    json_response=False,
-                    reasoning_effort="minimal",
+                if video_bytes is None:
+                    video_bytes = await self._download_video_bytes(video_url)
+                    probed = await asyncio.to_thread(_probe_video_duration_sync, video_bytes)
+                    if probed > 0:
+                        effective_duration = probed
+                        user_instruction = _build_video_prompt_instruction(probed)
+                frames = await asyncio.to_thread(
+                    _extract_frame_data_urls_sync, video_bytes,
+                    duration_seconds=effective_duration,
+                    max_frames=max(1, min(48, config.NEIRONYCH_VIDEO_FRAMES)),
+                )
+                raw_output = await neironych_media.analyze_video(
+                    frames=frames, duration=effective_duration, user_instruction=user_instruction,
                 )
                 return _build_video_result(
                     _parse_video_json_object(raw_output),
-                    provider=openrouter_qwen38_service.model,
+                    provider=neironych_media.model,
                 )
             except (
                 aiohttp.ClientError,
-                asyncio.TimeoutError,
+                TimeoutError,
                 RuntimeError,
                 ValueError,
                 TypeError,
+                OSError,
             ) as exc:
                 qwen_error = exc
                 trace_analysis_provider("gpt55", fallback_error=exc)
                 logger.warning(
                     "Qwen 3.8 video analysis failed; falling back to KIE: %s",
-                    exc,
+                    type(exc).__name__,
                 )
 
         if not self.api_key:

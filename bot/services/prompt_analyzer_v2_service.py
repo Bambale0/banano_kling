@@ -23,6 +23,7 @@ from bot.services.kie_gemini31_service import (
     trace_analysis_provider,
     trace_media_analysis,
 )
+from bot.services.neironych_media import neironych_media
 from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
 
 logger = logging.getLogger(__name__)
@@ -200,24 +201,19 @@ class PromptAnalyzerV2Service:
         image_url: str,
         user_instruction: str,
     ) -> Dict[str, Any]:
-        if not openrouter_qwen38_service.enabled:
-            raise RuntimeError("OPENROUTER_API_KEY is not configured")
-
-        provider = (
-            str(config.QWEN38_VISION_MODEL or "").strip()
-            if image_url
-            else openrouter_qwen38_service.model
-        )
+        client = neironych_media if image_url else openrouter_qwen38_service
+        if not client.enabled:
+            raise RuntimeError("Prompt analysis is not configured")
+        provider = client.model
         for attempt in range(2):
             if image_url:
-                raw_output = await openrouter_qwen38_service.analyze_image(
+                raw_output = await client.analyze_image(
                     image_url=image_url,
                     system_prompt=SYSTEM_PROMPT,
                     user_instruction=user_instruction,
-                    model=provider,
                 )
             else:
-                raw_output = await openrouter_qwen38_service.analyze_text(
+                raw_output = await client.analyze_text(
                     system_prompt=SYSTEM_PROMPT,
                     user_instruction=user_instruction,
                 )

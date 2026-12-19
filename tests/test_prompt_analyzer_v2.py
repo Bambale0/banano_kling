@@ -116,16 +116,12 @@ async def test_photo_prompt_v2_uses_qwen38_for_image_analysis(monkeypatch):
     service = PromptAnalyzerV2Service(api_key="legacy-test-key")
     qwen = AsyncMock()
     qwen.enabled = True
-    qwen.model = "qwen/qwen3.8-max-0902"
-    monkeypatch.setattr(
-        "bot.services.prompt_analyzer_v2_service.config.QWEN38_VISION_MODEL",
-        "qwen/qwen3.8-27b",
-    )
+    qwen.model = "qwen3.8-max"
     qwen.analyze_image.return_value = (
         '{"prompt_ru":"Русский Qwen промпт","prompt_en":"English Qwen prompt"}'
     )
     monkeypatch.setattr(
-        "bot.services.prompt_analyzer_v2_service.openrouter_qwen38_service",
+        "bot.services.prompt_analyzer_v2_service.neironych_media",
         qwen,
     )
     service._analyze_with_gpt55 = AsyncMock()
@@ -134,11 +130,11 @@ async def test_photo_prompt_v2_uses_qwen38_for_image_analysis(monkeypatch):
         image_url="https://example.test/reference.jpg"
     )
 
-    assert result["provider"] == "qwen/qwen3.8-27b"
+    assert result["provider"] == "qwen3.8-max"
     qwen.analyze_image.assert_awaited_once()
     kwargs = qwen.analyze_image.await_args.kwargs
     assert kwargs["image_url"] == "https://example.test/reference.jpg"
-    assert kwargs["model"] == "qwen/qwen3.8-27b"
+    assert "model" not in kwargs
     service._analyze_with_gpt55.assert_not_awaited()
 
 
