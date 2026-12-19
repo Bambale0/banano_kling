@@ -1,3 +1,8 @@
+## 2026-12-19 — Remove video prompt trial gates
+
+- Baseline 6a7fd766. Four failing cases for menu, long video, large video and document without declared size. Remove trial settings and checks, retain Telegram download errors before billing. Keep URL downloads bounded by shared media policy. Sample the full duration even above 480 seconds.
+- Verify prompt handler, billing, remote streaming, frame extraction and release health.
+
 ## 2026-12-19 — Qwen photo and video migration
 
 - Baseline tanyapi 6834d176. Preserve media_analysis_provider=qwen38 and existing prices, voice, text, Gemini and video recovery paths. No bot copy changes.

@@ -481,15 +481,12 @@ async def video_to_prompt_handler(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await state.set_state(ImageAnalyzerStates.waiting_for_video_prompt)
 
-    max_mb = max(1, config.VIDEO_PROMPT_MAX_VIDEO_BYTES // (1024 * 1024))
-    max_seconds = config.VIDEO_PROMPT_MAX_DURATION_SECONDS
     text = (
         "🎞 <b>Промпт по видео</b>\n\n"
         f"Стоимость: <code>{_video_prompt_cost()}</code> 🍌\n\n"
-        "Отправьте короткое видео как обычное видео или файлом.\n"
-        "Сервис разберёт сам видеофайл и соберёт подробный prompt для Seedance 2.0 по фактической длине исходного ролика.\n\n"
-        "В результате вы получите подробный русский prompt с посекундными действиями на всю фактическую длину ролика.\n\n"
-        f"<i>Тестовый лимит: до {max_mb}MB и до {max_seconds} секунд.</i>"
+        "Отправьте видео обычным сообщением или файлом.\n\n"
+        "Вы получите подробный промпт на русском языке для Seedance 2.0 "
+        "с описанием действий по секундам на всю длительность ролика."
     )
 
     try:
@@ -725,24 +722,7 @@ async def analyze_video_prompt(message: Message, state: FSMContext):
 
     media = _video_prompt_media(message)
     file_size = getattr(media, "file_size", 0) or 0
-    max_bytes = config.VIDEO_PROMPT_MAX_VIDEO_BYTES
-    if file_size and file_size > max_bytes:
-        max_mb = max(1, max_bytes // (1024 * 1024))
-        await message.answer(
-            f"❌ Видео слишком большое. Тестовый лимит: до {max_mb}MB.",
-            reply_markup=get_back_keyboard("back_main"),
-        )
-        return
-
     duration = int(getattr(media, "duration", 0) or 0)
-    max_seconds = config.VIDEO_PROMPT_MAX_DURATION_SECONDS
-    if duration and duration > max_seconds:
-        await message.answer(
-            f"❌ Видео слишком длинное. Тестовый лимит: до {max_seconds} секунд.",
-            reply_markup=get_back_keyboard("back_main"),
-        )
-        return
-
     processing = await message.answer("🎞 Анализирую видео и собираю prompt…")
     charge = None
 
@@ -771,20 +751,11 @@ async def analyze_video_prompt(message: Message, state: FSMContext):
             return
 
         video_bytes = video_io.read()
-        if len(video_bytes) > max_bytes:
-            max_mb = max(1, max_bytes // (1024 * 1024))
-            await _safe_edit_or_answer(
-                processing,
-                message,
-                f"❌ Видео слишком большое. Тестовый лимит: до {max_mb}MB.",
-                reply_markup=get_back_keyboard("back_main"),
-            )
-            return
-
+        del video_io
         from bot.handlers.generation import save_uploaded_file
 
         file_ext = _video_prompt_file_ext(message)
-        video_url = save_uploaded_file(video_bytes, file_ext)
+        video_url = await asyncio.to_thread(save_uploaded_file, video_bytes, file_ext)
         if not video_url:
             await _safe_edit_or_answer(
                 processing,
@@ -837,7 +808,7 @@ async def analyze_video_prompt(message: Message, state: FSMContext):
 @router.message(ImageAnalyzerStates.waiting_for_video_prompt)
 async def video_prompt_wrong_input(message: Message):
     await message.answer(
-        "Пожалуйста, отправьте короткое видео или видеофайл mp4/mov/webm/m4v.",
+        "Пожалуйста, отправьте видео или видеофайл mp4/mov/webm/m4v.",
         reply_markup=get_back_keyboard("back_main"),
     )
 

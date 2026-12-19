@@ -278,7 +278,7 @@ FREEPIK_BASE_URL = "https://api.freepik.com/v1"
 | **Эндпоинт** | `POST /codex/v1/responses` |
 | **Используется** | Голосовой вход PhotoPromptService/PromptAnalyzerV2Service и резервный анализ VideoPromptService |
 | **Модель** | `gpt-5-5` (переменная `PHOTO_PROMPT_MODEL`) |
-| **Дополнительно** | Поддержка аудио-входа (max 10MB), видео-входа (max 30MB / 60s) |
+| **Дополнительно** | Поддержка аудио-входа (max 10MB), видео без тестовых ограничений по размеру и длительности. Скачивание зависит от Telegram, для внешних URL действует общая защита загрузки медиа |
 
 #### 2.3.2. AI Assistant + Admin AI
 
@@ -597,8 +597,7 @@ REPLICATE_WEBHOOK_SECRET=
 # Prompt analysis
 PHOTO_PROMPT_MODEL=gpt-5-5
 PHOTO_PROMPT_MAX_AUDIO_BYTES=10485760
-VIDEO_PROMPT_MAX_VIDEO_BYTES=31457280
-VIDEO_PROMPT_MAX_DURATION_SECONDS=60
+NEIRONYCH_VIDEO_FRAMES=24
 ```
 
 ### 10.3. Платёжные провайдеры

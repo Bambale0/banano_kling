@@ -213,7 +213,7 @@ def _extract_frame_data_urls_sync(
     max_frames = max(1, int(max_frames or VIDEO_PROMPT_FRAME_COUNT))
     duration = float(duration_seconds or 0)
     fps = max_frames / duration if duration > 0 else 1.0
-    fps = max(0.05, min(2.0, fps))
+    fps = min(2.0, fps)
 
     with tempfile.TemporaryDirectory(prefix="video_prompt_") as temp_dir:
         temp_path = Path(temp_dir)
@@ -230,7 +230,7 @@ def _extract_frame_data_urls_sync(
             "-i",
             str(input_path),
             "-vf",
-            f"fps={fps:.4f},scale=768:-2:force_original_aspect_ratio=decrease",
+            f"fps={fps:.9f},scale=768:-2:force_original_aspect_ratio=decrease",
             "-frames:v",
             str(max_frames),
             "-q:v",
@@ -499,24 +499,22 @@ class VideoPromptService:
         return _build_video_result(parsed, provider="gpt-5.5-frames")
 
     async def _download_video_bytes(self, video_url: str) -> bytes:
+        from bot.web_media_delivery import remote_media_max_bytes
+
+        maximum = remote_media_max_bytes("video")
         timeout = aiohttp.ClientTimeout(total=90)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(video_url) as response:
                 if response.status >= 400:
-                    raise RuntimeError(
-                        f"Не удалось скачать видео для fallback. Код: {response.status}"
-                    )
-                content_length = int(response.headers.get("Content-Length") or 0)
-                if (
-                    content_length
-                    and content_length > config.VIDEO_PROMPT_MAX_VIDEO_BYTES
-                ):
-                    raise RuntimeError("Видео слишком большое для frame fallback")
-                video_bytes = await response.read()
-
-        if len(video_bytes) > config.VIDEO_PROMPT_MAX_VIDEO_BYTES:
-            raise RuntimeError("Видео слишком большое для frame fallback")
-        return video_bytes
+                    raise RuntimeError(f"Не удалось скачать видео. Код: {response.status}")
+                if (response.content_length or 0) > maximum:
+                    raise RuntimeError("Слишком большой файл для загрузки по ссылке")
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(256 * 1024):
+                    if len(data) + len(chunk) > maximum:
+                        raise RuntimeError("Слишком большой файл для загрузки по ссылке")
+                    data.extend(chunk)
+                return bytes(data)
 
     @trace_media_analysis
     async def analyze_video(
