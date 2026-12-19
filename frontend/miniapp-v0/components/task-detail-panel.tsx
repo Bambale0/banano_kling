@@ -172,7 +172,10 @@ export function TaskDetailPanel() {
     setFeedBlurred(Boolean(taskDetail?.feed_blurred))
     setPublicationScope(taskDetail?.publication_scope === 'profile' ? 'profile' : 'feed')
     setAdultContent(Boolean(taskDetail?.is_adult_content))
-    setRepeatUserFields(bindKnownPhotos(taskDetail?.repeat_user_fields || [], taskDetail, new Set(savedRepeatImages)))
+    setRepeatUserFields(bindKnownPhotos(
+      taskDetail?.repeat_user_fields || [], new Set(savedRepeatImages),
+      taskDetail?.repeat_photo_targets, taskDetail?.repeat_image_slot_indices,
+    ))
     setImageOptionUploads({})
     const savedSelection = taskDetail?.feed_reference_selection
     setSelectedReferenceImages(new Set(savedSelection?.images ?? publicationReferenceImageIndices))
@@ -201,6 +204,8 @@ export function TaskDetailPanel() {
     taskDetail?.feed_reference_selection,
     taskDetail?.feed_repeat_reference_selection,
     taskDetail?.repeat_user_fields,
+    taskDetail?.repeat_photo_targets,
+    taskDetail?.repeat_image_slot_indices,
     publicationReferenceImageIndices,
     publicationReferenceVideoIndices,
     publicationEditorOpen,
@@ -231,7 +236,7 @@ export function TaskDetailPanel() {
     setRepeatUserFields((current) => {
       const updated = current.map((field, fieldIndex) => fieldIndex === index ? { ...field, ...patch } : field)
       return patch.image_choices || patch.label !== undefined
-        ? bindKnownPhotos(updated, taskDetail, selectedRepeatReferenceImages) : updated
+        ? bindKnownPhotos(updated, selectedRepeatReferenceImages, taskDetail?.repeat_photo_targets, taskDetail?.repeat_image_slot_indices) : updated
     })
   }
 

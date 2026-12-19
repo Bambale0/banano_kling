@@ -4,8 +4,10 @@ import { Dialog, DialogTrigger, DialogContent, DialogTitle } from '@/components/
 import { normalizeMiniAppMediaUrl } from '@/lib/media-url'
 import type { TaskDetail, TrendUserField } from '@/lib/types'
 
-export function bindKnownPhotos(fields: TrendUserField[], task: TaskDetail | null, retained: Set<number>) {
-  const hints = task?.repeat_photo_targets
+export function bindKnownPhotos(
+  fields: TrendUserField[], retained: Set<number>,
+  hints: TaskDetail['repeat_photo_targets'], eligible: TaskDetail['repeat_image_slot_indices'],
+) {
   if (!hints?.length) return fields
   const name = (value: string) => value.trim().toLowerCase()
   const used = new Set(fields.filter(f => f.image_choices?.length).map(f => f.image_slot_index))
@@ -14,7 +16,7 @@ export function bindKnownPhotos(fields: TrendUserField[], task: TaskDetail | nul
     const matches = hints.filter(hint => name(hint.label) === name(field.label))
     if (matches.length !== 1) return field
     const index = matches[0].index
-    if (!task?.repeat_image_slot_indices?.includes(index) || used.has(index) || retained.has(index)) return field
+    if (!eligible?.includes(index) || used.has(index) || retained.has(index)) return field
     used.add(index)
     return { ...field, image_slot_index: index }
   })
