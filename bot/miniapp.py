@@ -183,7 +183,6 @@ from bot.services.photo_prompt_billing import (
     reserve_photo_prompt_charge,
 )
 from bot.services.preset_manager import preset_manager
-from bot.services.trend_preview_service import ensure_lightweight_trend_preview_url
 from bot.services.reference_storage_service import save_reference_file
 from bot.services.remix_prompt import compose_feed_remix_prompt
 from bot.services.seedream55_pricing import (
@@ -200,6 +199,7 @@ from bot.services.subscription_service import (
     check_required_channel_subscription,
     should_block_for_subscription,
 )
+from bot.services.trend_preview_service import ensure_lightweight_trend_preview_url
 from bot.services.yookassa_service import yookassa_service
 from bot.utils.user_facing_errors import make_user_friendly_generation_error
 from bot.utils.validators import detect_explicit_prompt_policy_violation
