@@ -14,3 +14,13 @@ The generation ID, card author and `source_feed_gen_id` remain the original sour
 Owner-publication confirmations and author-profile identity links keep their existing owner identity. Internal Repeat/Open navigation is unchanged. Existing issued URLs remain valid with their embedded code; this change affects newly requested share links only. Existing Telegram CopyText buttons keep their embedded URLs until the feed is reopened or navigated and the keyboard is rebuilt.
 
 Regression coverage: `tests/test_feed_share_attribution.py` exercises signed HTTP requests, all link variants, different successive sharers, Feed/Profile permissions, invalid signatures, missing codes, Telegram callbacks/keyboards, shared chats, and creator-reward ownership/idempotency using isolated SQLite. No paid provider or production-data test is required.
+
+## Published repeats
+
+The repost owner keeps the card, likes and direct repeat count. For eligible feed
+rewards, both launch and completion resolve the original prompt author through
+stored source_feed_gen_id links. Only repeat/remix rows lacking this link can
+fall back to parent_generation_id. A listed repost may still lead to an
+unlisted original. This lookup grants no access to the original prompt or media.
+Missing ancestors and cycles suppress payment and emit a warning. A self-repeat
+is checked against the original author. Existing ledger entries are unchanged.
