@@ -139,10 +139,19 @@ async def test_generation_settings_publish_safe_replaceable_video_slot_plan() ->
 async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_metadata(
     monkeypatch,
 ):
+    await _assert_seedance_publication_recipe_privacy(monkeypatch, "seedance_2")
+
+
+@pytest.mark.asyncio
+async def test_publish_seedance25_multimodal_trend_preserves_recipe_privacy(monkeypatch):
+    await _assert_seedance_publication_recipe_privacy(monkeypatch, "seedance_2_5")
+
+
+async def _assert_seedance_publication_recipe_privacy(monkeypatch, model):
     task = {
         "id": 501,
         "task_id": "seedance-source-task",
-        "model": "seedance_2",
+        "model": model,
         "type": "video",
         "status": "completed",
         "duration": 10,
@@ -158,6 +167,15 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
         "source_feed_gen_id": None,
         "action_type": None,
     }
+    if model == "seedance_2_5":
+        task["request_data"].pop("v_image_url")
+        task["request_data"].update(
+            seedance25_scenario="multimodal",
+            reference_images=[
+                "https://source.example.test/creator.jpg",
+                "https://source.example.test/dress.jpg",
+            ],
+        )
     user = SimpleNamespace(id=81)
     monkeypatch.setattr(
         api, "_admin_source_task", AsyncMock(return_value=(9001, user, task))
@@ -207,7 +225,7 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
         "is_public": True,
         "tags": ["trend", "trend-video", "seedance-private-references"],
         "prompt_text": "PRIVATE PROMPT",
-        "model": "seedance_2",
+        "model": model,
         "category": "video",
         "generation_settings": {
             "kind": "video",
@@ -242,6 +260,9 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
     assert payload["ok"] is True
     assert payload["prompt"]["prompt_text"] == ""
     assert payload["prompt"]["model"] is None
+    assert "PRIVATE PROMPT" not in response.text
+    assert "source.example.test" not in response.text
+    assert "/uploads/trend-assets/" not in response.text
     assert payload["prompt"]["generation_settings"] == {
         "kind": "video",
         "ratio": "9:16",
@@ -256,7 +277,7 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
     kwargs = create.await_args.kwargs
     assert kwargs["source_generation_id"] == 501
     assert kwargs["trend_reference_assets"] == persisted_assets
-    assert kwargs["model"] == "seedance_2"
+    assert kwargs["model"] == model
     assert kwargs["prompt_text"].startswith(
         "Dress the person in the supplied outfit and follow the supplied motion."
     )
