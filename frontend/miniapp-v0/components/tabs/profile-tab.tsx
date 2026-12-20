@@ -12,7 +12,7 @@ import type { FeedComment, FeedItem, ProfileSummary, ScenarioType, UploadedFile 
 import { cn, isHttpUrl } from '@/lib/utils'
 import { normalizeMiniAppMediaUrl, videoPreviewFrameUrl } from '@/lib/media-url'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { mergePendingPublication, mergePublication } from '@/lib/feed-events'
+import { mergePendingPublication, mergePublication, notifyFeedChanged } from '@/lib/feed-events'
 import { currentAccountPlatform, platformMiniAppUrl } from '@/lib/account-platform'
 import { webProfileUrl } from '@/lib/web-public-links'
 import { ProfilePublicationShare } from '@/components/profile-publication-share'
@@ -34,6 +34,7 @@ import {
   saveProfileChannel,
   setFeedItemBlurred,
   shareFeedItem,
+  unpublishGeneration,
 } from '@/lib/api'
 import {
   Check,
@@ -55,6 +56,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Trash2,
   UserRound,
   Wallet,
   X,
@@ -190,13 +192,21 @@ export function ProfileTab() {
     setActiveTab,
     setPromptPreset,
     setVideoPromptPreset,
+    updateTask,
   } = useApp()
   const { user } = state
   const [items, setItems] = useState<FeedItem[]>([])
   const [brokenMediaIds, setBrokenMediaIds] = useState<Set<number>>(() => new Set())
   const [profile, setProfile] = useState<ProfileSummary | null>(null)
   const [previewItem, setPreviewItem] = useState<FeedItem | null>(null)
+  const [removeOpen, setRemoveOpen] = useState(false)
+  const [removingPhoto, setRemovingPhoto] = useState(false)
+  const [removeError, setRemoveError] = useState('')
+  const removalInFlight = useRef(false)
   const dismissPreview = useCallback(() => {
+    if (removalInFlight.current) return
+    setRemoveOpen(false)
+    setRemoveError('')
     repeatRequest.current += 1
     setBusyId(null)
     setPreviewItem(null)
@@ -236,6 +246,8 @@ export function ProfileTab() {
   const ownReferralCode = String(user.referralCode || '').trim().toUpperCase()
   const targetReferralCode = String(viewedProfileCode || '').trim().toUpperCase()
   const isOwnProfile = !targetReferralCode || targetReferralCode === ownReferralCode
+  const removablePhoto = isLive && isOwnProfile && previewItem?.is_mine && previewItem.gen_type === 'image'
+    && previewItem.task_id && profileInteractionsEnabled(previewItem) ? previewItem : null
   const displayName = isOwnProfile
     ? [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username || 'Профиль'
     : profile?.display_name || profile?.username || 'Профиль'
@@ -545,6 +557,33 @@ export function ProfileTab() {
       setError(getErrorMessage(e, 'Не удалось обновить blur'))
     } finally {
       setBusyId(null)
+    }
+  }
+
+  async function handleRemovePhoto() {
+    const item = removablePhoto
+    if (!item || removalInFlight.current) return
+    removalInFlight.current = true
+    setRemovingPhoto(true)
+    setRemoveError('')
+    try {
+      await unpublishGeneration(item.task_id)
+      updateTask(item.task_id, {
+        is_public_feed: false,
+        is_profile_visible: false,
+        publication_scope: 'private',
+        repeat_user_fields: [],
+        feed_repeat_reference_selection: null,
+      })
+      setItems((current) => current.filter((entry) => entry.id !== item.id))
+      setPreviewItem((current) => current?.id === item.id ? null : current)
+      setRemoveOpen(false)
+      notifyFeedChanged()
+    } catch {
+      setRemoveError('Не удалось убрать публикацию. Попробуйте ещё раз.')
+    } finally {
+      removalInFlight.current = false
+      setRemovingPhoto(false)
     }
   }
 
@@ -948,7 +987,7 @@ export function ProfileTab() {
                   {formatCompactNumber(item.shares_count)}
                 </span>
                 <span
-                  className="pointer-events-none absolute right-1 bottom-8 flex items-center gap-0.5 rounded bg-background/80 px-1 py-0.5 text-[9px] font-semibold text-foreground backdrop-blur"
+                  className="pointer-events-none absolute right-1 bottom-8 z-20 flex items-center gap-0.5 rounded bg-background/90 px-1 py-0.5 text-[10px] font-semibold text-foreground backdrop-blur"
                   aria-label={`Повторов: ${item.remixes || 0}`}
                 >
                   <Repeat2 className="h-3 w-3" />
@@ -1026,14 +1065,54 @@ export function ProfileTab() {
 
       {previewItem ? (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 miniapp-fullscreen-viewer">
-          <button
-            type="button"
-            onClick={() => dismissPreview()}
-            className="absolute miniapp-fullscreen-viewer-close flex h-10 w-10 items-center justify-center rounded-full bg-secondary/80 text-foreground"
-            aria-label="Закрыть"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="absolute miniapp-fullscreen-viewer-close z-20 flex items-center gap-2">
+            {removablePhoto ? (
+              <AlertDialog
+                open={removeOpen}
+                onOpenChange={(open) => {
+                  if (removalInFlight.current) return
+                  setRemoveError('')
+                  setRemoveOpen(open)
+                }}
+              >
+                <AlertDialogTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary/90 text-foreground"
+                    aria-label="Убрать фото из профиля"
+                    disabled={busyId === previewItem.id}
+                  >
+                    <Trash2 className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </AlertDialogTrigger>
+                <AlertDialogContent className="z-[90]">
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Убрать фото из профиля?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {removablePhoto.publication_scope === 'profile'
+                        ? 'Фото исчезнет из профиля, но результат генерации останется в истории.'
+                        : 'Фото исчезнет из профиля и ленты, но результат генерации останется в истории.'}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  {removeError ? <p role="alert" className="text-sm text-destructive">{removeError}</p> : null}
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={removingPhoto}>Отмена</AlertDialogCancel>
+                    <Button type="button" variant="destructive" disabled={removingPhoto} onClick={handleRemovePhoto}>
+                      {removingPhoto ? 'Убираю…' : 'Убрать публикацию'}
+                    </Button>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => dismissPreview()}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary/80 text-foreground"
+              aria-label="Закрыть"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
           {isHttpUrl(previewItem.result_url) ? (
             previewItem.gen_type === 'video' ? (
               <video
