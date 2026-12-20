@@ -2071,6 +2071,7 @@ async def _restore_image_task_to_state(
                 "repeat_unit_cost": task.cost or 0,
                 "repeat_original_ref_count": len(original_reference_images),
                 "repeat_required_ref_count": image_repeat_source_slot_count(task),
+                "repeat_source_owner_telegram_id": task.telegram_id,
                 "repeat_private_reference_fingerprint": _private_repeat_fingerprint(hidden_refs),
                 "repeat_inherited_reference_count": len(reference_images),
                 "repeat_user_references_replaced": False,
@@ -2491,6 +2492,7 @@ async def open_shared_photo_repeat(message: types.Message, state: FSMContext, to
         repeat_prompt_hidden=True,
         repeat_unit_cost=task.cost or 0,
         repeat_inherited_reference_count=0,
+        repeat_required_ref_count=image_repeat_source_slot_count(task),
     )
     await state.set_state(GenerationStates.waiting_for_input)
     await _show_repeat_image_screen(message, state)
@@ -2873,6 +2875,8 @@ async def _show_repeat_image_screen(
         return
     task_id = str(data.get("repeat_source_task_id") or "")
     actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
+    if actor_id is not None and actor_id == data.get("repeat_source_owner_telegram_id"):
+        data = {**data, "repeat_required_ref_count": 0}
     if actor_id is not None and task_id:
         unit_cost = await _resolve_repeat_image_unit_cost(
             int(actor_id),
@@ -3224,7 +3228,10 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         )
         return
 
-    if issue := image_repeat_slot_error(task, len(reference_images), _get_max_image_references(img_service)):
+    if issue := image_repeat_slot_error(
+        task if shared_repeat or task.user_id != user.id else None,
+        len(reference_images), _get_max_image_references(img_service),
+    ):
         await callback.answer(issue, show_alert=True)
         return
     if generation_has_private_recipe(task) and (
@@ -3546,7 +3553,10 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Часть исходных фото уже недоступна. Добавьте фото заново.", show_alert=True)
         return
 
-    if issue := image_repeat_slot_error(task, len(reference_images), _get_max_image_references(img_service)):
+    if issue := image_repeat_slot_error(
+        task if task.user_id != user.id else None,
+        len(reference_images), _get_max_image_references(img_service),
+    ):
         await callback.answer(issue, show_alert=True)
         return
     if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:

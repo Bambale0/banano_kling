@@ -7868,7 +7868,7 @@ def image_repeat_source_slot_count(generation: Any) -> int:
     """Count original positions without turning photo provenance into consent."""
     from bot.services.media_input_utils import is_reference_contact_sheet_url
 
-    if _generation_attr(generation, "type") != "image":
+    if _generation_attr(generation, "type") != "image" or not generation_profile_visible(generation):
         return 0
     data = _parse_json_dict(_generation_attr(generation, "request_data"))
     action = _generation_attr(generation, "action_type") or data.get("action_type")
@@ -8201,7 +8201,7 @@ def _generation_row_to_card(
         "reference_videos": public_reference_videos,
         "references_count": references_count,
         **({"image_repeat_source_slot_count": image_slot_count} if (
-            image_slot_count := image_repeat_source_slot_count(row)
+            image_slot_count := (0 if viewer_is_owner else image_repeat_source_slot_count(row))
         ) else {}),
         "references_hidden": bool(
             selected_references_count and not references_visible_for_viewer

@@ -5490,7 +5490,9 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
                 return web.json_response({"ok": False, "error": "Слишком длинный промпт"}, status=400)
         if model_meta["requires_reference"] and not references:
             return web.json_response({"ok": False, "error": "Для этой модели нужен референс"}, status=400)
-        if issue := image_repeat_slot_error(source_task, len(references), model_meta["max_references"]):
+        if issue := image_repeat_slot_error(
+            source_task if not source.get("is_mine") else None, len(references), model_meta["max_references"],
+        ):
             return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(
@@ -5782,7 +5784,10 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Для этой модели нужен хотя бы один исходник"},
                 status=400,
             )
-        if issue := image_repeat_slot_error(source_feed_payload if source_feed_task else None, len(references), model_meta["max_references"]):
+        if issue := image_repeat_slot_error(
+            source_feed_payload if source_feed_task and not source_feed_task.get("is_mine") else None,
+            len(references), model_meta["max_references"],
+        ):
             return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(

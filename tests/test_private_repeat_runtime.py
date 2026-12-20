@@ -209,8 +209,13 @@ async def test_central_launch_rejects_revoked_inputs_before_task_or_provider(mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("quick", [False, True])
 @pytest.mark.parametrize("revoke", [False, True])
-async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monkeypatch, quick, revoke):
-    _author, viewer, root_id, child = await make_tasks(private_first=True)
+@pytest.mark.parametrize("published", [False, True])
+async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monkeypatch, quick, revoke, published):
+    author, viewer, root_id, child = await make_tasks(private_first=True)
+    if published:
+        await database.complete_video_task(child.task_id, "https://example.test/child-result.png")
+        assert await database.share_to_feed(child.task_id, viewer.id)
+        child = await database.get_task_by_id(child.task_id)
     state = FakeState()
     await generation._restore_image_task_to_state(
         child, state, include_references=True, repeat_source_task_id=child.task_id
@@ -220,7 +225,7 @@ async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monk
     progress = SimpleNamespace(delete=AsyncMock(), edit_text=AsyncMock())
     callback = SimpleNamespace(
         data=("repeat_run_confirm_" if quick else "repeat_run_") + child.task_id,
-        from_user=SimpleNamespace(id=viewer.telegram_id),
+        from_user=SimpleNamespace(id=author.telegram_id if published else viewer.telegram_id),
         message=SimpleNamespace(answer=AsyncMock(return_value=progress)),
         answer=AsyncMock(),
     )
@@ -242,6 +247,10 @@ async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monk
         launch.assert_not_awaited()
         screen.assert_awaited_once()
         assert state.data["reference_images"] == []
+    elif published:
+        debit.assert_not_awaited()
+        launch.assert_not_awaited()
+        assert "нужны 2 фото" in str(callback.answer.await_args_list)
     else:
         debit.assert_awaited_once()
         launch.assert_awaited_once()

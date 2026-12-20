@@ -263,8 +263,11 @@ async def test_another_user_repeats_a_published_private_result_with_own_files(mo
     card = await database.share_to_feed('repeat-privacy', owner.id, publication_scope=scope)
     assert card is not None
     if action == 'derived':
-        assert card['image_repeat_source_slot_count'] == 2
-        assert 'child-own.png' not in json.dumps(card)
+        fetch_card = database.get_feed_generation_card if scope == 'feed' else database.get_profile_generation_card
+        visitor_card = await fetch_card(card['id'], viewer_user_id=viewer.id)
+        assert visitor_card['image_repeat_source_slot_count'] == 2
+        assert 'child-own.png' not in json.dumps(visitor_card)
+        assert 'image_repeat_source_slot_count' not in card
     monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(viewer.telegram_id, {'user': viewer})))
     monkeypatch.setattr(miniapp.config, 'is_admin', lambda _: False)
     monkeypatch.setattr(miniapp, 'check_can_afford', AsyncMock(return_value=True))
