@@ -1,5 +1,6 @@
 'use client'
 
+import { ReferencePermissionBadge } from '@/components/reference-permission-badge'
 import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 
@@ -887,6 +888,7 @@ export function FeedTab() {
                     </div>
                   </div>
                   <div className="space-y-2.5 px-2.5 pb-3 pt-2.5">
+                    <ReferencePermissionBadge status={item.reference_permission} />
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold text-foreground">{modelTabs.find((entry) => entry.id === item.model)?.label || item.model}</p>
@@ -1090,6 +1092,9 @@ export function FeedTab() {
               </div>
             </div>
           ) : null}
+          <div className="pointer-events-none absolute bottom-28 left-3 right-3 flex justify-center">
+            <ReferencePermissionBadge status={previewItem.reference_permission} />
+          </div>
           <div className="absolute bottom-4 left-3 right-3 flex justify-center gap-2">
             <Button
               type="button"
