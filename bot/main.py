@@ -2437,8 +2437,10 @@ async def _image_retry_private_references_allowed(task, request_data: dict) -> b
         # Old children have no explicit private-input marker. Reconstruct their
         # provenance from the original root, never treat absence as consent.
         private_references, source_id = await _image_repeat_private_context(task, task.user_id)
+    entry_id = request_data.get("canonical_repeat_entry_id")
     return await validate_private_repeat_reference_access(
         source_feed_gen_id=source_id, private_reference_images=private_references,
+        **({"canonical_entry_id": entry_id} if type(entry_id) is int and entry_id > 0 else {}),
     )
 
 

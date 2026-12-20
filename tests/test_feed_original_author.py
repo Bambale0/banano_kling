@@ -17,20 +17,21 @@ async def publish(owner, key, *, source=None, parent=None):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("webhook_first", [False, True])
 async def test_repost_chain_rewards_original_once(webhook_first):
-    author, middle, publisher, buyer = [
-        await db.get_or_create_user(i) for i in range(510001, 510005)
+    author, middle, publisher, fourth, buyer = [
+        await db.get_or_create_user(i) for i in range(510001, 510006)
     ]
     root = await publish(author, "original")
     first = await publish(middle, "first", source=root, parent=root)
     second = await publish(publisher, "second", source=first, parent=first)
+    third = await publish(fourth, "third", source=second, parent=second)
     await db.add_generation_task(
         buyer.id, buyer.telegram_id, "purchase", "image", "miniapp_image",
         model="banana_pro", cost=2, source_feed_gen_id=first,
-        parent_generation_id=second, action_type="remix",
+        parent_generation_id=third, action_type="remix",
     )
     if webhook_first:
         await db.complete_video_task("purchase", "https://example.com/result.png")
-    await db.credit_feed_prompt_repeat(second, buyer.id, repeat_task_id="purchase", credits_spent=2)
+    await db.credit_feed_prompt_repeat(third, buyer.id, repeat_task_id="purchase", credits_spent=2)
     if not webhook_first:
         await db.complete_video_task("purchase", "https://example.com/result.png")
     await db._credit_feed_repeat_on_webhook_completion("purchase")
@@ -39,11 +40,11 @@ async def test_repost_chain_rewards_original_once(webhook_first):
             "SELECT source_id, author_id FROM prompt_repeat_events WHERE source_type='feed'"
         )).fetchall()
         assert [tuple(row) for row in rows] == [(root, author.id)]
-    for user in (author, middle, publisher):
+    for user in (author, middle, publisher, fourth):
         balance = (await db.get_partner_overview(user.telegram_id))["prompt_repeat_balance_rub"]
         assert balance > 0 if user == author else balance == 0
     assert not await db.credit_feed_prompt_repeat(
-        second, author.id, repeat_task_id="self-repeat", credits_spent=2,
+        third, author.id, repeat_task_id="self-repeat", credits_spent=2,
     )
 
 

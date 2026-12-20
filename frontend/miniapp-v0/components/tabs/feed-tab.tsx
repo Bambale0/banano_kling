@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -472,6 +473,19 @@ export function FeedTab() {
     if (item.gen_type === 'video') {
       handleVideoRepeat(item)
       return
+    }
+    if (item.canonical_image_repeat) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
     }
     const modelExists = state.imageModels.some((model) => model.id === item.model)
     setPromptPreset({

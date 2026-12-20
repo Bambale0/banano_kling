@@ -250,7 +250,7 @@ async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monk
     elif published:
         debit.assert_not_awaited()
         launch.assert_not_awaited()
-        assert "нужны 2 фото" in str(callback.answer.await_args_list)
+        assert "Автор не разрешил использовать оригиналы при повторах по цепочке" in str(callback.answer.await_args_list)
     else:
         debit.assert_awaited_once()
         launch.assert_awaited_once()

@@ -7498,6 +7498,8 @@ def _repeat_reference_selection_for_publication(
     row: Any,
     image_indices: list[int] | None,
     video_indices: list[int] | None = None,
+    *,
+    allow_downstream: bool | None = None,
 ) -> str:
     task_type = str(row["type"] or "")
     if task_type not in {"image", "video"}:
@@ -7516,7 +7518,20 @@ def _repeat_reference_selection_for_publication(
     if (images or videos) and generation_has_private_recipe(row):
         raise ValueError("Нельзя передать разрешение на чужие исходные референсы.")
     if task_type == "image":
-        return json.dumps({"images": images}, ensure_ascii=False, separators=(",", ":"))
+        from bot.canonical_repeat_recipe import downstream_fixed_reference_consent
+
+        selection = {"images": images}
+        if images and (
+            allow_downstream is True or (
+                allow_downstream is None
+                and images == generation_repeat_reference_selection(row)
+                and downstream_fixed_reference_consent(_generation_attr(row, "feed_repeat_reference_selection"))
+            )
+        ):
+            selection["allow_downstream"] = True
+        return json.dumps(selection, ensure_ascii=False, separators=(",", ":"))
+    if allow_downstream is True:
+        raise ValueError("Разрешение на повторы по цепочке пока доступно только для фото.")
     existing = _generation_attr(row, "feed_repeat_reference_selection")
     try:
         old_grant = parse_video_repeat_grant(existing)
@@ -8166,7 +8181,14 @@ def _generation_row_to_card(
         video_repeat_descriptors(dict(row))
         if str(row["type"]) == "video" and (not viewer_is_owner or generation_has_private_recipe(row)) else None
     )
+    from bot.canonical_repeat_recipe import CanonicalRepeatError, repeat_ancestor_id
+
+    try:
+        canonical_image_repeat = row["type"] == "image" and not viewer_is_owner and bool(repeat_ancestor_id(dict(row)))
+    except CanonicalRepeatError:
+        canonical_image_repeat = True
     return {
+        **({"canonical_image_repeat": True} if canonical_image_repeat else {}),
         **({"repeat_reference_slots": repeat_slots} if repeat_slots is not None else {}),
         "id": row["id"],
         "user_id": row["user_id"],
@@ -8756,6 +8778,7 @@ async def share_to_feed(
     reference_video_indices: list[int] | None = None,
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
+    allow_downstream: bool | None = None,
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -8820,6 +8843,7 @@ async def share_to_feed(
             row,
             repeat_reference_image_indices,
             repeat_reference_video_indices,
+            allow_downstream=allow_downstream,
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 

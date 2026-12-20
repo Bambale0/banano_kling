@@ -574,6 +574,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return
           }
           if (startTarget.kind === 'remix' && item.model !== 'genjutsu' && !item.genjutsu_recipe_id) {
+            if (item.image_repeat_unavailable_reason) throw new Error(item.image_repeat_unavailable_reason)
             await applyFeedRemix(item, isCurrent)
             return
           }

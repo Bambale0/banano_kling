@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
 import { SharedAccountPreview } from '@/components/shared-account-preview'
@@ -706,6 +707,19 @@ export function ProfileTab() {
         if (repeatToken === repeatRequest.current) setBusyId(null)
       }
       return
+    }
+    if (item.canonical_image_repeat && isLive) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
     }
     const modelExists = state.imageModels.some((model) => model.id === item.model)
     setPromptPreset({

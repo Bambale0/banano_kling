@@ -323,6 +323,7 @@ async def share_to_feed_scoped(
     reference_video_indices: list[int] | None = None,
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
+    allow_downstream: bool | None = None,
     blurred: bool | None = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -338,6 +339,7 @@ async def share_to_feed_scoped(
         reference_video_indices=reference_video_indices,
         repeat_reference_image_indices=repeat_reference_image_indices,
         repeat_reference_video_indices=repeat_reference_video_indices,
+        **({"allow_downstream": allow_downstream} if allow_downstream is not None else {}),
         blurred=blurred,
         publication_scope=publication_scope,
         adult_content=adult_content,
@@ -368,6 +370,7 @@ async def share_to_profile(
     reference_video_indices: list[int] | None = None,
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
+    allow_downstream: bool | None = None,
     blurred: bool | None = None,
     happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
@@ -420,6 +423,7 @@ async def share_to_profile(
             row,
             repeat_reference_image_indices,
             repeat_reference_video_indices,
+            allow_downstream=allow_downstream,
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 
@@ -993,6 +997,8 @@ async def _miniapp_generation_share_scoped(module, request):
         repeat_reference_video_indices = module._optional_reference_indices(
             body, "repeat_reference_video_indices",
         )
+        allow_downstream = body.get("allow_downstream_repeat")
+        downstream_options = {"allow_downstream": allow_downstream} if type(allow_downstream) is bool else {}
         blurred = None
         if "blurred" in body or "feed_blurred" in body:
             blurred = module._payload_bool(
@@ -1133,6 +1139,7 @@ async def _miniapp_generation_share_scoped(module, request):
                 repeat_reference_image_indices=repeat_reference_image_indices,
                 repeat_reference_video_indices=repeat_reference_video_indices,
                 blurred=blurred,
+                **downstream_options,
                 **(happywan_publication or {}),
             )
             if not card:
@@ -1165,6 +1172,7 @@ async def _miniapp_generation_share_scoped(module, request):
             repeat_reference_image_indices=repeat_reference_image_indices,
             repeat_reference_video_indices=repeat_reference_video_indices,
             blurred=blurred,
+            **downstream_options,
             **(happywan_publication or {}),
         )
         if not card:
