@@ -1,5 +1,6 @@
 'use client'
 
+import { ReferencePermissionBadge } from '@/components/reference-permission-badge'
 import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
@@ -1021,6 +1022,9 @@ export function ProfileTab() {
                   <Repeat2 className="h-3 w-3" />
                   {formatCompactNumber(item.remixes)}
                 </span>
+                <span className="pointer-events-none absolute left-1 top-7 z-20 max-w-[calc(100%-0.5rem)]">
+                  <ReferencePermissionBadge status={item.reference_permission} compact />
+                </span>
                 {item.publication_scope === 'profile' ? (
                   <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-background/85 px-1.5 py-0.5 text-[9px] font-semibold text-cyan backdrop-blur">
                     Только профиль
@@ -1205,6 +1209,9 @@ export function ProfileTab() {
               </div>
             </div>
           ) : null}
+          <div className="pointer-events-none absolute bottom-28 left-3 right-3 flex justify-center">
+            <ReferencePermissionBadge status={previewItem.reference_permission} />
+          </div>
           <div className="absolute bottom-4 left-3 right-3 flex flex-wrap justify-center gap-2">
             <Button
               type="button"

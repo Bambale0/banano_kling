@@ -386,6 +386,7 @@ export interface FeedItem {
   scenario?: ScenarioType | null
   reference_images?: string[]
   reference_videos?: string[]
+  reference_permission?: "granted" | "not_granted" | "replaceable" | "no_references" | "unavailable"
   references_count?: number
   image_repeat_source_slot_count?: number
   canonical_image_repeat?: boolean

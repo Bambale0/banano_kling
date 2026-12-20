@@ -136,8 +136,16 @@ def price_feed_api_payload(
 
 
 async def priced_feed_response(payload: dict[str, Any], telegram_id: int) -> web.Response:
+    from bot.repeat_reference_indicator import attach_reference_status
+
     tariff = await get_actor_tariff(telegram_id)
-    return web.json_response(
-        price_feed_api_payload(payload, tariff=tariff),
-        headers={"Cache-Control": "no-store"},
-    )
+    projected = price_feed_api_payload(payload, tariff=tariff)
+    if isinstance(projected.get("feed"), list):
+        projected["feed"] = [dict(card) for card in projected["feed"]]
+    if isinstance(projected.get("feed_item"), dict):
+        projected["feed_item"] = dict(projected["feed_item"])
+    cards = projected.get("feed") or []
+    if isinstance(projected.get("feed_item"), dict):
+        cards = [*cards, projected["feed_item"]]
+    await attach_reference_status(cards)
+    return web.json_response(projected, headers={"Cache-Control": "no-store"})
