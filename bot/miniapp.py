@@ -60,6 +60,7 @@ from bot.database import (
     generation_adult_content,
     generation_profile_visible,
     generation_publication_references,
+    image_repeat_slot_error,
     generation_publication_scope,
     generation_reference_selection,
     generation_repeat_reference_indices,
@@ -5489,6 +5490,8 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
                 return web.json_response({"ok": False, "error": "Слишком длинный промпт"}, status=400)
         if model_meta["requires_reference"] and not references:
             return web.json_response({"ok": False, "error": "Для этой модели нужен референс"}, status=400)
+        if issue := image_repeat_slot_error(source_task, len(references), model_meta["max_references"]):
+            return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(
                 {"ok": False, "error": f"Слишком много референсов. Максимум: {model_meta['max_references']}"},
@@ -5779,6 +5782,8 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Для этой модели нужен хотя бы один исходник"},
                 status=400,
             )
+        if issue := image_repeat_slot_error(source_feed_payload if source_feed_task else None, len(references), model_meta["max_references"]):
+            return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(
                 {

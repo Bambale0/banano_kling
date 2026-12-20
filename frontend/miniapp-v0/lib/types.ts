@@ -21,6 +21,7 @@ export interface PromptPreset {
   quality?: string | null
   sourceFeedGenId?: number | null
   promptHidden?: boolean
+  imageRepeatSourceSlotCount?: number
   initialReferences?: UploadedFile[]
   repeatUserFields?: TrendUserField[]
 }
@@ -385,6 +386,7 @@ export interface FeedItem {
   reference_images?: string[]
   reference_videos?: string[]
   references_count?: number
+  image_repeat_source_slot_count?: number
   references_hidden?: boolean
   author: string
   author_referral_code?: string | null

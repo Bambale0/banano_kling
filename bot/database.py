@@ -7864,6 +7864,37 @@ def _feed_reference_image_candidates(request_data: dict[str, Any]) -> list[str]:
     return candidates
 
 
+def image_repeat_source_slot_count(generation: Any) -> int:
+    """Count original positions without turning photo provenance into consent."""
+    from bot.services.media_input_utils import is_reference_contact_sheet_url
+
+    if _generation_attr(generation, "type") != "image":
+        return 0
+    data = _parse_json_dict(_generation_attr(generation, "request_data"))
+    action = _generation_attr(generation, "action_type") or data.get("action_type")
+    if not (
+        _generation_attr(generation, "source_feed_gen_id")
+        or data.get("source_feed_gen_id")
+        or (action in {"remix", "repeat"} and (
+            _generation_attr(generation, "parent_generation_id") or data.get("parent_generation_id")
+        ))
+    ):
+        return 0
+    return sum(
+        not is_reference_contact_sheet_url(url)
+        for url in _feed_reference_image_candidates(data)
+    )
+
+
+def image_repeat_slot_error(generation: Any, final_count: int, maximum: int | None = None) -> str | None:
+    required = image_repeat_source_slot_count(generation)
+    if maximum is not None and required > maximum:
+        return f"Для повтора нужны {required} фото, но выбранная модель принимает не больше {maximum}. Выберите другую модель."
+    if final_count < required:
+        return f"Для повтора нужны {required} фото. Добавьте свои фото вместо скрытых исходных референсов."
+    return None
+
+
 def _feed_reference_video_candidates(request_data: dict[str, Any]) -> list[str]:
     candidates: list[str] = []
     for key in (
@@ -8169,6 +8200,9 @@ def _generation_row_to_card(
         "reference_images": public_reference_images,
         "reference_videos": public_reference_videos,
         "references_count": references_count,
+        **({"image_repeat_source_slot_count": image_slot_count} if (
+            image_slot_count := image_repeat_source_slot_count(row)
+        ) else {}),
         "references_hidden": bool(
             selected_references_count and not references_visible_for_viewer
         ),

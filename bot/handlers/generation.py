@@ -33,6 +33,8 @@ from bot.database import (
     deduct_credits,
     delete_saved_reference,
     generation_has_private_recipe,
+    image_repeat_slot_error,
+    image_repeat_source_slot_count,
     generation_reference_selection,
     generation_repeat_reference_selection,
     get_feed_generation_card,
@@ -2068,6 +2070,7 @@ async def _restore_image_task_to_state(
                 "repeat_prompt_hidden": bool(hide_prompt or getattr(task, "source_feed_gen_id", None)),
                 "repeat_unit_cost": task.cost or 0,
                 "repeat_original_ref_count": len(original_reference_images),
+                "repeat_required_ref_count": image_repeat_source_slot_count(task),
                 "repeat_private_reference_fingerprint": _private_repeat_fingerprint(hidden_refs),
                 "repeat_inherited_reference_count": len(reference_images),
                 "repeat_user_references_replaced": False,
@@ -2788,7 +2791,9 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
     else:
         ref_note = f"<code>{inherited_ref_count}</code> прежних референсов"
     replace_note = ""
-    if data.get("repeat_refs_cleared"):
+    if required_count := int(data.get("repeat_required_ref_count") or 0):
+        replace_note = f"Для повтора нужны <code>{required_count}</code> фото. Добавьте свои фото по порядку вместо скрытых референсов.\n\n"
+    elif data.get("repeat_refs_cleared"):
         replace_note = "🗑 Референсы автора удалены. Загрузите свои фото или запустите генерацию без референсов.\n\n"
     elif inherited_ref_count == 0:
         replace_note = (
@@ -3219,6 +3224,9 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         )
         return
 
+    if issue := image_repeat_slot_error(task, len(reference_images), _get_max_image_references(img_service)):
+        await callback.answer(issue, show_alert=True)
+        return
     if generation_has_private_recipe(task) and (
         request_data.get("source_reference_images") or request_data.get("reference_images")
     ) and not reference_images:
@@ -3538,6 +3546,9 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Часть исходных фото уже недоступна. Добавьте фото заново.", show_alert=True)
         return
 
+    if issue := image_repeat_slot_error(task, len(reference_images), _get_max_image_references(img_service)):
+        await callback.answer(issue, show_alert=True)
+        return
     if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели нужны референсы, а они уже не доступны.", show_alert=True)
         return

@@ -238,12 +238,16 @@ async def test_completed_private_result_can_publish_without_disclosing_recipe(sc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('scope', ['feed', 'profile'])
-@pytest.mark.parametrize('action', ['trend', 'remix', 'legacy'])
-@pytest.mark.parametrize('has_upload', [False, True, 'ancestor'])
-async def test_another_user_repeats_a_published_private_result_with_own_files(monkeypatch, scope, action, has_upload):
+@pytest.mark.parametrize('action', ['trend', 'remix', 'legacy', 'derived'])
+@pytest.mark.parametrize('endpoint', ['feed', 'generate'])
+@pytest.mark.parametrize('has_upload', [False, True, 'ancestor', 'two'])
+async def test_another_user_repeats_a_published_private_result_with_own_files(monkeypatch, scope, action, has_upload, endpoint):
     hidden = 'https://example.test/synthetic-inherited-author.png'
     own = 'https://example.test/synthetic-viewer.png'
+    second_own = 'https://example.test/second-viewer.png'
     markers = {'source_reference_images': [hidden]}
+    if action == 'derived':
+        markers.update(source_feed_gen_id=4242, source_reference_images=[hidden, 'https://example.test/child-own.png'])
     if action != 'legacy':
         markers['private_recipe'] = True
     owner = await make_task(None if action == 'legacy' else action, markers)
@@ -258,6 +262,9 @@ async def test_another_user_repeats_a_published_private_result_with_own_files(mo
     monkeypatch.setattr(miniapp, 'DATABASE_PATH', database.DATABASE_PATH)
     card = await database.share_to_feed('repeat-privacy', owner.id, publication_scope=scope)
     assert card is not None
+    if action == 'derived':
+        assert card['image_repeat_source_slot_count'] == 2
+        assert 'child-own.png' not in json.dumps(card)
     monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(viewer.telegram_id, {'user': viewer})))
     monkeypatch.setattr(miniapp.config, 'is_admin', lambda _: False)
     monkeypatch.setattr(miniapp, 'check_can_afford', AsyncMock(return_value=True))
@@ -272,19 +279,23 @@ async def test_another_user_repeats_a_published_private_result_with_own_files(mo
     request = Request('repeat-privacy')
     request.json = AsyncMock(return_value={
         'init_data': 'synthetic-signed', 'gen_id': card['id'], 'surface': scope,
-        'reference_images': [hidden] if has_upload == 'ancestor' else [own] if has_upload else [],
+        'reference_images': [hidden] if has_upload == 'ancestor' else [own, second_own] if has_upload == 'two' else [own] if has_upload else [],
+        'source_feed_gen_id': card['id'],
     })
-    response = await miniapp.miniapp_feed_remix(request)
+    handler = miniapp.miniapp_feed_remix if endpoint == 'feed' else miniapp.miniapp_generate_image
+    response = await handler(request)
     assert SECRET not in response.text and hidden not in response.text
-    if has_upload is True:
+    if has_upload == 'two' or (has_upload is True and action != 'derived'):
         assert response.status == 200, response.text
         assert launch.await_args.kwargs['prompt'] == SECRET
-        assert launch.await_args.kwargs['reference_images'] == [own]
+        assert launch.await_args.kwargs['reference_images'] == ([own, second_own] if has_upload == 'two' else [own])
         assert launch.await_args.kwargs['private_repeat_reference_images'] == []
         assert launch.await_args.kwargs['parent_generation_id'] == card['id']
         debit.assert_awaited_once()
     else:
         assert response.status == 400, response.text
+        if action == "derived" and has_upload is True:
+            assert "нужны 2 фото" in json.loads(response.text)["error"]
         launch.assert_not_awaited()
         debit.assert_not_awaited()
 
