@@ -1,0 +1,8 @@
+# Profile publications — 2026-12-20
+
+Baseline: tanyapi / deployed backend `07a3ca8b41ecd70e46c5093141f059df4106e39b`, matching profile UI blob `d11a7530`. The per-card repeat counter was restored for mobile in `5ed4073`. `4ef1b8fe` introduced an opaque positioned media layer above the badges; its direct parent `c08ec6a9` had the repeat markup without that layer. Existing summary and per-card counts are already supplied by profile routes, and the anonymous public landing is intentionally separate.
+
+1. Reproduce loaded-image overlap and characterize the profile numbers in real browser paint order, then restore explicit layer ordering without duplicating counters or changing tally semantics.
+2. Reuse authenticated unpublish for the expanded own-photo viewer only. Cancel is non-mutating; failed requests retain the publication; success updates history publication metadata and refreshes profile/feed. Confirm that feed publication is also removed and original generation stays in History. Existing owner checks, visibility, payments, and trend statistics stay unchanged.
+3. Baseline static build passed. Local Chromium download returned HTTP 403 and cached WebKit requires missing host libraries; exact-browser matrix is part of the production Mini App Browser E2E gate. No real Telegram session, production unpublish, schema migration or new configuration.
+4. Release via protected squash on tanyapi after the standard four gates; compare exact deployed assets and do a read-only profile smoke. Verify real iPhone separately. Rollback is reverting this frontend PR; there are no migrations or switches.
