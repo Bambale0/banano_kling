@@ -762,7 +762,12 @@ class Wan3PrimeLifecycle:
                 if recipe.repeat_context.get("trend_id"):
                     task_metadata.update(trend_id=recipe.repeat_context["trend_id"], action_type="trend")
                 else:
-                    task_metadata.update(source_feed_gen_id=recipe.repeat_context["source_id"], action_type="repeat")
+                    task_metadata.update(
+                        source_feed_gen_id=recipe.repeat_context.get("canonical_recipe_id") or recipe.repeat_context["source_id"],
+                        action_type="repeat",
+                    )
+                    if recipe.repeat_context.get("canonical_fixed_video_slots"):
+                        task_metadata["canonical_fixed_video_slots"] = True
             if actor.operation_context:
                 if not actor.is_admin:
                     raise Wan3PrimeLifecycleError("Trusted operator context required", status=403)
@@ -796,7 +801,7 @@ class Wan3PrimeLifecycle:
                 else:
                     await db.execute("UPDATE generation_tasks SET source_feed_gen_id = ?, parent_generation_id = ?, "
                                      "action_type = 'repeat' WHERE task_id = ?",
-                                     (recipe.repeat_context["source_id"], recipe.repeat_context["source_id"], internal_task_id))
+                                     (recipe.repeat_context.get("canonical_recipe_id") or recipe.repeat_context["source_id"], recipe.repeat_context["source_id"], internal_task_id))
             if actor.operation_context:
                 await db.execute("UPDATE generation_tasks SET parent_generation_id = ?, action_type = 'admin_replay' WHERE task_id = ?",
                                  (actor.operation_context["source_operation_id"], internal_task_id))

@@ -7530,8 +7530,6 @@ def _repeat_reference_selection_for_publication(
         ):
             selection["allow_downstream"] = True
         return json.dumps(selection, ensure_ascii=False, separators=(",", ":"))
-    if allow_downstream is True:
-        raise ValueError("Разрешение на повторы по цепочке пока доступно только для фото.")
     existing = _generation_attr(row, "feed_repeat_reference_selection")
     try:
         old_grant = parse_video_repeat_grant(existing)
@@ -7541,6 +7539,14 @@ def _repeat_reference_selection_for_publication(
         # Historical clients never selected typed private video consent.
         return json.dumps({"images": []}, separators=(",", ":"))
     grant = {"version": 1, "images": images, "videos": videos}
+    from bot.canonical_repeat_recipe import downstream_fixed_reference_consent
+
+    if (images or videos) and (allow_downstream is True or (
+        allow_downstream is None and old_grant
+        and images == old_grant.get("images") and videos == old_grant.get("videos")
+        and downstream_fixed_reference_consent(existing)
+    )):
+        grant["allow_downstream"] = True
     if images or videos:
         # Verify active slot membership and reject unsupported private audio
         # before mutating publication, instead of silently dropping selection.
@@ -8184,11 +8190,12 @@ def _generation_row_to_card(
     from bot.canonical_repeat_recipe import CanonicalRepeatError, repeat_ancestor_id
 
     try:
-        canonical_image_repeat = row["type"] == "image" and not viewer_is_owner and bool(repeat_ancestor_id(dict(row)))
+        canonical_repeat = not viewer_is_owner and bool(repeat_ancestor_id(dict(row)))
     except CanonicalRepeatError:
-        canonical_image_repeat = True
+        canonical_repeat = not viewer_is_owner
     return {
-        **({"canonical_image_repeat": True} if canonical_image_repeat else {}),
+        **({"canonical_image_repeat": True} if canonical_repeat and row["type"] == "image" else {}),
+        **({"canonical_video_repeat": True} if canonical_repeat and row["type"] == "video" else {}),
         **({"repeat_reference_slots": repeat_slots} if repeat_slots is not None else {}),
         "id": row["id"],
         "user_id": row["user_id"],

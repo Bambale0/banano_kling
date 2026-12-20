@@ -513,6 +513,19 @@ export function FeedTab() {
       setError('Повтор этой публикации недоступен. Обновите ленту.')
       return
     }
+    if (item.gen_type === 'video' && item.canonical_video_repeat && isLive) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
+    }
     const modelExists = state.videoModels.some((model) => model.id === item.model)
     if (isHappyWanModel(item.model)) {
       if (!modelExists) {

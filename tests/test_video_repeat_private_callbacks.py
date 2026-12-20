@@ -80,7 +80,7 @@ async def test_typed_video_callback_redirects_or_blocks_before_billing(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("typed_grant", [False, True])
-async def test_published_child_telegram_repeat_targets_its_own_post(monkeypatch, typed_grant):
+async def test_published_child_telegram_repeat_uses_clicked_link_with_canonical_recipe(monkeypatch, typed_grant):
     # A published descendant is a standalone repeateable post, not an alias
     # for the original source. No backend debit or provider launch here.
     grant = {"version": 1, "images": ["https://example.test/fixed.png"], "videos": []}
@@ -102,7 +102,12 @@ async def test_published_child_telegram_repeat_targets_its_own_post(monkeypatch,
         "request_data": {"v_type": "imgtxt", "v_image_url": "https://example.test/fixed.png"},
         "prompt": "Child's own edited prompt",
     }
-    lookup = AsyncMock(side_effect=lambda id: payload if id == 84 else None)
+    root = {
+        **payload, "id": 42, "user_id": 420, "source_feed_gen_id": None, "action_type": None,
+        "prompt": "Hidden root prompt",
+        "feed_repeat_reference_selection": {**grant, "allow_downstream": True},
+    }
+    lookup = AsyncMock(side_effect={84: payload, 42: root}.get)
     monkeypatch.setattr(continuity, "get_generation_task_payload", lookup)
     monkeypatch.setattr(database, "get_or_create_user", AsyncMock(return_value=SimpleNamespace(id=2)))
     monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value={"id": 84, "gen_type": "video"}))
@@ -115,7 +120,7 @@ async def test_published_child_telegram_repeat_targets_its_own_post(monkeypatch,
     )
     result = await continuity.redirect_typed_video_repeat(callback, task)
     assert result is True
-    lookup.assert_awaited_once_with(84)
+    assert [args.args[0] for args in lookup.await_args_list] == [84, 42]
     url = callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url
     assert url.endswith("startapp=remix_84"), url
     assert "Child's own edited prompt" not in callback.message.answer.await_args.args[0]

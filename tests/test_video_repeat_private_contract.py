@@ -387,8 +387,6 @@ async def test_optional_seedance_frame_omits_unavailable_file_without_reusing_la
 async def test_paid_repeat_without_frame_keeps_price_and_refunds_rejection(
     monkeypatch, typed_video_entrypoint, accepted,
 ):
-    from time import time
-
     from bot.handlers import seedance_25_public_release as public
 
     entry = typed_video_entrypoint
@@ -805,8 +803,6 @@ async def test_actual_video_launch_records_acceptance_before_task_persistence(mo
 
 @pytest.mark.parametrize("count,fixed", [(0, False), (1, False), (2, False), (1, True), (2, True)])
 def test_typed_price_factor_uses_active_video_presence_once(typed_video_entrypoint, count, fixed):
-    from bot import video_reference_policy
-
     source = typed_video_entrypoint.source
     urls = [f"https://example.test/video-{index}.mp4" for index in range(count)]
     source["request_data"]["v_reference_videos"] = urls
@@ -1390,7 +1386,7 @@ def test_published_repeat_of_a_repeat_is_a_new_available_video_recipe(model, sce
 
 
 @pytest.mark.asyncio
-async def test_shared_repeat_result_restores_its_own_prompt_and_refs(monkeypatch):
+async def test_shared_repeat_uses_only_canonical_prompt_and_consented_refs(monkeypatch):
     owner = await create_video()
     source = await database.get_generation_task_payload("typed-private-video")
     source["id"] = 999
@@ -1403,6 +1399,13 @@ async def test_shared_repeat_result_restores_its_own_prompt_and_refs(monkeypatch
         "version": 1, "images": [FIXED], "videos": [STYLE],
     }
     source["prompt"] = "PUBLISHED_CHILD_WITH_OWN_CHANGES"
+    root = {
+        **source, "id": 42, "user_id": 420,
+        "source_feed_gen_id": None, "action_type": None, "prompt": "CANONICAL_AUTHOR_PROMPT",
+        "feed_repeat_reference_selection": {"version": 1, "images": [FIXED], "videos": [STYLE], "allow_downstream": True},
+    }
+    source["request_data"] = {**source["request_data"], "reference_images": ["https://child.test/own-photo.png"]}
+    source["feed_repeat_reference_selection"] = {"version": 1, "images": [], "videos": []}
 
     request = SimpleNamespace(app={}, json=AsyncMock(return_value={
         "init_data": "signed", "source_feed_gen_id": 999,
@@ -1416,14 +1419,21 @@ async def test_shared_repeat_result_restores_its_own_prompt_and_refs(monkeypatch
     monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value={
         "id": 999, "gen_type": "video",
     }))
-    monkeypatch.setattr(continuity, "get_generation_task_payload", AsyncMock(return_value=source))
+    monkeypatch.setattr(continuity, "get_generation_task_payload", AsyncMock(side_effect={999: source, 42: root}.get))
     monkeypatch.setattr(continuity, "missing_local_upload_sources", lambda _media: [])
 
     result = await continuity._restore_repeat_request(request, await request.json())
     assert result["reference_images"] == ["https://example.test/my-face.png", FIXED]
     assert result["v_reference_videos"] == ["https://example.test/my-motion.mp4", STYLE]
-    assert "PUBLISHED_CHILD_WITH_OWN_CHANGES" in result["prompt"]
+    assert "CANONICAL_AUTHOR_PROMPT" in result["prompt"]
+    assert "PUBLISHED_CHILD_WITH_OWN_CHANGES" not in result["prompt"]
+    assert request._video_repeat_guard["canonical_recipe_id"] == 42
     assert request._video_repeat_guard["source_id"] == 999
+    assert await continuity.verify_video_repeat_before_charge(request) is None
+    root["feed_repeat_reference_selection"].pop("allow_downstream")
+    assert (await continuity.verify_video_repeat_before_charge(request)).status == 400
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="по цепочке"):
+        await continuity._restore_repeat_request(request, await request.json())
 
 
 @pytest.mark.asyncio
@@ -1705,3 +1715,38 @@ async def test_curated_image_capacity_is_checked_before_launch_or_payment(monkey
             {"source_feed_gen_id": 777, "v_model": "seedance_2", "v_type": "imgtxt",
              "reference_images": [face], "repeat_user_values": {"car": "car"}},
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model,typed", [("seedance_2_5", True), ("seedance_2", False)])
+async def test_fixed_private_audio_stops_video_route_before_debit(monkeypatch, model, typed):
+    from bot.handlers import seedance_25_public_release as public
+
+    audio = "https://example.test/hidden-chain-audio.mp3"
+    source = {
+        "id": 42, "user_id": 88, "type": "video", "model": model, "status": "completed",
+        "is_public_feed": True, "prompt": "Synthetic private audio recipe",
+        "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": [], "audios": [audio]} if typed else None,
+        "request_data": {
+            "v_type": "video", "seedance25_scenario": "multimodal",
+            "source_reference_images": [FACE], "reference_audio_urls": [audio],
+            **({} if typed else {"private_repeat_reference_audios": [audio]}),
+        },
+    }
+    debit, launch = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(continuity, "get_generation_task_payload", AsyncMock(return_value=source))
+    monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value={"id": 42, "gen_type": "video", "model": model}))
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(9922, {"user": SimpleNamespace(id=333)})))
+    monkeypatch.setattr(miniapp, "deduct_credits", debit)
+    monkeypatch.setattr(miniapp, "_launch_video_generation_task", launch)
+    monkeypatch.setattr(public, "deduct_credits", debit, raising=False)
+    request = SimpleNamespace(app={}, json=AsyncMock(return_value={
+        "init_data": "signed", "source_feed_gen_id": 42, "v_model": model,
+        "v_type": "video", "seedance25_scenario": "multimodal",
+        "audio_references": ["https://example.test/viewers-audio.mp3"],
+    }))
+    with pytest.raises(continuity.VideoRepeatReferenceError, match="закреплённое аудио") as exc:
+        await continuity._restore_repeat_request(request, await request.json())
+    assert audio not in str(exc.value)
+    debit.assert_not_awaited()
+    launch.assert_not_awaited()

@@ -6,6 +6,7 @@ from typing import Any
 
 UNAVAILABLE = "Исходная публикация недоступна. Этот повтор сейчас нельзя запустить."
 CONSENT_REQUIRED = "Автор не разрешил использовать оригиналы при повторах по цепочке."
+FIXED_AUDIO_UNSUPPORTED = "Повтор недоступен: закреплённое аудио автора пока нельзя безопасно передать в обычной публикации."
 
 
 class CanonicalRepeatError(ValueError):
@@ -120,3 +121,63 @@ def assemble_canonical_image_slots(
         [value if value in fixed else next(replacements) for value in slots],
         [value for value in slots if value in fixed],
     )
+
+
+def _reject_unsupported_fixed_audio(task: Mapping[str, Any]) -> None:
+    from bot.video_repeat_reference_contract import (
+        AUDIO_KEYS,
+        AUDIO_LIST_KEYS,
+        source_request,
+    )
+
+    data = source_request(dict(task))
+    raw = task.get("feed_repeat_reference_selection")
+    try:
+        grant = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        grant = None
+    explicit = isinstance(grant, dict) and any(grant.get(key) for key in ("audio", "audios"))
+    inherited = any(data.get(key) for key in ("private_repeat_reference_audios", "_private_repeat_reference_audios"))
+    curated = (
+        (task.get("action_type") == "trend" or data.get("trend_id"))
+        and any(data.get(key) for key in AUDIO_KEYS + AUDIO_LIST_KEYS)
+    )
+    if explicit or inherited or curated:
+        raise CanonicalRepeatError(FIXED_AUDIO_UNSUPPORTED)
+
+
+async def resolve_video_chain_source(
+    entry: Mapping[str, Any],
+    load_task: Callable[[int], Awaitable[Mapping[str, Any] | None]],
+) -> dict[str, Any]:
+    """Enforce root-authored video usage consent before the existing typed slot compiler."""
+    from bot.video_repeat_reference_contract import (
+        VideoRepeatContractError,
+        effective_video_repeat_grant,
+        source_request,
+    )
+
+    _reject_unsupported_fixed_audio(entry)
+    if repeat_ancestor_id(entry) is None:
+        return dict(entry)
+    root = await resolve_canonical_repeat_recipe(entry, load_task)
+    _reject_unsupported_fixed_audio(root)
+    try:
+        grant = effective_video_repeat_grant(dict(root))
+    except VideoRepeatContractError as exc:
+        raise CanonicalRepeatError(UNAVAILABLE) from exc
+    fixed = bool(grant and (grant.get("images") or grant.get("videos")))
+    prior = source_request(dict(entry))
+    prior_fixed = isinstance(prior, dict) and any(
+        prior.get(name) for name in (
+            "private_repeat_reference_images", "private_repeat_reference_videos",
+            "private_repeat_reference_audios", "canonical_fixed_video_slots",
+        )
+    )
+    if (fixed or prior_fixed) and not downstream_fixed_reference_consent(
+        root.get("feed_repeat_reference_selection")
+    ):
+        raise CanonicalRepeatError(CONSENT_REQUIRED)
+    if prior_fixed and not fixed:
+        raise CanonicalRepeatError(CONSENT_REQUIRED)
+    return dict(root)

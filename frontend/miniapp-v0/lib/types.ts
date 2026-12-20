@@ -389,6 +389,7 @@ export interface FeedItem {
   references_count?: number
   image_repeat_source_slot_count?: number
   canonical_image_repeat?: boolean
+  canonical_video_repeat?: boolean
   image_repeat_unavailable_reason?: string
   references_hidden?: boolean
   author: string

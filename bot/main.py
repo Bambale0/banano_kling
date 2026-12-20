@@ -2358,6 +2358,10 @@ async def _retry_transient_seedance_real_person_failure(
         return None
 
     request_data = _extract_task_request_data(task)
+    if request_data.get("canonical_repeat_entry_id") or request_data.get("canonical_fixed_video_slots"):
+        # This recovery path replays a provider snapshot without the live
+        # publication lock/authorization. Reopen the repeat to recheck access.
+        return None
     retry_attempt = int(request_data.get("seedance_real_person_retry_attempt") or 0)
     if retry_attempt >= 1:
         return None

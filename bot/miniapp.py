@@ -31,6 +31,7 @@ from bot.canonical_repeat_recipe import (
     downstream_fixed_reference_consent,
     repeat_ancestor_id,
     resolve_canonical_repeat_recipe,
+    resolve_video_chain_source,
 )
 from bot.christmas_theme import is_christmas_theme_enabled
 from bot.config import config
@@ -2631,6 +2632,8 @@ async def _launch_video_generation_task(
     reference_contract: str | None = None,
     fixed_asset_counts: dict[str, int] | None = None,
     video_repeat_contract_version: int | None = None,
+    canonical_fixed_video_slots: bool = False,
+    canonical_repeat_entry_id: int | None = None,
     _launch_observation: dict[str, Any] | None = None,
     billing_quote: VideoQuote | None = None,
     origin_platform: str = "telegram",
@@ -2902,6 +2905,8 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+                **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
                 **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
@@ -2990,6 +2995,8 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+                **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
                 **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
@@ -3051,6 +3058,8 @@ async def _launch_video_generation_task(
         cost=billing_quote.charge_cost,
         request_data={
             **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+            **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+            **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
             **origin_metadata,
             "source": "miniapp",
             "billing_quote": billing_quote.to_dict(),
@@ -4953,6 +4962,28 @@ async def miniapp_feed_item(request: web.Request) -> web.Response:
                         card["repeat_user_fields"] = public_repeat_fields(fields)
             except CanonicalRepeatError as exc:
                 card["image_repeat_unavailable_reason"] = str(exc)
+        elif card.get("canonical_video_repeat") and not card.get("genjutsu_recipe_id") and body.get("repeat_only") is True:
+            from bot.video_repeat_reference_contract import video_repeat_descriptors
+
+            try:
+                entry = await get_generation_task_payload(card["id"])
+                if not entry:
+                    raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                root = await resolve_video_chain_source(entry, get_generation_task_payload)
+                descriptors = video_repeat_descriptors(root)
+                if descriptors is not None:
+                    card["repeat_reference_slots"] = descriptors
+                card["model"] = str(root.get("model") or card.get("model") or "")
+                card["aspect_ratio"] = str(root.get("aspect_ratio") or card.get("aspect_ratio") or "")
+                card["duration"] = root.get("duration") or card.get("duration")
+                card["reference_images"] = []
+                card["reference_videos"] = []
+                if _repeat_personalization_allowed(telegram_id):
+                    fields = await get_repeat_fields(root["id"])
+                    if fields:
+                        card["repeat_user_fields"] = public_repeat_fields(fields)
+            except CanonicalRepeatError as exc:
+                card["image_repeat_unavailable_reason"] = str(exc)
         else:
             await _attach_repeat_personalization([card], telegram_id=telegram_id)
         if body.get("repeat_only") is True:
@@ -6117,7 +6148,8 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
                 source_request_data = {}
             # P2-03: propagate original source_feed_gen_id for multi-hop remix lineage
             immediate_parent_id = source_feed_gen_id
-            source_feed_gen_id = int(source_feed_card.get("source_feed_gen_id") or source_feed_gen_id)
+            repeat_guard = getattr(request, "_video_repeat_guard", None) or {}
+            source_feed_gen_id = int(repeat_guard.get("canonical_recipe_id") or source_feed_card.get("source_feed_gen_id") or source_feed_gen_id)
 
         model = str(
             body.get("v_model")
@@ -6552,6 +6584,12 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
         launch_result = await _launch_video_generation_task(
             _launch_observation=launch_observation,
             **({"video_repeat_contract_version": 1} if getattr(request, "_video_repeat_authorization", None) else {}),
+            **({"canonical_fixed_video_slots": True} if (
+                getattr(request, "_video_repeat_guard", None) or {}
+            ).get("has_fixed_slots") else {}),
+            **({"canonical_repeat_entry_id": immediate_parent_id} if (
+                getattr(request, "_video_repeat_guard", None) or {}
+            ).get("canonical_recipe_id") else {}),
             telegram_id=telegram_id,
             user=user,
             **generation_origin_from_context(ctx),

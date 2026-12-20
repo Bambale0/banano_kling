@@ -106,7 +106,7 @@ async def test_photo_chain_launches_only_root_prompt_and_fixed_slots(monkeypatch
     )
     await database.complete_video_task("chain-a", "https://example.test/a-result.png")
     root = await database.share_to_feed(
-        "chain-a", author.id, repeat_reference_image_indices=[0], allow_downstream=True,
+        "chain-a", author.id, repeat_reference_image_indices=[0],
     )
     assert root["id"]
     previous = root["id"]
@@ -132,6 +132,20 @@ async def test_photo_chain_launches_only_root_prompt_and_fixed_slots(monkeypatch
             "init_data": "signed", "gen_id": previous, "source_feed_gen_id": previous,
             "reference_images": [own],
         }))
+        if idx == 3:
+            # Existing B originally launched under A's old direct-only grant;
+            # only the original author updating the existing post can recover it.
+            debit.reset_mock()
+            launch.reset_mock()
+            blocked = await handler(request)
+            assert blocked.status == 400
+            assert "по цепочке" in json.loads(blocked.text)["error"]
+            debit.assert_not_awaited()
+            launch.assert_not_awaited()
+            changed = await database.share_to_feed(
+                "chain-a", author.id, repeat_reference_image_indices=[0], allow_downstream=True,
+            )
+            assert changed["id"] == root["id"]
         response = await handler(request)
         assert response.status == 200, response.text
         assert root_prompt not in response.text and fixed not in response.text and private not in response.text

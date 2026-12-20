@@ -318,8 +318,8 @@ export function TaskDetailPanel() {
           referenceImageIndices: [...selectedReferenceImages].sort((left, right) => left - right),
           referenceVideoIndices: [...selectedReferenceVideos].sort((left, right) => left - right),
           repeatReferenceImageIndices: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
-          ...(taskDetail.type === 'image' && (selectedRepeatReferenceImages.size > 0 || taskDetail.allow_downstream_repeat) ? {
-            allowDownstreamRepeat: selectedRepeatReferenceImages.size > 0 && allowDownstreamRepeat,
+          ...(selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 || taskDetail.allow_downstream_repeat ? {
+            allowDownstreamRepeat: selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 && allowDownstreamRepeat,
           } : {}),
           ...(taskDetail.type === 'video' ? {
             repeatReferenceVideoIndices: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
@@ -350,7 +350,7 @@ export function TaskDetailPanel() {
           ...(taskDetail.repeat_personalization_editor_enabled ? {
             repeat_user_fields: repeatFieldsForPublication,
           } : {}),
-          allow_downstream_repeat: taskDetail.type === 'image' && selectedRepeatReferenceImages.size > 0 && allowDownstreamRepeat,
+          allow_downstream_repeat: selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 && allowDownstreamRepeat,
           feed_blurred: Boolean(published.feed_blurred),
         })
         notifyFeedChanged(published)
@@ -952,7 +952,7 @@ export function TaskDetailPanel() {
                           {taskDetail.type === 'image' ? 'Нет доступных фото-референсов.' : 'Нет доступных референсов.'}
                         </p>
                       )}
-                      {taskDetail.type === 'image' && selectedRepeatReferenceImages.size > 0 ? (
+                      {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
                         <label className="mt-2 flex min-h-11 items-center gap-2 text-xs">
                           <input type="checkbox" checked={allowDownstreamRepeat} disabled={publishBusy}
                             onChange={(event) => setAllowDownstreamRepeat(event.target.checked)} />
