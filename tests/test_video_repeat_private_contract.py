@@ -1386,7 +1386,8 @@ def test_published_repeat_of_a_repeat_is_a_new_available_video_recipe(model, sce
 
 
 @pytest.mark.asyncio
-async def test_shared_repeat_uses_only_canonical_prompt_and_consented_refs(monkeypatch):
+@pytest.mark.parametrize("owns_clicked_result", [False, True])
+async def test_shared_repeat_uses_only_canonical_prompt_and_consented_refs(monkeypatch, owns_clicked_result):
     owner = await create_video()
     source = await database.get_generation_task_payload("typed-private-video")
     source["id"] = 999
@@ -1415,9 +1416,9 @@ async def test_shared_repeat_uses_only_canonical_prompt_and_consented_refs(monke
         "v_reference_videos": ["https://example.test/my-motion.mp4"],
     }))
     monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(
-        9922, {"user": SimpleNamespace(id=333)})))
+        9922, {"user": SimpleNamespace(id=owner.id if owns_clicked_result else 333)})))
     monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value={
-        "id": 999, "gen_type": "video",
+        "id": 999, "gen_type": "video", "is_mine": owns_clicked_result,
     }))
     monkeypatch.setattr(continuity, "get_generation_task_payload", AsyncMock(side_effect={999: source, 42: root}.get))
     monkeypatch.setattr(continuity, "missing_local_upload_sources", lambda _media: [])

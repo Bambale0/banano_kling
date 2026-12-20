@@ -19,6 +19,7 @@ from aiohttp import web
 
 from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
+    CanonicalRepeatMissing,
     downstream_fixed_reference_consent,
     resolve_video_chain_source,
 )
@@ -638,6 +639,24 @@ def _use_available_seedance_frames(body: dict[str, Any], missing: list[str]) -> 
     return scenario != body["seedance25_scenario"]
 
 
+async def _resolve_video_repeat_for_actor(source: dict[str, Any], viewer_user_id: int) -> tuple[dict[str, Any], bool]:
+    try:
+        return await resolve_video_chain_source(source, get_generation_task_payload), False
+    except CanonicalRepeatMissing:
+        if (
+            source.get("user_id") != viewer_user_id
+            or source.get("type") != "video"
+            or source.get("status") != "completed"
+            or not (source.get("is_public_feed") or source.get("is_profile_visible"))
+            or not generation_has_private_recipe(source)
+        ):
+            raise
+        # The owner may rerun their own saved result solely with replacements
+        # when lineage is incomplete. Keep the original ancestry on this run;
+        # this exception cannot turn their result into a new public root.
+        return source, True
+
+
 async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) -> dict[str, Any]:
     source_id = _source_id(body)
     if not source_id:
@@ -664,7 +683,7 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
         raise web.HTTPNotFound(reason="Видео для повтора не найдено")
     clicked_task = source_task
     try:
-        source_task = await resolve_video_chain_source(clicked_task, get_generation_task_payload)
+        source_task, owner_missing_root = await _resolve_video_repeat_for_actor(clicked_task, context["user"].id)
     except CanonicalRepeatError as exc:
         raise VideoRepeatReferenceError(str(exc)) from exc
     recipe_id = int(source_task.get("id") or source_id)
@@ -684,14 +703,14 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
     )}
     # The same private catalog revision drives the public choices, typed slots
     # and provider payload. No owner's source URL is added to the public DTO.
-    if miniapp_module._repeat_personalization_allowed(_telegram_id):
+    if not owner_missing_root and miniapp_module._repeat_personalization_allowed(_telegram_id):
         source_task["_repeat_choice_fields"] = await miniapp_module.get_repeat_fields(recipe_id)
     # Only this authenticated boundary can authorize the owner's legacy reuse.
     # Foreign repeats retain only explicit typed or validated historical slots.
     # Every other source slot requires a caller-supplied replacement.
     source_data = source_request(source_task)
     frames_optional = (
-        not canonical
+        not canonical and not owner_missing_root
         and source_task.get("model") == "seedance_2_5"
         and _infer_scenario(source_data) in {"first_frame", "first_last", "imgtxt"}
         and all(data.get(flag, False) is False for data in (body, source_data)
@@ -703,14 +722,22 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
         # empty lists. Its own validator must never inherit legacy author media
         # or depend on an obsolete source selection it replaces entirely.
         legacy_identity = (
-            not canonical and not source_task["_repeat_is_owner"]
+            not canonical and not owner_missing_root and not source_task["_repeat_is_owner"]
             and body.get("seedance25_identity_transfer") is True
             and str(body.get("v_model") or source_task.get("model") or "") == "seedance_2_5"
             and parse_video_repeat_grant(source_task.get("feed_repeat_reference_selection")) is None
         )
-        consumer_task = source_task if source_task["_repeat_is_owner"] else foreign_video_repeat_task(
-            source_task, retain_legacy_selection=not legacy_identity,
-        )
+        if owner_missing_root:
+            consumer_task = {
+                **source_task,
+                "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []},
+                "feed_reference_selection": None,
+                "_repeat_choice_fields": [],
+            }
+        else:
+            consumer_task = source_task if source_task["_repeat_is_owner"] else foreign_video_repeat_task(
+                source_task, retain_legacy_selection=not legacy_identity,
+            )
         enriched = enrich_video_repeat_body(body, consumer_task, allow_missing_seedance_frames=frames_optional)
     except VideoRepeatContractError as exc:
         raise VideoRepeatReferenceError(str(exc)) from exc
@@ -725,6 +752,8 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
     # separate Seedance 2.5 endpoint. Compose once from the original client
     # changes, keeping the author's base server-side just like photo remixes.
     try:
+        if owner_missing_root and "repeat_user_values" in body:
+            raise ValueError("Для этой работы доступны только свои файлы для повтора.")
         # Image choices are appended only after consented/typed source inputs
         # have been assembled. Their @ImageN bindings use this exact order.
         repeat_images = list(enriched.get("reference_images") or [])
@@ -790,6 +819,7 @@ async def _restore_repeat_request(request: web.Request, body: dict[str, Any]) ->
             "source_id": source_id, "viewer_user_id": context["user"].id,
             "snapshot": _video_repeat_snapshot(source_task), "active_media": active_media,
             **({"canonical_recipe_id": recipe_id} if canonical else {}),
+            **({"owner_missing_root": True} if owner_missing_root else {}),
             "has_fixed_slots": any(enriched.get(key) for key in (
                 "_private_repeat_reference_images", "_private_repeat_reference_videos", "_private_repeat_reference_audios",
             )),
@@ -851,7 +881,10 @@ async def redirect_typed_video_repeat(callback, task) -> bool:
         if not parent_id and source.get("user_id") == user.id and not generation_has_private_recipe(source):
             return False
         card = await miniapp_module._get_repeat_source_card(source_id, viewer_user_id=user.id)
-        descriptors = video_repeat_descriptors(await resolve_video_chain_source(source, get_generation_task_payload))
+        resolved, owner_missing_root = await _resolve_video_repeat_for_actor(source, user.id)
+        if owner_missing_root:
+            resolved = {**resolved, "feed_repeat_reference_selection": {"version": 1, "images": [], "videos": []}}
+        descriptors = video_repeat_descriptors(resolved)
         if not card or (descriptors is None and not published_child) or (
             descriptors is not None and not descriptors["available"]
         ):
@@ -885,6 +918,7 @@ def _video_repeat_snapshot(source: dict[str, Any]) -> str:
         "legacy_selection": source.get("feed_reference_selection") if grant is None else None,
         "legacy_visible": source.get("feed_references_visible") if grant is None else None,
         "user_id": source.get("user_id"), "source_feed_gen_id": source.get("source_feed_gen_id"),
+        "parent_generation_id": source.get("parent_generation_id"), "action_type": source.get("action_type"),
         "model": source.get("model"), "prompt": source.get("prompt"),
         "duration": source.get("duration"), "aspect_ratio": source.get("aspect_ratio"),
         "recipe": {key: value for key, value in request_data.items()
@@ -909,6 +943,10 @@ async def verify_video_repeat_before_charge(request: web.Request) -> web.Respons
             authorization["source_id"], viewer_user_id=authorization["viewer_user_id"],
         )
         current = await get_generation_task_payload(authorization["source_id"]) if card else None
+        if current is not None and authorization.get("owner_missing_root"):
+            _, still_missing = await _resolve_video_repeat_for_actor(current, authorization["viewer_user_id"])
+            if not still_missing:
+                current = None
         if current is not None and authorization.get("canonical_recipe_id") is not None:
             current = await resolve_video_chain_source(current, get_generation_task_payload)
             if current.get("id") != authorization["canonical_recipe_id"]:

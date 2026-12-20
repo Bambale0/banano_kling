@@ -13,6 +13,10 @@ class CanonicalRepeatError(ValueError):
     """Public-safe error for a canonical recipe that cannot be repeated."""
 
 
+class CanonicalRepeatMissing(CanonicalRepeatError):
+    """A stored ancestor no longer has a row; not a grant or scope failure."""
+
+
 def downstream_fixed_reference_consent(raw: Any) -> bool:
     """Absent/legacy grants allow direct runs only."""
     try:
@@ -58,7 +62,9 @@ async def resolve_canonical_repeat_recipe(
                 raise CanonicalRepeatError(UNAVAILABLE)
             return current
         next_task = await load_task(ancestor_id)
-        if next_task is None or next_task.get("id") != ancestor_id:
+        if next_task is None:
+            raise CanonicalRepeatMissing(UNAVAILABLE)
+        if next_task.get("id") != ancestor_id:
             raise CanonicalRepeatError(UNAVAILABLE)
         current = next_task
     raise CanonicalRepeatError(UNAVAILABLE)

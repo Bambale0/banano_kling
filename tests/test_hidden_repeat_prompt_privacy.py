@@ -355,7 +355,8 @@ async def test_legacy_foreign_trend_publication_preserves_recipe_privacy(scope):
 @pytest.mark.parametrize('action', ['trend', 'repeat'])
 @pytest.mark.parametrize('scope', ['feed', 'profile'])
 @pytest.mark.parametrize('has_upload', [False, True])
-async def test_private_video_owner_gets_and_uses_replacement_slots(monkeypatch, action, scope, has_upload):
+@pytest.mark.parametrize("owns_work", [True, False])
+async def test_private_video_owner_gets_and_uses_replacement_slots(monkeypatch, action, scope, has_upload, owns_work):
     from bot.handlers import miniapp_video_continuity_compat as continuity
 
     owner = await database.get_or_create_user(840011)
@@ -372,16 +373,27 @@ async def test_private_video_owner_gets_and_uses_replacement_slots(monkeypatch, 
     assert card['repeat_reference_slots']['images'] == [{'index': 0, 'role': 'reference', 'binding': 'upload'}]
     assert hidden not in json.dumps(card)
     monkeypatch.setattr(miniapp, 'DATABASE_PATH', database.DATABASE_PATH)
-    monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(owner.telegram_id, {'user': owner})))
+    actor = owner if owns_work else await database.get_or_create_user(840012)
+    monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(actor.telegram_id, {'user': actor})))
     request = Request('owned-private-video')
     body = {'source_feed_gen_id': card['id'], 'v_model': 'seedance_2_5', 'v_type': 'video',
-            'reference_images': [own] if has_upload else []}
+            'reference_images': [own] if has_upload else [], 'user_id': owner.id, 'is_mine': True}
     request.json = AsyncMock(return_value=body)
-    if has_upload:
+    if action == 'repeat' and not owns_work:
+        with pytest.raises(continuity.VideoRepeatReferenceError, match='Исходная публикация недоступна'):
+            await continuity._restore_repeat_request(request, body)
+    elif has_upload:
         normalized = await continuity._restore_repeat_request(request, body)
         assert normalized['reference_images'] == [own]
         assert normalized['prompt'] == SECRET
         assert hidden not in json.dumps(normalized)
+        if action == 'repeat':
+            assert request._video_repeat_guard['owner_missing_root'] is True
+            assert 'canonical_recipe_id' not in request._video_repeat_guard
+            assert await continuity.verify_video_repeat_before_charge(request) is None
+            assert not await database.credit_feed_prompt_repeat(
+                card['id'], actor.id, repeat_task_id='synthetic-orphan-owner-rerun-credit', credits_spent=2,
+            )
     else:
         with pytest.raises(continuity.VideoRepeatReferenceError):
             await continuity._restore_repeat_request(request, body)
