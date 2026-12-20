@@ -573,8 +573,7 @@ export function ProfileTab() {
         is_profile_visible: false,
         publication_scope: 'private',
         repeat_user_fields: [],
-        is_adult_content: false,
-        feed_repeat_reference_selection: { images: [] },
+        feed_repeat_reference_selection: null,
       })
       setItems((current) => current.filter((entry) => entry.id !== item.id))
       setPreviewItem((current) => current?.id === item.id ? null : current)

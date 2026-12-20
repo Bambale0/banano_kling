@@ -75,21 +75,25 @@ try {
     await page.getByRole('button', { name:'Профиль', exact:true }).click()
     const badge = page.locator('[aria-label="Повторов: 23"]')
     await badge.waitFor()
+    await badge.scrollIntoViewIfNeeded()
     await page.waitForFunction(() => {
       const card = document.querySelector('[aria-label="Повторов: 23"]')?.closest('article')
       const img = card?.querySelector('img')
       return Boolean(img?.complete && img.naturalWidth && getComputedStyle(img).opacity === '1')
     })
-    assert.equal(await badge.evaluate(node => {
+    const painted = await badge.evaluate(node => {
       // elementsFromPoint ignores pointer-events:none. Enable hit-testing only
       // during this assertion to verify the text is painted above the media.
       const was = node.style.pointerEvents
       node.style.pointerEvents = 'auto'
       try {
         const r = node.getBoundingClientRect()
-        return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+        const x = r.x + r.width / 2, y = r.y + r.height / 2
+        const hit = document.elementFromPoint(x, y)
+        return { visible: node.contains(hit), target: hit?.tagName, x, y, z: getComputedStyle(node).zIndex }
       } finally { node.style.pointerEvents = was }
-    }), true, `${device}: repeat badge was covered by the loaded thumbnail`)
+    })
+    assert.ok(painted.visible, `${device}: repeat badge was covered by the loaded thumbnail (${JSON.stringify(painted)})`)
     assert.equal(await page.getByText('повторов', {exact:true}).locator('..').textContent(), '26повторов')
     assert.equal(await page.getByRole('button', {name:trash,exact:true}).count(), 0)
     const openCards = page.getByRole('button', {name:'Открыть публикацию', exact:true})
