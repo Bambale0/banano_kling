@@ -443,6 +443,22 @@ describe('TaskDetailPanel private image-repeat permission', () => {
     expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [1] }))
   })
 
+  it('asks for separate chain consent only after a private photo was explicitly selected', async () => {
+    useTask(imageTask())
+    render(<TaskDetailPanel />)
+    openPublicationEditor()
+    const label = /Разрешить использовать оригиналы при повторах по цепочке/
+    expect(screen.queryByRole('checkbox', { name: label })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
+    const permission = screen.getByRole('checkbox', { name: label })
+    expect(permission).not.toBeChecked()
+    fireEvent.click(permission)
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith(
+      'image-task', expect.objectContaining({ repeatReferenceImageIndices: [1], allowDownstreamRepeat: true }),
+    ))
+  })
+
   it('drops unavailable selected refs from an open draft without closing it', async () => {
     useTask(imageTask())
     const { rerender } = render(<TaskDetailPanel />)

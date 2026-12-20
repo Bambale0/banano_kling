@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
 import { SharedAccountPreview } from '@/components/shared-account-preview'
@@ -675,6 +676,19 @@ export function ProfileTab() {
       setError('Повтор этой публикации недоступен. Обновите ленту.')
       return
     }
+    if (item.gen_type === 'video' && item.canonical_video_repeat && isLive) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
+    }
     if (item.gen_type === 'video') {
       const modelExists = state.videoModels.some((model) => model.id === item.model)
       const imageReferences = item.references_hidden ? [] : (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
@@ -707,6 +721,19 @@ export function ProfileTab() {
       }
       return
     }
+    if (item.canonical_image_repeat && isLive) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
+    }
     const modelExists = state.imageModels.some((model) => model.id === item.model)
     setPromptPreset({
       promptId: null,
@@ -717,6 +744,7 @@ export function ProfileTab() {
       sourceFeedGenId: isLive ? item.id : null,
       repeatUserFields: item.repeat_user_fields,
       promptHidden: item.prompt_hidden,
+      imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
     })
     setActiveTab(1)
   }

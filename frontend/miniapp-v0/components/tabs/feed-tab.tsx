@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -473,6 +474,19 @@ export function FeedTab() {
       handleVideoRepeat(item)
       return
     }
+    if (item.canonical_image_repeat) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
+    }
     const modelExists = state.imageModels.some((model) => model.id === item.model)
     setPromptPreset({
       promptId: null,
@@ -483,6 +497,7 @@ export function FeedTab() {
       sourceFeedGenId: item.id,
       repeatUserFields: item.repeat_user_fields,
       promptHidden: false,
+      imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
     })
     setActiveTab(1)
   }
@@ -497,6 +512,19 @@ export function FeedTab() {
     if (item.model === 'genjutsu') {
       setError('Повтор этой публикации недоступен. Обновите ленту.')
       return
+    }
+    if (item.gen_type === 'video' && item.canonical_video_repeat && isLive) {
+      try {
+        const original = await fetchFeedItem(item.id, true)
+        if (original.image_repeat_unavailable_reason) {
+          setError(original.image_repeat_unavailable_reason)
+          return
+        }
+        item = original
+      } catch (error) {
+        setError(getErrorMessage(error, 'Не удалось открыть повтор. Попробуйте снова.'))
+        return
+      }
     }
     const modelExists = state.videoModels.some((model) => model.id === item.model)
     if (isHappyWanModel(item.model)) {

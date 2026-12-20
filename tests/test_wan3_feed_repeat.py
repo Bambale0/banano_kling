@@ -81,7 +81,7 @@ async def test_repeat_permission_change_invalidates_quote_without_debit():
     ("repeat", 153),
     ("remix", 153),
 ])
-async def test_any_published_wan_video_repeats_its_own_recipe(monkeypatch, action, parent_id):
+async def test_published_wan_video_reuses_author_recipe_when_a_repeat(monkeypatch, action, parent_id):
     # Publishing the generated result grants replay of this specific result,
     # including the creator's edits. Never swap it for a different ancestor.
     from types import SimpleNamespace
@@ -106,10 +106,19 @@ async def test_any_published_wan_video_repeats_its_own_recipe(monkeypatch, actio
     async def source_card(source_id, *, viewer_user_id, include_unavailable=False):
         assert (source_id, viewer_user_id) == (315600, 992)
         return {"id": source_id, "gen_type": "video"}
-    async def source_task(_):
-        return dict(source)
+    root = {
+        **source, "id": 153, "user_id": 153, "source_feed_gen_id": None, "action_type": None,
+        "feed_repeat_reference_selection": {"version": 1, "images": [FIXED], "videos": [VIDEO], "allow_downstream": True},
+        "request_data": {
+            **source["request_data"], "prompt": SECRET, "duration": 8, "seed": 21, "trend_id": None,
+            "reference_image_urls": [FIXED], "reference_video_urls": [VIDEO],
+            "reference_audio_urls": ["https://owner.example/private-audio.mp3"],
+        },
+    }
+    async def source_task(generation_id):
+        return dict(root) if generation_id == 153 else dict(source)
     async def forbidden_ancestor(*_args):
-        raise AssertionError("The published child is the source; do not use an ancestor's recipe")
+        raise AssertionError("Ordinary repeats must not be re-routed into a curated trend")
     monkeypatch.setattr(database, "get_profile_generation_card", source_card)
     monkeypatch.setattr(database, "get_generation_task_payload", source_task)
     monkeypatch.setattr(wan3_prime_trends, "get_trend_plan", forbidden_ancestor)
@@ -119,10 +128,22 @@ async def test_any_published_wan_video_repeats_its_own_recipe(monkeypatch, actio
     assert plan["source_id"] == 315600
     assert public["source_feed_gen_id"] == 315600
     assert "trend_id" not in public
-    assert plan["recipe"]["duration"] == 11 and plan["recipe"]["seed"] == 73
-    assert plan["recipe"]["prompt"] == "CHILD_PRIVATE_PROMPT"
-    assert len(public["slots"]) == 2
-    assert all(item["binding"] == "upload" for item in public["slots"])
+    if parent_id:
+        assert plan["canonical_recipe_id"] == 153
+        assert plan["recipe"]["duration"] == 8 and plan["recipe"]["seed"] == 21
+        assert plan["recipe"]["prompt"] == SECRET
+        assert [(item["kind"], item["binding"]) for item in public["slots"]] == [
+            ("image", "fixed"), ("video", "fixed"), ("audio", "upload"),
+        ]
+        assert "owner.example" not in json.dumps(public)
+        root["feed_repeat_reference_selection"].pop("allow_downstream")
+        with pytest.raises(Wan3PrimeValidationError, match="по цепочке"):
+            await get_repeat_plan(SimpleNamespace(user_id=992), 315600)
+    else:
+        assert plan["recipe"]["duration"] == 11 and plan["recipe"]["seed"] == 73
+        assert plan["recipe"]["prompt"] == "CHILD_PRIVATE_PROMPT"
+        assert len(public["slots"]) == 2
+        assert all(item["binding"] == "upload" for item in public["slots"])
     assert "CHILD_PRIVATE_PROMPT" not in json.dumps(public)
     assert "child.test" not in json.dumps(public)
 
@@ -244,3 +265,25 @@ async def test_curated_wan_repeat_needs_only_one_personal_photo_and_preserves_vi
     recipe["repeat_replacements"] = {}
     with pytest.raises(Wan3PrimeValidationError, match="Загрузите"):
         await repeat.compile_repeat(actor, recipe, Probe())
+
+
+@pytest.mark.asyncio
+async def test_wan_fixed_private_audio_stops_quote_before_debit_or_provider():
+    owner, source_id = await published_source()
+    actor = await user_actor(100, telegram_id=991204)
+    provider = Provider()
+    lifecycle = Wan3PrimeLifecycle(probe=Probe(), preset_manager=Prices(), transport=provider)
+    secret_audio = "https://owner.example/private-original.mp3"
+    async with database.db_backend.connect(database.DATABASE_PATH) as conn:
+        payload = await database.get_generation_task_payload(source_id)
+        data = payload["request_data"]
+        data["reference_audio_urls"] = [secret_audio]
+        data["private_repeat_reference_audios"] = [secret_audio]
+        await conn.execute("UPDATE generation_tasks SET request_data=? WHERE id=?", (json.dumps(data), source_id))
+        await conn.commit()
+    with pytest.raises(Wan3PrimeValidationError, match="закреплённое аудио") as exc:
+        await lifecycle.quote(actor, {"source_feed_gen_id": source_id, "model": "wan_3_prime"})
+    assert secret_audio not in str(exc.value)
+    assert provider.creates == 0
+    assert await balance(actor.user_id) == 100
+    assert owner.user_id != actor.user_id

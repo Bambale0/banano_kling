@@ -1406,6 +1406,7 @@ export async function publishGeneration(
     referenceVideoIndices?: number[]
     repeatReferenceImageIndices?: number[]
     repeatReferenceVideoIndices?: number[]
+    allowDownstreamRepeat?: boolean
     blurred?: boolean
     publicationScope?: 'profile' | 'feed'
     adultContent?: boolean
@@ -1425,6 +1426,7 @@ export async function publishGeneration(
     reference_video_indices: options.referenceVideoIndices,
     repeat_reference_image_indices: options.repeatReferenceImageIndices,
     repeat_reference_video_indices: options.repeatReferenceVideoIndices,
+    allow_downstream_repeat: options.allowDownstreamRepeat,
     feed_blurred: Boolean(options.blurred),
     publication_scope: options.publicationScope || 'feed',
     adult_content: Boolean(options.adultContent),

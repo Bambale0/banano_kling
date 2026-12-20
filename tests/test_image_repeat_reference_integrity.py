@@ -84,7 +84,7 @@ async def test_image_repeat_preserves_authorized_recipe_before_billing(monkeypat
     grant = [] if case in {"revoked", "owner_selected", "owner_selected_gap"} else [fixed]
     card = {"id": 42, "gen_type": "image", "is_mine": case in {"owner_selected", "owner_selected_gap"}, "model": model,
             "publication_scope": "profile", "references_hidden": True, "feed_references_visible": False}
-    source = {"type": "image", "status": "completed", "is_public_feed": True, "prompt": "Synthetic numbered recipe",
+    source = {"id": 42, "model": model, "type": "image", "status": "completed", "is_public_feed": True, "prompt": "Synthetic numbered recipe",
               "source_feed_gen_id": 99 if derived_source else None,
               "action_type": "remix" if derived_source else None,
               "feed_references_visible": False, "feed_reference_selection": {"images": [fixed], "videos": []},
@@ -94,7 +94,16 @@ async def test_image_repeat_preserves_authorized_recipe_before_billing(monkeypat
     monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(123, {"user": SimpleNamespace(id=7, credits=100)})))
     monkeypatch.setattr(miniapp, "_get_feed_remix_source_card", AsyncMock(return_value=card))
     monkeypatch.setattr(miniapp, "_get_repeat_source_card", AsyncMock(return_value=card))
-    monkeypatch.setattr(miniapp, "get_generation_task_payload", AsyncMock(return_value=source))
+    root = {
+        **source, "id": 99, "source_feed_gen_id": None, "action_type": None,
+        "prompt": "The original author recipe",
+        "feed_repeat_reference_selection": {"images": grant, "allow_downstream": bool(grant)},
+    }
+    if case == "revoked":
+        source["request_data"] = {**source["request_data"], "private_repeat_reference_images": [fixed]}
+    if derived_source and not card["is_mine"]:
+        source["feed_repeat_reference_selection"] = {"images": []}
+    monkeypatch.setattr(miniapp, "get_generation_task_payload", AsyncMock(side_effect={42: source, 99: root}.get))
     monkeypatch.setattr(database, "_is_feed_result_url_available", lambda _task, url: not (case == "unavailable" and url == fixed))
     monkeypatch.setattr(miniapp, "missing_local_upload_sources", lambda _refs: [])
     monkeypatch.setattr(miniapp, "touch_saved_references", AsyncMock())
@@ -110,7 +119,7 @@ async def test_image_repeat_preserves_authorized_recipe_before_billing(monkeypat
     response = await (miniapp.miniapp_feed_remix if endpoint == "remix" else miniapp.miniapp_generate_image)(request)
     assert fixed not in response.text and original not in response.text
     private_owner = derived_source and case in {"owner_selected", "owner_selected_gap"}
-    if case in {"missing_replacement", "unavailable"} or (case == "owner_selected_gap" and not private_owner):
+    if case in {"missing_replacement", "unavailable"} or (derived_source and case == "revoked") or (case == "owner_selected_gap" and not private_owner):
         assert response.status == 400
         debit.assert_not_awaited()
         launch.assert_not_awaited()
@@ -119,6 +128,11 @@ async def test_image_repeat_preserves_authorized_recipe_before_billing(monkeypat
         expected = [fixed] if all_fixed else [own] if case == "revoked" or private_owner else [own, fixed]
         assert launch.await_args.kwargs["reference_images"] == expected
         assert launch.await_args.kwargs["private_repeat_reference_images"] == grant
+        if derived_source and not card["is_mine"]:
+            assert "The original author recipe" in launch.await_args.kwargs["prompt"]
+            assert launch.await_args.kwargs["source_feed_gen_id"] == 99
+            assert launch.await_args.kwargs["parent_generation_id"] == 42
+            assert launch.await_args.kwargs["canonical_repeat_entry_id"] == 42
         debit.assert_awaited_once()
         refund.assert_awaited_once()
         if not card["is_mine"] and miniapp.touch_saved_references.await_args:

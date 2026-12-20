@@ -504,6 +504,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sourceFeedGenId: item.id,
       repeatUserFields: item.repeat_user_fields,
       promptHidden: item.prompt_hidden,
+      imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
       initialReferences: item.is_mine && !item.references_hidden
         ? (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
         : [],
@@ -573,6 +574,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return
           }
           if (startTarget.kind === 'remix' && item.model !== 'genjutsu' && !item.genjutsu_recipe_id) {
+            if (item.image_repeat_unavailable_reason) throw new Error(item.image_repeat_unavailable_reason)
             await applyFeedRemix(item, isCurrent)
             return
           }

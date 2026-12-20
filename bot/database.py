@@ -7498,6 +7498,8 @@ def _repeat_reference_selection_for_publication(
     row: Any,
     image_indices: list[int] | None,
     video_indices: list[int] | None = None,
+    *,
+    allow_downstream: bool | None = None,
 ) -> str:
     task_type = str(row["type"] or "")
     if task_type not in {"image", "video"}:
@@ -7516,7 +7518,18 @@ def _repeat_reference_selection_for_publication(
     if (images or videos) and generation_has_private_recipe(row):
         raise ValueError("Нельзя передать разрешение на чужие исходные референсы.")
     if task_type == "image":
-        return json.dumps({"images": images}, ensure_ascii=False, separators=(",", ":"))
+        from bot.canonical_repeat_recipe import downstream_fixed_reference_consent
+
+        selection = {"images": images}
+        if images and (
+            allow_downstream is True or (
+                allow_downstream is None
+                and images == generation_repeat_reference_selection(row)
+                and downstream_fixed_reference_consent(_generation_attr(row, "feed_repeat_reference_selection"))
+            )
+        ):
+            selection["allow_downstream"] = True
+        return json.dumps(selection, ensure_ascii=False, separators=(",", ":"))
     existing = _generation_attr(row, "feed_repeat_reference_selection")
     try:
         old_grant = parse_video_repeat_grant(existing)
@@ -7526,6 +7539,14 @@ def _repeat_reference_selection_for_publication(
         # Historical clients never selected typed private video consent.
         return json.dumps({"images": []}, separators=(",", ":"))
     grant = {"version": 1, "images": images, "videos": videos}
+    from bot.canonical_repeat_recipe import downstream_fixed_reference_consent
+
+    if (images or videos) and (allow_downstream is True or (
+        allow_downstream is None and old_grant
+        and images == old_grant.get("images") and videos == old_grant.get("videos")
+        and downstream_fixed_reference_consent(existing)
+    )):
+        grant["allow_downstream"] = True
     if images or videos:
         # Verify active slot membership and reject unsupported private audio
         # before mutating publication, instead of silently dropping selection.
@@ -7864,6 +7885,44 @@ def _feed_reference_image_candidates(request_data: dict[str, Any]) -> list[str]:
     return candidates
 
 
+def image_repeat_source_slot_count(generation: Any) -> int:
+    """Count original positions without turning photo provenance into consent."""
+    from bot.services.media_input_utils import is_reference_contact_sheet_url
+
+    if _generation_attr(generation, "type") != "image" or not generation_profile_visible(generation):
+        return 0
+    data = _parse_json_dict(_generation_attr(generation, "request_data"))
+    inherited_refs = data.get("private_repeat_reference_images")
+    if not isinstance(inherited_refs, list) or not any(
+        isinstance(ref, str) and ref.strip() for ref in inherited_refs
+    ):
+        # A derived record alone does not prove that the run used an ancestor's private assets.
+        # Keep legacy repeat behavior for recipes with only an outbound (possibly revoked) grant.
+        return 0
+    action = _generation_attr(generation, "action_type") or data.get("action_type")
+    if not (
+        _generation_attr(generation, "source_feed_gen_id")
+        or data.get("source_feed_gen_id")
+        or (action in {"remix", "repeat"} and (
+            _generation_attr(generation, "parent_generation_id") or data.get("parent_generation_id")
+        ))
+    ):
+        return 0
+    return sum(
+        not is_reference_contact_sheet_url(url)
+        for url in _feed_reference_image_candidates(data)
+    )
+
+
+def image_repeat_slot_error(generation: Any, final_count: int, maximum: int | None = None) -> str | None:
+    required = image_repeat_source_slot_count(generation)
+    if maximum is not None and required > maximum:
+        return f"Для повтора нужны {required} фото, но выбранная модель принимает не больше {maximum}. Выберите другую модель."
+    if final_count < required:
+        return f"Для повтора нужны {required} фото. Добавьте свои фото вместо скрытых исходных референсов."
+    return None
+
+
 def _feed_reference_video_candidates(request_data: dict[str, Any]) -> list[str]:
     candidates: list[str] = []
     for key in (
@@ -8128,7 +8187,15 @@ def _generation_row_to_card(
         video_repeat_descriptors(dict(row))
         if str(row["type"]) == "video" and (not viewer_is_owner or generation_has_private_recipe(row)) else None
     )
+    from bot.canonical_repeat_recipe import CanonicalRepeatError, repeat_ancestor_id
+
+    try:
+        canonical_repeat = not viewer_is_owner and bool(repeat_ancestor_id(dict(row)))
+    except CanonicalRepeatError:
+        canonical_repeat = not viewer_is_owner
     return {
+        **({"canonical_image_repeat": True} if canonical_repeat and row["type"] == "image" else {}),
+        **({"canonical_video_repeat": True} if canonical_repeat and row["type"] == "video" else {}),
         **({"repeat_reference_slots": repeat_slots} if repeat_slots is not None else {}),
         "id": row["id"],
         "user_id": row["user_id"],
@@ -8169,6 +8236,9 @@ def _generation_row_to_card(
         "reference_images": public_reference_images,
         "reference_videos": public_reference_videos,
         "references_count": references_count,
+        **({"image_repeat_source_slot_count": image_slot_count} if (
+            image_slot_count := (0 if viewer_is_owner else image_repeat_source_slot_count(row))
+        ) else {}),
         "references_hidden": bool(
             selected_references_count and not references_visible_for_viewer
         ),
@@ -8715,6 +8785,7 @@ async def share_to_feed(
     reference_video_indices: list[int] | None = None,
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
+    allow_downstream: bool | None = None,
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -8779,6 +8850,7 @@ async def share_to_feed(
             row,
             repeat_reference_image_indices,
             repeat_reference_video_indices,
+            allow_downstream=allow_downstream,
         )
         from bot.repeat_personalization import validate_saved_catalog_slots
 

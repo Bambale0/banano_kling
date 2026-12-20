@@ -20,6 +20,7 @@ export interface PromptPreset {
   ratio?: string | null
   quality?: string | null
   sourceFeedGenId?: number | null
+  imageRepeatSourceSlotCount?: number
   promptHidden?: boolean
   initialReferences?: UploadedFile[]
   repeatUserFields?: TrendUserField[]
@@ -194,6 +195,7 @@ export interface Task {
     images: number[]
     videos?: number[]
   } | null
+  allow_downstream_repeat?: boolean
   feed_blurred?: boolean
   is_adult_content?: boolean
 }
@@ -385,6 +387,10 @@ export interface FeedItem {
   reference_images?: string[]
   reference_videos?: string[]
   references_count?: number
+  image_repeat_source_slot_count?: number
+  canonical_image_repeat?: boolean
+  canonical_video_repeat?: boolean
+  image_repeat_unavailable_reason?: string
   references_hidden?: boolean
   author: string
   author_referral_code?: string | null

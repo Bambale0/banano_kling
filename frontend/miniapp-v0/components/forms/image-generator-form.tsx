@@ -66,6 +66,7 @@ export function ImageGeneratorForm({
   const [selectedPromptId, setSelectedPromptId] = useState<number | null>(null)
   const [sourceFeedGenId, setSourceFeedGenId] = useState<number | null>(null)
   const [remixTitle, setRemixTitle] = useState('')
+  const [imageRepeatSourceSlots, setImageRepeatSourceSlots] = useState(0)
   const [references, setReferences] = useState<UploadedFile[]>([])
   const [activeChanges, setActiveChanges] = useState<Set<string>>(new Set())
   const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
@@ -145,6 +146,7 @@ export function ImageGeneratorForm({
     setPrompt(isSourceRepeat ? '' : promptPreset.prompt)
     setSelectedPromptId(isSourceRepeat ? null : (promptPreset.promptId || null))
     setSourceFeedGenId(promptPreset.sourceFeedGenId || null)
+    setImageRepeatSourceSlots(promptPreset.imageRepeatSourceSlotCount || 0)
     setRemixTitle(promptPreset.sourceFeedGenId ? promptPreset.title : '')
     setActiveChanges(new Set())
     setRepeatUserFields(promptPreset.repeatUserFields || [])
@@ -224,6 +226,7 @@ export function ImageGeneratorForm({
     setPrompt('')
     setSelectedPromptId(null)
     setSourceFeedGenId(null)
+    setImageRepeatSourceSlots(0)
     setRemixTitle('')
     setReferences([])
     setActiveChanges(new Set())
@@ -456,7 +459,9 @@ export function ImageGeneratorForm({
             libraryLabel="Сохранённые фото-референсы"
           />
           <p className="text-xs text-muted-foreground">
-            {requiresPersonalPhoto
+            {isFeedRemix && imageRepeatSourceSlots > 0
+              ? `Для этого повтора нужно фото: ${imageRepeatSourceSlots}. Добавьте свои фото вместо скрытых референсов в исходном порядке.`
+              : requiresPersonalPhoto
               ? 'Добавьте своё фото для повтора с промптом автора. Выбранные варианты его не заменяют.'
               : isFeedRemix
               ? references.length > 0

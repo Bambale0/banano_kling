@@ -21,6 +21,18 @@ from aiohttp import web
 
 from bot import creator_tariff_display
 from bot import db as db_backend
+from bot.canonical_repeat_recipe import (
+    UNAVAILABLE as CANONICAL_REPEAT_UNAVAILABLE,
+)
+from bot.canonical_repeat_recipe import (
+    CanonicalRepeatError,
+    assemble_canonical_image_slots,
+    canonical_image_slot_modes,
+    downstream_fixed_reference_consent,
+    repeat_ancestor_id,
+    resolve_canonical_repeat_recipe,
+    resolve_video_chain_source,
+)
 from bot.christmas_theme import is_christmas_theme_enabled
 from bot.config import config
 from bot.creator_tariff import VideoQuote, quote_video_for_actor
@@ -85,6 +97,7 @@ from bot.database import (
     get_user_feed_generations,
     get_user_feed_summary,
     get_user_stats,
+    image_repeat_slot_error,
     increment_feed_share,
     is_channel_subscription_required,
     like_feed_generation,
@@ -1866,6 +1879,40 @@ def _selected_private_repeat_references(
     return [url for url in retained if url is not None]
 
 
+async def _canonical_image_context(entry: dict[str, Any], submitted: list[str]):
+    root = await resolve_canonical_repeat_recipe(entry, get_generation_task_payload)
+    granted = generation_repeat_reference_selection(root)
+    available = _selected_private_repeat_references(root)
+    if len(available) != len(granted):
+        raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+    request_data = entry.get("request_data") or {}
+    references, fixed = assemble_canonical_image_slots(
+        root, submitted, retained_grant=available,
+        prior_inherited=bool(request_data.get("private_repeat_reference_images")),
+    )
+    return root, references, fixed
+
+
+def _canonical_image_fingerprint(root: Any) -> tuple:
+    return tuple(root.get(key) for key in ("id", "model", "aspect_ratio", "prompt",
+        "request_data", "feed_repeat_reference_selection", "is_public_feed", "is_profile_visible"))
+
+
+async def _canonical_image_still_authorized(entry_id, root, submitted, references, fixed) -> bool:
+    try:
+        entry = await get_generation_task_payload(entry_id)
+        if not entry:
+            return False
+        current, current_refs, current_fixed = await _canonical_image_context(entry, submitted)
+        return (
+            _canonical_image_fingerprint(current) == _canonical_image_fingerprint(root)
+            and current_refs == references and current_fixed == fixed
+            and not missing_local_upload_sources(current_refs)
+        )
+    except CanonicalRepeatError:
+        return False
+
+
 def _merge_private_repeat_references(task_payload: dict[str, Any], references: list[str]) -> list[str]:
     """Preserve source image slots rather than silently rebinding ImageN prompts."""
     granted = generation_repeat_reference_selection(task_payload)
@@ -2498,6 +2545,7 @@ async def _fetch_task_detail(telegram_id: int, task_id: str) -> dict[str, Any] |
         "feed_references_visible": bool(row["feed_references_visible"]) if "feed_references_visible" in row.keys() else False,
         "feed_reference_selection": reference_selection,
         "feed_repeat_reference_selection": generation_repeat_reference_indices(row, publication_references),
+        "allow_downstream_repeat": downstream_fixed_reference_consent(row["feed_repeat_reference_selection"]),
         "publication_reference_images": publication_references["images"],
         "publication_reference_videos": publication_references["videos"],
         "publication_reference_image_indices": publication_references["image_indices"],
@@ -2584,6 +2632,8 @@ async def _launch_video_generation_task(
     reference_contract: str | None = None,
     fixed_asset_counts: dict[str, int] | None = None,
     video_repeat_contract_version: int | None = None,
+    canonical_fixed_video_slots: bool = False,
+    canonical_repeat_entry_id: int | None = None,
     _launch_observation: dict[str, Any] | None = None,
     billing_quote: VideoQuote | None = None,
     origin_platform: str = "telegram",
@@ -2855,6 +2905,8 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+                **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
                 **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
@@ -2943,6 +2995,8 @@ async def _launch_video_generation_task(
             cost=billing_quote.charge_cost,
             request_data={
                 **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+                **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+                **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
                 **origin_metadata,
                 "source": "miniapp",
                 "billing_quote": billing_quote.to_dict(),
@@ -3004,6 +3058,8 @@ async def _launch_video_generation_task(
         cost=billing_quote.charge_cost,
         request_data={
             **({"video_repeat_contract_version": 1} if video_repeat_contract_version == 1 else {}),
+            **({"canonical_fixed_video_slots": True} if canonical_fixed_video_slots else {}),
+            **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
             **origin_metadata,
             "source": "miniapp",
             "billing_quote": billing_quote.to_dict(),
@@ -4883,7 +4939,53 @@ async def miniapp_feed_item(request: web.Request) -> web.Response:
             card["can_remove"] = True
         if is_admin or is_mine:
             card["can_blur"] = True
-        await _attach_repeat_personalization([card], telegram_id=telegram_id)
+        if card.get("canonical_image_repeat") and body.get("repeat_only") is True:
+            try:
+                entry = await get_generation_task_payload(card["id"])
+                if not entry:
+                    raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                root = await resolve_canonical_repeat_recipe(entry, get_generation_task_payload)
+                granted = generation_repeat_reference_selection(root)
+                available = _selected_private_repeat_references(root)
+                if len(granted) != len(available):
+                    raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                slots, fixed = canonical_image_slot_modes(
+                    root, retained_grant=available,
+                    prior_inherited=bool((entry.get("request_data") or {}).get("private_repeat_reference_images")),
+                )
+                card["image_repeat_source_slot_count"] = sum(slot not in fixed for slot in slots)
+                card["model"] = str(root.get("model") or card.get("model") or "")
+                card["aspect_ratio"] = str(root.get("aspect_ratio") or card.get("aspect_ratio") or "")
+                if _repeat_personalization_allowed(telegram_id):
+                    fields = await get_repeat_fields(root["id"])
+                    if fields:
+                        card["repeat_user_fields"] = public_repeat_fields(fields)
+            except CanonicalRepeatError as exc:
+                card["image_repeat_unavailable_reason"] = str(exc)
+        elif card.get("canonical_video_repeat") and not card.get("genjutsu_recipe_id") and body.get("repeat_only") is True:
+            from bot.video_repeat_reference_contract import video_repeat_descriptors
+
+            try:
+                entry = await get_generation_task_payload(card["id"])
+                if not entry:
+                    raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                root = await resolve_video_chain_source(entry, get_generation_task_payload)
+                descriptors = video_repeat_descriptors(root)
+                if descriptors is not None:
+                    card["repeat_reference_slots"] = descriptors
+                card["model"] = str(root.get("model") or card.get("model") or "")
+                card["aspect_ratio"] = str(root.get("aspect_ratio") or card.get("aspect_ratio") or "")
+                card["duration"] = root.get("duration") or card.get("duration")
+                card["reference_images"] = []
+                card["reference_videos"] = []
+                if _repeat_personalization_allowed(telegram_id):
+                    fields = await get_repeat_fields(root["id"])
+                    if fields:
+                        card["repeat_user_fields"] = public_repeat_fields(fields)
+            except CanonicalRepeatError as exc:
+                card["image_repeat_unavailable_reason"] = str(exc)
+        else:
+            await _attach_repeat_personalization([card], telegram_id=telegram_id)
         if body.get("repeat_only") is True:
             # A remix link opens an editor, not the finished photo or video.
             # Unpublished sources already fail the card authorization above.
@@ -5043,6 +5145,7 @@ async def miniapp_generation_share(request: web.Request) -> web.Response:
         reference_video_indices = _optional_reference_indices(body, "reference_video_indices")
         repeat_reference_image_indices = _optional_reference_indices(body, "repeat_reference_image_indices")
         repeat_reference_video_indices = _optional_reference_indices(body, "repeat_reference_video_indices")
+        allow_downstream = body.get("allow_downstream_repeat")
         blurred = None
         if "blurred" in body or "feed_blurred" in body:
             blurred = _payload_bool(
@@ -5066,6 +5169,7 @@ async def miniapp_generation_share(request: web.Request) -> web.Response:
             reference_video_indices=reference_video_indices,
             repeat_reference_image_indices=repeat_reference_image_indices,
             repeat_reference_video_indices=repeat_reference_video_indices,
+            **({"allow_downstream": allow_downstream} if type(allow_downstream) is bool else {}),
             blurred=blurred,
             publication_scope=publication_scope,
             adult_content=adult_content,
@@ -5406,6 +5510,10 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         from bot.trend_task_privacy import recipe_privacy_rows
 
         source_task = (await recipe_privacy_rows([source_task]))[0]
+        root = None
+        fixed = []
+        recipe_id = int(source["id"])
+        recipe_task = source_task
         source_prompt = str(source_task.get("prompt") or "").strip()
         if not source_prompt:
             return web.json_response({"ok": False, "error": "Для этой работы пока нельзя настроить изменение текста"}, status=400)
@@ -5431,13 +5539,22 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
         )
         client_references = list(references)
         try:
-            references = _merge_private_repeat_references(source_task, references)
+            if not source.get("is_mine") and repeat_ancestor_id(source_task):
+                root, references, fixed = await _canonical_image_context(source_task, references)
+                recipe_task, recipe_id = root, root["id"]
+                source_prompt = str(root.get("prompt") or "").strip()
+                if not source_prompt:
+                    raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                img_service = str(root.get("model") or img_service)
+                img_ratio = str(root.get("aspect_ratio") or img_ratio)
+            else:
+                references = _merge_private_repeat_references(source_task, references)
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         try:
             source_prompt = await _repeat_personalized_source_prompt(
-                int(source["id"]), source_prompt, body, telegram_id=telegram_id, image_references=references, image_model=img_service,
-                image_source_references=_source_image_references_from_task_payload(source_task),
+                recipe_id, source_prompt, body, telegram_id=telegram_id, image_references=references, image_model=img_service,
+                image_source_references=_source_image_references_from_task_payload(recipe_task),
             )
         except RepeatPersonalizationAccessError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=403)
@@ -5489,6 +5606,10 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
                 return web.json_response({"ok": False, "error": "Слишком длинный промпт"}, status=400)
         if model_meta["requires_reference"] and not references:
             return web.json_response({"ok": False, "error": "Для этой модели нужен референс"}, status=400)
+        if issue := image_repeat_slot_error(
+            source_task if root is None and not source.get("is_mine") else None, len(references), model_meta["max_references"],
+        ):
+            return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(
                 {"ok": False, "error": f"Слишком много референсов. Максимум: {model_meta['max_references']}"},
@@ -5528,6 +5649,10 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
                 {"ok": False, "error": f"Недостаточно бананов. Нужно {unit_cost}🍌", "credits": user.credits},
                 status=400,
             )
+        if root is not None and not await _canonical_image_still_authorized(
+            source["id"], root, client_references, references, fixed,
+        ):
+            return web.json_response({"ok": False, "error": CANONICAL_REPEAT_UNAVAILABLE}, status=400)
         if not is_admin and not await deduct_credits(telegram_id, unit_cost):
             return web.json_response(
                 {"ok": False, "error": "Недостаточно бананов. Пополните баланс и попробуйте снова."},
@@ -5554,13 +5679,14 @@ async def miniapp_feed_remix(request: web.Request) -> web.Response:
             img_nsfw_checker=img_nsfw_checker,
             nsfw_enabled=nsfw_enabled,
             callback_url=(config.kie_notification_url if config.WEBHOOK_HOST else None),
-            source_feed_gen_id=int(source_task.get("source_feed_gen_id") or source["id"]),
+            source_feed_gen_id=int(recipe_id if root else source_task.get("source_feed_gen_id") or source["id"]),
             # Reuse exactly the clicked author's public grant. The root ID
             # above remains the generation's lineage for accounting/history.
-            private_repeat_permission_source_id=int(source["id"]),
+            private_repeat_permission_source_id=recipe_id,
+            **({"canonical_repeat_entry_id": int(source["id"])} if root else {}),
             parent_generation_id=int(source["id"]),
             action_type="remix",
-            private_repeat_reference_images=_selected_private_repeat_references(source_task, reference_images=references),
+            private_repeat_reference_images=fixed if root else _selected_private_repeat_references(source_task, reference_images=references),
         )
 
         if launch_result["status"] == "failed":
@@ -5641,6 +5767,8 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             else None
         )
         source_feed_task = None
+        root = None
+        fixed = []
         client_references = list(references)
         if source_feed_gen_id:
             source_feed_task = await _get_repeat_source_card(
@@ -5689,14 +5817,20 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             )
             client_references = list(references)
             try:
-                references = _merge_private_repeat_references(source_feed_payload, references)
+                if not source_feed_task.get("is_mine") and repeat_ancestor_id(source_feed_payload):
+                    root, references, fixed = await _canonical_image_context(source_feed_payload, references)
+                    source_prompt = str(root.get("prompt") or "").strip()
+                    if not source_prompt:
+                        raise CanonicalRepeatError(CANONICAL_REPEAT_UNAVAILABLE)
+                else:
+                    references = _merge_private_repeat_references(source_feed_payload, references)
             except ValueError as exc:
                 return web.json_response({"ok": False, "error": str(exc)}, status=400)
             try:
                 source_prompt = await _repeat_personalized_source_prompt(
-                    int(source_feed_gen_id), source_prompt, body, telegram_id=telegram_id, image_references=references,
+                    int(root["id"] if root else source_feed_gen_id), source_prompt, body, telegram_id=telegram_id, image_references=references,
                     image_model=str(body.get("img_service") or source_feed_task.get("model") or "banana_pro"),
-                    image_source_references=_source_image_references_from_task_payload(source_feed_payload),
+                    image_source_references=_source_image_references_from_task_payload(root or source_feed_payload),
                 )
             except RepeatPersonalizationAccessError as exc:
                 return web.json_response({"ok": False, "error": str(exc)}, status=403)
@@ -5710,7 +5844,7 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 )
             # P2-03: propagate original source_feed_gen_id for multi-hop remix lineage
             immediate_parent_id = source_feed_gen_id
-            source_feed_gen_id = int(source_feed_payload.get("source_feed_gen_id") or source_feed_gen_id)
+            source_feed_gen_id = int(root["id"] if root else source_feed_payload.get("source_feed_gen_id") or source_feed_gen_id)
 
         img_service = str(
             body.get("img_service")
@@ -5722,6 +5856,9 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             or (source_feed_task or {}).get("aspect_ratio")
             or "1:1"
         )
+        if root:
+            img_service = str(root.get("model") or img_service)
+            img_ratio = str(root.get("aspect_ratio") or img_ratio)
         img_quality = str(body.get("img_quality", "2K"))
         img_output_format = str(body.get("img_output_format", "png"))
         img_background = str(body.get("img_background", "auto"))
@@ -5779,6 +5916,11 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 {"ok": False, "error": "Для этой модели нужен хотя бы один исходник"},
                 status=400,
             )
+        if issue := image_repeat_slot_error(
+            source_feed_payload if root is None and source_feed_task and not source_feed_task.get("is_mine") else None,
+            len(references), model_meta["max_references"],
+        ):
+            return web.json_response({"ok": False, "error": issue}, status=400)
         if len(references) > model_meta["max_references"]:
             return web.json_response(
                 {
@@ -5825,6 +5967,10 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        if root is not None and not await _canonical_image_still_authorized(
+            immediate_parent_id, root, client_references, references, fixed,
+        ):
+            return web.json_response({"ok": False, "error": CANONICAL_REPEAT_UNAVAILABLE}, status=400)
         if not is_admin and not await deduct_credits(telegram_id, unit_cost):
             return web.json_response(
                 {"ok": False, "error": "Недостаточно бананов. Пополните баланс и попробуйте снова."},
@@ -5853,11 +5999,12 @@ async def miniapp_generate_image(request: web.Request) -> web.Response:
             callback_url=(config.kie_notification_url if config.WEBHOOK_HOST else None),
             prompt_source_id=(None if source_feed_gen_id else prompt_id),
             source_feed_gen_id=source_feed_gen_id,
-            private_repeat_permission_source_id=(immediate_parent_id if source_feed_gen_id else None),
+            private_repeat_permission_source_id=(source_feed_gen_id if root else immediate_parent_id if source_feed_gen_id else None),
+            **({"canonical_repeat_entry_id": immediate_parent_id} if root else {}),
             parent_generation_id=(immediate_parent_id if source_feed_gen_id else None),
             action_type=("remix" if source_feed_gen_id else None),
             private_repeat_reference_images=(
-                _selected_private_repeat_references(source_feed_payload, reference_images=references) if source_feed_gen_id else []
+                fixed if root else _selected_private_repeat_references(source_feed_payload, reference_images=references) if source_feed_gen_id else []
             ),
         )
 
@@ -6001,7 +6148,8 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
                 source_request_data = {}
             # P2-03: propagate original source_feed_gen_id for multi-hop remix lineage
             immediate_parent_id = source_feed_gen_id
-            source_feed_gen_id = int(source_feed_card.get("source_feed_gen_id") or source_feed_gen_id)
+            repeat_guard = getattr(request, "_video_repeat_guard", None) or {}
+            source_feed_gen_id = int(repeat_guard.get("canonical_recipe_id") or source_feed_card.get("source_feed_gen_id") or source_feed_gen_id)
 
         model = str(
             body.get("v_model")
@@ -6436,6 +6584,12 @@ async def miniapp_generate_video(request: web.Request) -> web.Response:
         launch_result = await _launch_video_generation_task(
             _launch_observation=launch_observation,
             **({"video_repeat_contract_version": 1} if getattr(request, "_video_repeat_authorization", None) else {}),
+            **({"canonical_fixed_video_slots": True} if (
+                getattr(request, "_video_repeat_guard", None) or {}
+            ).get("has_fixed_slots") else {}),
+            **({"canonical_repeat_entry_id": immediate_parent_id} if (
+                getattr(request, "_video_repeat_guard", None) or {}
+            ).get("canonical_recipe_id") else {}),
             telegram_id=telegram_id,
             user=user,
             **generation_origin_from_context(ctx),

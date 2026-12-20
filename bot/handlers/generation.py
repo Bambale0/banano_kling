@@ -21,6 +21,12 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from PIL import Image, ImageOps
 
 from bot import db as db_backend
+from bot.canonical_repeat_recipe import (
+    CanonicalRepeatError,
+    downstream_fixed_reference_consent,
+    repeat_ancestor_id,
+    resolve_canonical_repeat_recipe,
+)
 from bot.config import config
 from bot.creator_tariff import VideoQuote, get_actor_tariff, quote_video_for_actor
 from bot.database import (
@@ -41,6 +47,8 @@ from bot.database import (
     get_task_by_id,
     get_user_credits,
     get_user_settings,
+    image_repeat_slot_error,
+    image_repeat_source_slot_count,
     list_saved_references,
     remove_from_feed,
     remove_from_library,
@@ -1081,6 +1089,7 @@ async def validate_private_repeat_reference_access(
     *,
     source_feed_gen_id: int | None,
     private_reference_images: list[str],
+    canonical_entry_id: int | None = None,
 ) -> bool:
     """Recheck the clicked published author's live reference grant before sending.
 
@@ -1089,7 +1098,7 @@ async def validate_private_repeat_reference_access(
     Explicit per-slot grants and active publication are required. Never
     downgrade a missing granted reference into a different composition.
     """
-    if not private_reference_images:
+    if not private_reference_images and canonical_entry_id is None:
         return True
     if not source_feed_gen_id:
         return False
@@ -1099,7 +1108,19 @@ async def validate_private_repeat_reference_access(
             _is_feed_result_url_available,
         )
 
-        root = await get_generation_task_payload(source_feed_gen_id)
+        if canonical_entry_id is not None:
+            entry = await get_generation_task_payload(canonical_entry_id)
+            if not entry:
+                return False
+            root = await resolve_canonical_repeat_recipe(entry, get_generation_task_payload)
+            if root["id"] != source_feed_gen_id or (
+                private_reference_images and not downstream_fixed_reference_consent(
+                    root.get("feed_repeat_reference_selection")
+                )
+            ):
+                return False
+        else:
+            root = await get_generation_task_payload(source_feed_gen_id)
         if not root or (
             root.get("type") != "image"
             or root.get("status") != "completed"
@@ -1262,9 +1283,12 @@ def _is_identity_sensitive_prompt(prompt: str) -> bool:
 
 
 def _prepare_banana_reference_images(
-    img_service: str, reference_images: list[str] | None, prompt: str = ""
+    img_service: str, reference_images: list[str] | None, prompt: str = "", *, preserve_slots: bool = False,
 ) -> list[str]:
-    normalized = _snapshot_reference_images(reference_images)
+    normalized = (
+        [ref.strip() for ref in reference_images or [] if isinstance(ref, str) and ref.strip()]
+        if preserve_slots else _snapshot_reference_images(reference_images)
+    )
     if img_service not in {*BANANA_IMAGE_SERVICES, "seedream_edit", "seedream_5_pro", "seedream_55", "seedream_55_layers"}:
         return normalized
     max_refs = (
@@ -1391,6 +1415,7 @@ async def _start_image_generation_task(
     callback_url: Optional[str] = None,
     source_feed_gen_id: Optional[int] = None,
     private_repeat_permission_source_id: int | None = None,
+    canonical_repeat_entry_id: int | None = None,
     parent_generation_id: Optional[int] = None,
     action_type: Optional[str] = None,
     prompt_source_id: Optional[int] = None,
@@ -1426,11 +1451,12 @@ async def _start_image_generation_task(
         resolved_private = [None]
     private_resolution_failed = any(ref is None for ref in resolved_private)
     private_refs = [ref for ref in resolved_private if ref is not None]
-    if private_resolution_failed or (private_refs and (
+    if private_resolution_failed or ((private_refs or canonical_repeat_entry_id) and (
         not set(private_refs).issubset(reference_images)
         or not await validate_private_repeat_reference_access(
             source_feed_gen_id=private_repeat_permission_source_id or source_feed_gen_id,
-            private_reference_images=private_refs
+            private_reference_images=private_refs,
+            **({"canonical_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id is not None else {}),
         )
     )):
         return {
@@ -1507,7 +1533,7 @@ async def _start_image_generation_task(
         return {"status": "failed", "task_id": None, "runtime_img_service": runtime_img_service,
                 "error": "reference_limit_exceeded"}
     reference_images = _prepare_banana_reference_images(
-        runtime_img_service, reference_images, prompt
+        runtime_img_service, reference_images, prompt, preserve_slots=canonical_repeat_entry_id is not None,
     )
     if private_refs and len(reference_images) != original_reference_count:
         return {
@@ -1541,6 +1567,7 @@ async def _start_image_generation_task(
         # original root ID for lineage accounting.
         **({"private_repeat_permission_source_id": private_repeat_permission_source_id}
            if private_repeat_permission_source_id else {}),
+        **({"canonical_repeat_entry_id": canonical_repeat_entry_id} if canonical_repeat_entry_id else {}),
         "img_quality": img_quality,
         **({
             "img_output_format": img_output_format,
@@ -2068,6 +2095,8 @@ async def _restore_image_task_to_state(
                 "repeat_prompt_hidden": bool(hide_prompt or getattr(task, "source_feed_gen_id", None)),
                 "repeat_unit_cost": task.cost or 0,
                 "repeat_original_ref_count": len(original_reference_images),
+                "repeat_required_ref_count": image_repeat_source_slot_count(task),
+                "repeat_source_owner_telegram_id": task.telegram_id,
                 "repeat_private_reference_fingerprint": _private_repeat_fingerprint(hidden_refs),
                 "repeat_inherited_reference_count": len(reference_images),
                 "repeat_user_references_replaced": False,
@@ -2488,6 +2517,7 @@ async def open_shared_photo_repeat(message: types.Message, state: FSMContext, to
         repeat_prompt_hidden=True,
         repeat_unit_cost=task.cost or 0,
         repeat_inherited_reference_count=0,
+        repeat_required_ref_count=image_repeat_source_slot_count(task),
     )
     await state.set_state(GenerationStates.waiting_for_input)
     await _show_repeat_image_screen(message, state)
@@ -2788,7 +2818,9 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
     else:
         ref_note = f"<code>{inherited_ref_count}</code> прежних референсов"
     replace_note = ""
-    if data.get("repeat_refs_cleared"):
+    if required_count := int(data.get("repeat_required_ref_count") or 0):
+        replace_note = f"Для повтора нужны <code>{required_count}</code> фото. Добавьте свои фото по порядку вместо скрытых референсов.\n\n"
+    elif data.get("repeat_refs_cleared"):
         replace_note = "🗑 Референсы автора удалены. Загрузите свои фото или запустите генерацию без референсов.\n\n"
     elif inherited_ref_count == 0:
         replace_note = (
@@ -2868,6 +2900,8 @@ async def _show_repeat_image_screen(
         return
     task_id = str(data.get("repeat_source_task_id") or "")
     actor_id = getattr(getattr(message_or_callback, "from_user", None), "id", None)
+    if actor_id is not None and actor_id == data.get("repeat_source_owner_telegram_id"):
+        data = {**data, "repeat_required_ref_count": 0}
     if actor_id is not None and task_id:
         unit_cost = await _resolve_repeat_image_unit_cost(
             int(actor_id),
@@ -3166,22 +3200,47 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             if reference_source_identity(ref) not in inherited
             or reference_upload_owner_telegram_id(ref) == callback.from_user.id
         ]
-    if state_matches_repeat and data.get("repeat_private_reference_fingerprint") not in (
-        None, _private_repeat_fingerprint(private_refs)
-    ):
-        await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
-        return
-    if not await validate_private_repeat_reference_access(
-        source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
-    ):
-        await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
-        return
-    try:
-        merged_references = _merge_repeat_private_reference_slots(request_data, raw_reference_images, private_refs)
-    except ValueError:
-        await callback.answer("Добавьте фото для каждого заменяемого референса.", show_alert=True)
-        return
+    canonical_root = None
+    if not shared_repeat and task.user_id != user.id:
+        from bot.miniapp import _canonical_image_context
+
+        try:
+            if repeat_ancestor_id(vars(task)):
+                entry = await get_generation_task_payload(task.id)
+                if not entry:
+                    raise CanonicalRepeatError("Исходная публикация недоступна.")
+                canonical_root, merged_references, private_refs = await _canonical_image_context(
+                    entry, raw_reference_images,
+                )
+                source_feed_gen_id = canonical_root["id"]
+                request_data = canonical_root["request_data"]
+                img_service = canonical_root["model"] or img_service
+                img_ratio = canonical_root["aspect_ratio"] or img_ratio
+                prompt = str(canonical_root.get("prompt") or "").strip()
+                if not prompt or _nano_3_hidden_in_ui(img_service):
+                    raise CanonicalRepeatError("Исходная публикация недоступна.")
+        except CanonicalRepeatError as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+    if canonical_root is None:
+        if state_matches_repeat and data.get("repeat_private_reference_fingerprint") not in (
+            None, _private_repeat_fingerprint(private_refs)
+        ):
+            await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
+            return
+        if not await validate_private_repeat_reference_access(
+            source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
+        ):
+            await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
+            return
+        try:
+            merged_references = _merge_repeat_private_reference_slots(request_data, raw_reference_images, private_refs)
+        except ValueError:
+            await callback.answer("Добавьте фото для каждого заменяемого референса.", show_alert=True)
+            return
     reference_images, missing_reference_images = _available_reference_images(merged_references)
+    if canonical_root is not None and not missing_reference_images:
+        reference_images = merged_references
     img_quality = request_data.get("img_quality", "2K")
     img_nsfw_checker = bool(request_data.get("img_nsfw_checker", False))
     nsfw_enabled = bool(request_data.get("nsfw_enabled", False))
@@ -3219,6 +3278,12 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         )
         return
 
+    if issue := image_repeat_slot_error(
+        task if canonical_root is None and (shared_repeat or task.user_id != user.id) else None,
+        len(reference_images), _get_max_image_references(img_service),
+    ):
+        await callback.answer(issue, show_alert=True)
+        return
     if generation_has_private_recipe(task) and (
         request_data.get("source_reference_images") or request_data.get("reference_images")
     ) and not reference_images:
@@ -3244,6 +3309,14 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         can_afford = await check_can_afford(callback.from_user.id, unit_cost)
         if not can_afford:
             await callback.answer("Недостаточно бананов для повтора.", show_alert=True)
+            return
+    if canonical_root is not None:
+        from bot.miniapp import _canonical_image_still_authorized
+
+        if not await _canonical_image_still_authorized(
+            task.id, canonical_root, raw_reference_images, reference_images, private_refs,
+        ):
+            await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
             return
     if shared_repeat:
         from bot.services.telegram_photo_share import claim_photo_repeat_launch
@@ -3296,6 +3369,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
             source_feed_gen_id=source_feed_gen_id,
             parent_generation_id=task.id if shared_repeat or source_feed_gen_id or generation_has_private_recipe(task) else None,
             private_repeat_reference_images=private_refs,
+            **({"canonical_repeat_entry_id": task.id} if canonical_root else {}),
             private_recipe=shared_repeat or generation_has_private_recipe(task),
             action_type="repeat" if shared_repeat or source_feed_gen_id or generation_has_private_recipe(task) else None,
             on_task_created=notify_local_task_created,
@@ -3538,6 +3612,12 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Часть исходных фото уже недоступна. Добавьте фото заново.", show_alert=True)
         return
 
+    if issue := image_repeat_slot_error(
+        task if task.user_id != user.id else None,
+        len(reference_images), _get_max_image_references(img_service),
+    ):
+        await callback.answer(issue, show_alert=True)
+        return
     if img_service in {"grok_imagine_i2i", "seedream_edit", "seedream_55_layers"} and not reference_images:
         await callback.answer("Для этой модели нужны референсы, а они уже не доступны.", show_alert=True)
         return

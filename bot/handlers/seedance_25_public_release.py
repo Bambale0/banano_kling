@@ -704,8 +704,9 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
             )
         # Match the common Mini App repeat contract: keep the root source on
         # the generated task, but reward the immediate parent on each repeat.
+        repeat_guard = getattr(request, "_video_repeat_guard", None) or {}
         source_feed_gen_id = int(
-            source_card.get("source_feed_gen_id") or source_feed_gen_id
+            repeat_guard.get("canonical_recipe_id") or source_card.get("source_feed_gen_id") or source_feed_gen_id
         )
 
     data = {
@@ -901,6 +902,10 @@ async def _public_miniapp_generate(request: web.Request, body: dict[str, Any]) -
         request_data.update(generation_origin_from_context(ctx))
         if getattr(request, "_video_repeat_authorization", None):
             request_data["video_repeat_contract_version"] = 1
+            if (getattr(request, "_video_repeat_guard", None) or {}).get("has_fixed_slots"):
+                request_data["canonical_fixed_video_slots"] = True
+            if (getattr(request, "_video_repeat_guard", None) or {}).get("canonical_recipe_id"):
+                request_data["canonical_repeat_entry_id"] = immediate_parent_id
         if source_feed_gen_id:
             request_data.update(
                 source_feed_gen_id=source_feed_gen_id,

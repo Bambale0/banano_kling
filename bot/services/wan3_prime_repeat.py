@@ -11,6 +11,11 @@ from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 
+from bot.canonical_repeat_recipe import (
+    CanonicalRepeatError,
+    downstream_fixed_reference_consent,
+    resolve_video_chain_source,
+)
 from bot.services.wan3_models import wan3_model_spec
 from bot.services.wan3_prime_media import (
     Wan3PrimeValidationError,
@@ -115,6 +120,7 @@ def build_repeat_plan(source: dict[str, Any]) -> dict[str, Any]:
         slot["binding"] = "fixed" if slot["kind"] in {"image", "video"} and slot["url"] in fixed else "upload"
     revision = {
         "id": source.get("id"), "user_id": source.get("user_id"), "recipe": recipe, "grant": grant,
+        "downstream": downstream_fixed_reference_consent(source.get("feed_repeat_reference_selection")),
         "status": source.get("status"), "is_public_feed": bool(source.get("is_public_feed")),
         "is_profile_visible": bool(source.get("is_profile_visible")),
     }
@@ -158,15 +164,21 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
         raise Wan3PrimeValidationError("Публикация больше недоступна", status=404)
     if not (source.get("is_public_feed") or source.get("is_profile_visible")):
         raise Wan3PrimeValidationError("Публикация больше недоступна", status=404)
-    # Do NOT reroute to the ancestor trend: the source is the video the viewer
-    # actually chose, with its own edited prompt, media slots and settings.
-    plan = build_repeat_plan(source)
+    try:
+        recipe_source = await resolve_video_chain_source(source, database.get_generation_task_payload)
+    except CanonicalRepeatError as exc:
+        raise Wan3PrimeValidationError(str(exc), status=409, code="repeat_plan_changed") from exc
+    recipe_id = int(recipe_source.get("id") or source_id)
+    plan = build_repeat_plan(recipe_source)
+    if recipe_id != source_id:
+        plan["canonical_recipe_id"] = recipe_id
+        plan["source_id"] = source_id
     ensure_repeat_model_available(actor, plan["recipe"]["model"])
     from bot.repeat_personalization import get_repeat_fields, personalization_allowed
     from bot.services.happywan_preview import is_happywan_model
 
     if personalization_allowed(getattr(actor, "telegram_id", 0)):
-        fields = await get_repeat_fields(source_id)
+        fields = await get_repeat_fields(recipe_id)
         if is_happywan_model(plan["recipe"]["model"]):
             from bot.services.happywan_repeat_choices import (
                 choice_identity,
@@ -179,7 +191,7 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
             for field in photo_fields:
                 for option in field["image_choices"]:
                     identity = choice_identity(option["image_url"])
-                    if not identity or identity[0] != source_id or not await published_path(*identity):
+                    if not identity or identity[0] != recipe_id or not await published_path(*identity):
                         raise Wan3PrimeValidationError("Варианты публикации изменились. Откройте её заново", status=409, code="repeat_plan_changed")
             if photo_fields:
                 publication_hash = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -351,6 +363,9 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
             raise Wan3PrimeValidationError(str(exc)) from exc
     compiled["prompt"] = original if not edits.strip() else (original + "\n\nUser requested changes:\n" + edits.strip()).strip()
     context = {"source_id": plan["source_id"], "owner_id": plan["owner_id"], "source_hash": plan.get("source_hash", plan["hash"])}
+    if plan.get("canonical_recipe_id") is not None:
+        context["canonical_recipe_id"] = plan["canonical_recipe_id"]
+    context["canonical_fixed_video_slots"] = any(slot["binding"] == "fixed" for slot in plan["slots"])
     if "repeat_user_values" in public_input:
         context["personalization_hash"] = plan.get("personalization_hash") or hashlib.sha256(
             json.dumps(fields, sort_keys=True, ensure_ascii=False).encode(),
@@ -371,12 +386,23 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
         from bot.services.wan3_prime_trends import verify_trend_in_transaction
         await verify_trend_in_transaction(db, context)
         return
-    row = await (await db.execute(
-        "SELECT * FROM generation_tasks WHERE id = ?" + (" FOR SHARE" if db_backend.is_postgres() else ""),
-        (context["source_id"],),
-    )).fetchone()
+    async def load_task(task_id):
+        row = await (await db.execute(
+            "SELECT * FROM generation_tasks WHERE id = ?" + (" FOR SHARE" if db_backend.is_postgres() else ""),
+            (task_id,),
+        )).fetchone()
+        return dict(row) if row else None
+
+    row = await load_task(context["source_id"])
+    if row and context.get("canonical_recipe_id") is not None:
+        try:
+            row = await resolve_video_chain_source(row, load_task)
+        except CanonicalRepeatError:
+            row = None
+        if row and row.get("id") != context["canonical_recipe_id"]:
+            row = None
     if (not row or row["status"] != "completed" or not (row["is_public_feed"] or row["is_profile_visible"])
-            or build_repeat_plan(dict(row))["hash"] != context["source_hash"]):
+            or build_repeat_plan(row)["hash"] != context["source_hash"]):
         raise Wan3PrimeValidationError(
             "Разрешение на повтор отозвано или изменилось", status=409,
             code="repeat_plan_changed" if context.get("happywan_choices") else "validation_error",
@@ -386,7 +412,7 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
         fields_row = await (await db.execute(
             "SELECT fields_json FROM generation_repeat_personalization WHERE generation_id = ?"
             + (" FOR SHARE" if db_backend.is_postgres() else ""),
-            (context["source_id"],),
+            (context.get("canonical_recipe_id") or context["source_id"],),
         )).fetchone()
         fields = _decode_fields(fields_row["fields_json"]) if fields_row else []
         digest = hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
