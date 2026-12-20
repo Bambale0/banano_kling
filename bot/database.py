@@ -7871,6 +7871,13 @@ def image_repeat_source_slot_count(generation: Any) -> int:
     if _generation_attr(generation, "type") != "image" or not generation_profile_visible(generation):
         return 0
     data = _parse_json_dict(_generation_attr(generation, "request_data"))
+    inherited_refs = data.get("private_repeat_reference_images")
+    if not isinstance(inherited_refs, list) or not any(
+        isinstance(ref, str) and ref.strip() for ref in inherited_refs
+    ):
+        # A derived record alone does not prove that the run used an ancestor's private assets.
+        # Keep legacy repeat behavior for recipes with only an outbound (possibly revoked) grant.
+        return 0
     action = _generation_attr(generation, "action_type") or data.get("action_type")
     if not (
         _generation_attr(generation, "source_feed_gen_id")

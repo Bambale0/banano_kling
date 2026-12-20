@@ -247,7 +247,11 @@ async def test_another_user_repeats_a_published_private_result_with_own_files(mo
     second_own = 'https://example.test/second-viewer.png'
     markers = {'source_reference_images': [hidden]}
     if action == 'derived':
-        markers.update(source_feed_gen_id=4242, source_reference_images=[hidden, 'https://example.test/child-own.png'])
+        markers.update(
+            source_feed_gen_id=4242,
+            source_reference_images=[hidden, 'https://example.test/child-own.png'],
+            private_repeat_reference_images=[hidden],
+        )
     if action != 'legacy':
         markers['private_recipe'] = True
     owner = await make_task(None if action == 'legacy' else action, markers)
@@ -267,6 +271,7 @@ async def test_another_user_repeats_a_published_private_result_with_own_files(mo
         visitor_card = await fetch_card(card['id'], viewer_user_id=viewer.id)
         assert visitor_card['image_repeat_source_slot_count'] == 2
         assert 'child-own.png' not in json.dumps(visitor_card)
+        assert hidden not in json.dumps(visitor_card)
         assert 'image_repeat_source_slot_count' not in card
     monkeypatch.setattr(miniapp, '_get_user_context', AsyncMock(return_value=(viewer.telegram_id, {'user': viewer})))
     monkeypatch.setattr(miniapp.config, 'is_admin', lambda _: False)
