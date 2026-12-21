@@ -50,6 +50,7 @@ try {
         result_urls: ['https://example.test/result'], prompt: '', prompt_hidden: true, prompt_actions_allowed: false,
         references_hidden: true, reference_images: [], reference_videos: [], scenario: 'text', aspect_ratio: '16:9',
         duration: 5, author: 'Synthetic', likes_count: 0, shares_count: 0, remixes: 0, score: 0,
+        ...(isImage ? { reference_permission: 'no_references' } : {}),
         ...(publicAccess || admin ? { repeat_user_fields: fields } : {}) }
       await page.route('**/*', async route => {
         const url = new URL(route.request().url())
@@ -93,6 +94,11 @@ try {
       })
       await page.goto(base + '?startapp=remix_777', { waitUntil: 'networkidle' })
       await page.locator('textarea').first().waitFor()
+      if (isImage) {
+        const instruction = publicAccess || admin ? 'Добавьте одно своё фото' : 'Загружать фото не нужно'
+        await page.getByText(instruction, { exact: true }).waitFor()
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+      }
       if (publicAccess || admin) {
         await page.getByAltText('red dress', { exact: true }).waitFor()
         await page.getByRole('button', { name: 'red dress', exact: true }).click()

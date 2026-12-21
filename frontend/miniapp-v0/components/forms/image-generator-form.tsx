@@ -66,7 +66,9 @@ export function ImageGeneratorForm({
   const [selectedPromptId, setSelectedPromptId] = useState<number | null>(null)
   const [sourceFeedGenId, setSourceFeedGenId] = useState<number | null>(null)
   const [remixTitle, setRemixTitle] = useState('')
-  const [imageRepeatSourceSlots, setImageRepeatSourceSlots] = useState(0)
+  const [imageRepeatSourceSlots, setImageRepeatSourceSlots] = useState<number>()
+  const [imageRepeatReferencePermission, setImageRepeatReferencePermission] =
+    useState<PromptPreset['imageRepeatReferencePermission']>()
   const [references, setReferences] = useState<UploadedFile[]>([])
   const [activeChanges, setActiveChanges] = useState<Set<string>>(new Set())
   const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
@@ -87,6 +89,14 @@ export function ImageGeneratorForm({
   const canAfford = credits >= cost
   const isFeedRemix = sourceFeedGenId !== null
   const requiresPersonalPhoto = isFeedRemix && repeatUserFields.some(field => field.image_choices?.length)
+  const replacementPhotoCount = imageRepeatSourceSlots ?? 0
+  const repeatUploadInstruction = replacementPhotoCount > 1
+    ? `Добавьте свои фото: ${replacementPhotoCount}`
+    : replacementPhotoCount === 1 || requiresPersonalPhoto
+      ? 'Добавьте одно своё фото'
+      : imageRepeatSourceSlots === 0 || imageRepeatReferencePermission === 'no_references'
+        ? 'Загружать фото не нужно'
+        : 'Проверьте поля ниже'
   // Author/catalog references cannot fill the user's personal-photo picker.
   const requiresLocalReference = requiresPersonalPhoto || (Boolean(model?.requires_reference) && !isFeedRemix)
   const needsReference = requiresLocalReference && references.length === 0
@@ -146,7 +156,8 @@ export function ImageGeneratorForm({
     setPrompt(isSourceRepeat ? '' : promptPreset.prompt)
     setSelectedPromptId(isSourceRepeat ? null : (promptPreset.promptId || null))
     setSourceFeedGenId(promptPreset.sourceFeedGenId || null)
-    setImageRepeatSourceSlots(promptPreset.imageRepeatSourceSlotCount || 0)
+    setImageRepeatSourceSlots(promptPreset.imageRepeatSourceSlotCount)
+    setImageRepeatReferencePermission(promptPreset.imageRepeatReferencePermission)
     setRemixTitle(promptPreset.sourceFeedGenId ? promptPreset.title : '')
     setActiveChanges(new Set())
     setRepeatUserFields(promptPreset.repeatUserFields || [])
@@ -255,6 +266,17 @@ export function ImageGeneratorForm({
 
   return (
     <div className="space-y-4">
+      {isFeedRemix && (
+        <div className="rounded-2xl border border-gold/25 bg-gold/10 px-4 py-3" role="status">
+          <p className="text-xs text-muted-foreground">Для этого повтора</p>
+          <p className="text-sm font-medium text-foreground">{repeatUploadInstruction}</p>
+          {requiresPersonalPhoto && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Выбранные ниже варианты не заменяют своё фото.
+            </p>
+          )}
+        </div>
+      )}
       <div className="glass rounded-2xl border border-border/50 p-4 space-y-4">
         <div className="space-y-2">
           <label className="text-sm font-medium text-foreground">Модель</label>
@@ -459,14 +481,8 @@ export function ImageGeneratorForm({
             libraryLabel="Сохранённые фото-референсы"
           />
           <p className="text-xs text-muted-foreground">
-            {isFeedRemix && imageRepeatSourceSlots > 0
-              ? `Для этого повтора нужно фото: ${imageRepeatSourceSlots}. Добавьте свои фото вместо скрытых референсов в исходном порядке.`
-              : requiresPersonalPhoto
-              ? 'Добавьте своё фото для повтора с промптом автора. Выбранные варианты его не заменяют.'
-              : isFeedRemix
-              ? references.length > 0
-                ? 'Выбранные файлы заменят или дополнят исходные референсы перед повтором.'
-                : 'Для повтора используются доступные исходные референсы. Если чего-то не хватает, добавьте свои фото.'
+            {isFeedRemix
+              ? replacementPhotoCount > 1 ? 'Загрузите фото в порядке исходной работы.' : null
               : model?.requires_reference
                 ? 'Для этой модели нужен хотя бы один исходник или референс.'
                 : 'Можно добавить референсы для стиля, композиции или сохранения деталей.'}
@@ -567,7 +583,7 @@ export function ImageGeneratorForm({
             <p className="text-muted-foreground mb-1">Файлы</p>
             <p className="text-foreground font-medium">{references.length} / {model?.max_references || 0}</p>
             <p className="text-muted-foreground mt-1">
-              {requiresPersonalPhoto ? 'Своё фото обязательно' : isFeedRemix ? 'Свои фото для повтора' : requiresLocalReference ? 'Минимум 1 обязателен' : 'Опционально'}
+              {requiresPersonalPhoto ? 'Своё фото обязательно' : isFeedRemix ? 'Добавлено для повтора' : requiresLocalReference ? 'Минимум 1 обязателен' : 'Опционально'}
             </p>
           </div>
         </div>

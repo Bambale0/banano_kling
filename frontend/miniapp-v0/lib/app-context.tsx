@@ -505,6 +505,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       repeatUserFields: item.repeat_user_fields,
       promptHidden: item.prompt_hidden,
       imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
+      imageRepeatReferencePermission: item.reference_permission,
       initialReferences: item.is_mine && !item.references_hidden
         ? (item.reference_images || []).map((url, index) => feedReferenceToUploadedFile(url, index))
         : [],

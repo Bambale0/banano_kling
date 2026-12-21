@@ -746,6 +746,7 @@ export function ProfileTab() {
       repeatUserFields: item.repeat_user_fields,
       promptHidden: item.prompt_hidden,
       imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
+      imageRepeatReferencePermission: item.reference_permission,
     })
     setActiveTab(1)
   }

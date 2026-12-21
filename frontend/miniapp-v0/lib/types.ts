@@ -21,6 +21,7 @@ export interface PromptPreset {
   quality?: string | null
   sourceFeedGenId?: number | null
   imageRepeatSourceSlotCount?: number
+  imageRepeatReferencePermission?: FeedItem['reference_permission']
   promptHidden?: boolean
   initialReferences?: UploadedFile[]
   repeatUserFields?: TrendUserField[]

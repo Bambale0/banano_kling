@@ -1,0 +1,7 @@
+## 2026-12-21 — Explain photo inputs for feed repeats
+
+- Baseline `f57b12fd` on `tanyapi`. The card's permission badge describes originals, not what the visitor must upload. Reuse the public reference status and the count that the repeat endpoint already resolves; preserve explicit zero separately from missing metadata. For unlabelled positions show a count, never guess “face” or expose originals. Named fields keep author labels and show their existing required/optional state.
+- Photo form only for upload instructions; all three entry points use the same preset data, including the direct Telegram Mini App link. Shared personalization labels reflect existing validation. Text bot uses its own existing FSM and remains unchanged. No API, database, consent, billing, provider, submit or analytics changes. No real generations.
+- Six expected failing form cases before implementation, then focused tests incl. existing photo/video/choice regressions. Add mobile Chromium journey assertions for one personal photo vs zero uploads. Gate release on required CI and check exact production revision and health; physical iPhone not covered by CI. Rollback by reverting the UI change.
+
+- Local Next compiled and type-checked; first export hit disk space, then a Next dependency security notice stopped the export. Registry audit reported no high/critical advisories, but moderate findings for the existing locked Next release. Do not treat the browser journey as passed or weaken release checks.
