@@ -23,7 +23,6 @@ from PIL import Image, ImageOps
 from bot import db as db_backend
 from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
-    downstream_fixed_reference_consent,
     repeat_ancestor_id,
     resolve_canonical_repeat_recipe,
 )
@@ -1113,11 +1112,7 @@ async def validate_private_repeat_reference_access(
             if not entry:
                 return False
             root = await resolve_canonical_repeat_recipe(entry, get_generation_task_payload)
-            if root["id"] != source_feed_gen_id or (
-                private_reference_images and not downstream_fixed_reference_consent(
-                    root.get("feed_repeat_reference_selection")
-                )
-            ):
+            if root["id"] != source_feed_gen_id:
                 return False
         else:
             root = await get_generation_task_payload(source_feed_gen_id)

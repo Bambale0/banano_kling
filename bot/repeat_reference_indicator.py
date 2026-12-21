@@ -6,7 +6,6 @@ from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
     canonical_image_slot_modes,
     canonical_image_slots,
-    downstream_fixed_reference_consent,
     repeat_ancestor_id,
     resolve_canonical_repeat_recipe,
     resolve_video_chain_source,
@@ -29,10 +28,6 @@ async def reference_status(entry, load):
         if entry["type"] == "image":
             fixed = generation_repeat_reference_selection(root)
             inherited = bool((entry.get("request_data") or {}).get("private_repeat_reference_images"))
-            if chain and (fixed or inherited) and not downstream_fixed_reference_consent(
-                root.get("feed_repeat_reference_selection")
-            ):
-                return "not_granted"
             if chain:
                 slots, _ = canonical_image_slot_modes(root, retained_grant=fixed, prior_inherited=inherited)
             else:
@@ -42,8 +37,6 @@ async def reference_status(entry, load):
             slots = [*recipe["images"], *recipe["videos"], *recipe["audio"]]
             grant = effective_video_repeat_grant(root) or {}
             fixed = [*grant.get("images", []), *grant.get("videos", [])]
-            if chain and fixed and not downstream_fixed_reference_consent(root.get("feed_repeat_reference_selection")):
-                return "not_granted"
             await resolve_video_chain_source(entry, load)
         return "granted" if fixed else "replaceable" if slots else "no_references"
     except (CanonicalRepeatError, VideoRepeatContractError, KeyError, TypeError, ValueError):

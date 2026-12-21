@@ -137,8 +137,9 @@ async def test_published_wan_video_reuses_author_recipe_when_a_repeat(monkeypatc
         ]
         assert "owner.example" not in json.dumps(public)
         root["feed_repeat_reference_selection"].pop("allow_downstream")
-        with pytest.raises(Wan3PrimeValidationError, match="по цепочке"):
-            await get_repeat_plan(SimpleNamespace(user_id=992), 315600)
+        legacy = await get_repeat_plan(SimpleNamespace(user_id=992), 315600)
+        assert public_plan(legacy) == public
+        assert SECRET not in json.dumps(public_plan(legacy))
     else:
         assert plan["recipe"]["duration"] == 11 and plan["recipe"]["seed"] == 73
         assert plan["recipe"]["prompt"] == "CHILD_PRIVATE_PROMPT"

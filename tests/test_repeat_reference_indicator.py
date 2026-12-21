@@ -28,7 +28,7 @@ async def test_live_status_is_batched_and_never_emits_recipe(kind):
     child = await database.share_to_feed("visible-child", repeater.id)
     cards = [{"id": post["id"], "gen_type": kind} for post in (root, child)]
     await attach_reference_status(cards)
-    assert [card["reference_permission"] for card in cards] == ["granted", "not_granted"]
+    assert [card["reference_permission"] for card in cards] == ["granted", "granted"]
     await database.share_to_feed("visible-root", author.id, repeat_reference_image_indices=[0], allow_downstream=True)
     await attach_reference_status(cards)
     assert [card["reference_permission"] for card in cards] == ["granted", "granted"]

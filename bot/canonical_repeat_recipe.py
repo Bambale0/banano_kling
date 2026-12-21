@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 UNAVAILABLE = "Исходная публикация недоступна. Этот повтор сейчас нельзя запустить."
-CONSENT_REQUIRED = "Автор не разрешил использовать оригиналы при повторах по цепочке."
 FIXED_AUDIO_UNSUPPORTED = "Повтор недоступен: закреплённое аудио автора пока нельзя безопасно передать в обычной публикации."
 
 
@@ -18,7 +17,7 @@ class CanonicalRepeatMissing(CanonicalRepeatError):
 
 
 def downstream_fixed_reference_consent(raw: Any) -> bool:
-    """Absent/legacy grants allow direct runs only."""
+    """Read the legacy publication flag for backwards-compatible authoring only."""
     try:
         grant = json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError):
@@ -96,16 +95,12 @@ def canonical_image_slot_modes(
     from bot.services.media_input_utils import resolve_reference_source
 
     slots = canonical_image_slots(root)
-    if (retained_grant or prior_inherited) and not downstream_fixed_reference_consent(
-        root.get("feed_repeat_reference_selection")
-    ):
-        raise CanonicalRepeatError(CONSENT_REQUIRED)
     try:
         fixed = {resolve_reference_source(value, slots) for value in retained_grant}
     except ValueError as exc:
         raise CanonicalRepeatError(UNAVAILABLE) from exc
     if None in fixed or (prior_inherited and not fixed):
-        raise CanonicalRepeatError(CONSENT_REQUIRED)
+        raise CanonicalRepeatError(UNAVAILABLE)
     return slots, {value for value in fixed if value is not None}
 
 
@@ -156,7 +151,7 @@ async def resolve_video_chain_source(
     entry: Mapping[str, Any],
     load_task: Callable[[int], Awaitable[Mapping[str, Any] | None]],
 ) -> dict[str, Any]:
-    """Enforce root-authored video usage consent before the existing typed slot compiler."""
+    """Resolve retained video slots from the published root, regardless of the legacy flag."""
     from bot.video_repeat_reference_contract import (
         VideoRepeatContractError,
         effective_video_repeat_grant,
@@ -180,10 +175,6 @@ async def resolve_video_chain_source(
             "private_repeat_reference_audios", "canonical_fixed_video_slots",
         )
     )
-    if (fixed or prior_fixed) and not downstream_fixed_reference_consent(
-        root.get("feed_repeat_reference_selection")
-    ):
-        raise CanonicalRepeatError(CONSENT_REQUIRED)
     if prior_fixed and not fixed:
-        raise CanonicalRepeatError(CONSENT_REQUIRED)
+        raise CanonicalRepeatError(UNAVAILABLE)
     return dict(root)

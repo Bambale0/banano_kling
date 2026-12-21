@@ -13,7 +13,6 @@ from typing import Any
 
 from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
-    downstream_fixed_reference_consent,
     resolve_video_chain_source,
 )
 from bot.services.wan3_models import wan3_model_spec
@@ -120,7 +119,6 @@ def build_repeat_plan(source: dict[str, Any]) -> dict[str, Any]:
         slot["binding"] = "fixed" if slot["kind"] in {"image", "video"} and slot["url"] in fixed else "upload"
     revision = {
         "id": source.get("id"), "user_id": source.get("user_id"), "recipe": recipe, "grant": grant,
-        "downstream": downstream_fixed_reference_consent(source.get("feed_repeat_reference_selection")),
         "status": source.get("status"), "is_public_feed": bool(source.get("is_public_feed")),
         "is_profile_visible": bool(source.get("is_profile_visible")),
     }

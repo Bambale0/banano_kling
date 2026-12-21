@@ -445,20 +445,18 @@ describe('TaskDetailPanel private image-repeat permission', () => {
     expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [1] }))
   })
 
-  it('asks for separate chain consent only after a private photo was explicitly selected', async () => {
+  it('publishes the retained slot for the full chain without a separate toggle', async () => {
     useTask(imageTask())
     render(<TaskDetailPanel />)
     openPublicationEditor()
-    const label = /Разрешить использовать оригиналы при повторах по цепочке/
-    expect(screen.queryByRole('checkbox', { name: label })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-    const permission = screen.getByRole('checkbox', { name: label })
-    expect(permission).not.toBeChecked()
-    fireEvent.click(permission)
+    expect(screen.queryByRole('checkbox', { name: /Разрешить использовать оригиналы при повторах по цепочке/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/используются во всей цепочке повторов/)).toBeVisible()
     savePublication()
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith(
-      'image-task', expect.objectContaining({ repeatReferenceImageIndices: [1], allowDownstreamRepeat: true }),
+      'image-task', expect.objectContaining({ repeatReferenceImageIndices: [1] }),
     ))
+    expect(mockedPublish.mock.calls[0][1]).not.toHaveProperty('allowDownstreamRepeat')
   })
 
   it('drops unavailable selected refs from an open draft without closing it', async () => {
@@ -499,8 +497,8 @@ describe('TaskDetailPanel private image-repeat permission', () => {
 it.each([
   ['no_references', 'Промпт без референсов', /загружать файлы не нужно/i],
   ['replaceable', 'Нужны свои референсы', /загрузите свои файлы/i],
-  ['not_granted', 'Оригиналы не разрешены', /автор не разрешил передавать оригиналы по цепочке/i],
-  ['granted', 'Оригиналы разрешены', /выбранные автором оригиналы разрешено/i],
+  ['not_granted', 'Статус неизвестен', /обновите публикацию/i],
+  ['granted', 'Оригиналы в повторе', /используются оригиналы, выбранные/i],
   ['unavailable', 'Статус неизвестен', /не удалось проверить статус референсов/i],
 ] as const)('shows readable %s on compact and full cards', (status, compact, full) => {
   const { rerender } = render(<ReferencePermissionBadge status={status} compact />)

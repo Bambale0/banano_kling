@@ -96,7 +96,6 @@ export function TaskDetailPanel() {
   const publicationLinkInputRef = useRef<HTMLInputElement>(null)
   const [selectedReferenceImages, setSelectedReferenceImages] = useState<Set<number>>(new Set())
   const [selectedReferenceVideos, setSelectedReferenceVideos] = useState<Set<number>>(new Set())
-  const [allowDownstreamRepeat, setAllowDownstreamRepeat] = useState(false)
   const [selectedRepeatReferenceImages, setSelectedRepeatReferenceImages] = useState<Set<number>>(new Set())
   const [selectedRepeatReferenceVideos, setSelectedRepeatReferenceVideos] = useState<Set<number>>(new Set())
   const [repeatUserFields, setRepeatUserFields] = useState<TrendUserField[]>([])
@@ -109,7 +108,6 @@ export function TaskDetailPanel() {
     taskId?: string
     repeatImages: number[]
     repeatVideos: number[]
-    allowDownstream?: boolean
   }>({ repeatImages: [], repeatVideos: [] })
 
   const publicationReferenceImages = taskDetail?.publication_reference_images
@@ -143,7 +141,6 @@ export function TaskDetailPanel() {
       taskId: taskDetail?.task_id,
       repeatImages: [...savedRepeatImages],
       repeatVideos: [...savedRepeatVideos],
-      allowDownstream: taskDetail?.allow_downstream_repeat === true,
     }
 
     if (!taskChanged && isTaskDetailOpen && publicationEditorOpen) {
@@ -152,7 +149,6 @@ export function TaskDetailPanel() {
       const revokedImages = new Set(
         previousSource.repeatImages.filter((index) => !savedRepeatImages.includes(index)),
       )
-      if (previousSource.allowDownstream && !taskDetail?.allow_downstream_repeat) setAllowDownstreamRepeat(false)
       const revokedVideos = new Set(
         previousSource.repeatVideos.filter((index) => !savedRepeatVideos.includes(index)),
       )
@@ -172,7 +168,6 @@ export function TaskDetailPanel() {
     }
 
     setFeedPromptVisible(Boolean(!taskDetail?.prompt_hidden && taskDetail?.feed_prompt_visible))
-    setAllowDownstreamRepeat(taskDetail?.allow_downstream_repeat === true)
     setFeedReferencesVisible(Boolean(taskDetail?.feed_references_visible))
     setFeedBlurred(Boolean(taskDetail?.feed_blurred))
     setPublicationScope(taskDetail?.publication_scope === 'profile' ? 'profile' : 'feed')
@@ -208,7 +203,6 @@ export function TaskDetailPanel() {
     taskDetail?.is_adult_content,
     taskDetail?.feed_reference_selection,
     taskDetail?.feed_repeat_reference_selection,
-    taskDetail?.allow_downstream_repeat,
     taskDetail?.repeat_user_fields,
     taskDetail?.repeat_photo_targets,
     taskDetail?.repeat_image_slot_indices,
@@ -318,9 +312,6 @@ export function TaskDetailPanel() {
           referenceImageIndices: [...selectedReferenceImages].sort((left, right) => left - right),
           referenceVideoIndices: [...selectedReferenceVideos].sort((left, right) => left - right),
           repeatReferenceImageIndices: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
-          ...(selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 || taskDetail.allow_downstream_repeat ? {
-            allowDownstreamRepeat: selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 && allowDownstreamRepeat,
-          } : {}),
           ...(taskDetail.type === 'video' ? {
             repeatReferenceVideoIndices: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
           } : {}),
@@ -350,7 +341,6 @@ export function TaskDetailPanel() {
           ...(taskDetail.repeat_personalization_editor_enabled ? {
             repeat_user_fields: repeatFieldsForPublication,
           } : {}),
-          allow_downstream_repeat: selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 && allowDownstreamRepeat,
           feed_blurred: Boolean(published.feed_blurred),
         })
         notifyFeedChanged(published)
@@ -953,13 +943,9 @@ export function TaskDetailPanel() {
                           Если работа создана без референсов, при доступном повторе файлы не нужны.
                         </p>
                       )}
-                      {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
-                        <label className="mt-2 flex min-h-11 items-center gap-2 text-xs">
-                          <input type="checkbox" checked={allowDownstreamRepeat} disabled={publishBusy}
-                            onChange={(event) => setAllowDownstreamRepeat(event.target.checked)} />
-                          <span>Разрешить использовать оригиналы при повторах по цепочке. Это касается только выбранных файлов и не позволяет их смотреть или скачивать.</span>
-                        </label>
-                      ) : null}
+                      <p className="mt-2 text-[11px] text-muted-foreground">
+                        Выбранные оригиналы используются во всей цепочке повторов без показа и скачивания.
+                      </p>
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="text-muted-foreground" aria-live="polite">
                           {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0
