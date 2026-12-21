@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+import { ReferencePermissionBadge } from '@/components/reference-permission-badge'
 import { TaskDetailPanel } from '@/components/task-detail-panel'
 import { publishGeneration, unpublishGeneration } from '@/lib/api'
 import { useApp } from '@/lib/app-context'
@@ -321,7 +322,8 @@ describe('TaskDetailPanel private image-repeat permission', () => {
     render(<TaskDetailPanel />)
     openPublicationEditor()
 
-    expect(screen.getByText('Нет доступных фото-референсов.')).toBeTruthy()
+    expect(screen.getByText(/если работа создана без референсов/i)).toBeVisible()
+    expect(screen.getByText(/это не означает отказ автора/i)).toBeVisible()
     expect(screen.queryByRole('checkbox')).toBeNull()
     savePublication()
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
@@ -492,4 +494,17 @@ describe('TaskDetailPanel private image-repeat permission', () => {
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
     expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [4] }))
   })
+})
+
+it.each([
+  ['no_references', 'Промпт без референсов', /загружать файлы не нужно/i],
+  ['replaceable', 'Нужны свои референсы', /загрузите свои файлы/i],
+  ['not_granted', 'Оригиналы не разрешены', /автор не разрешил передавать оригиналы по цепочке/i],
+  ['granted', 'Оригиналы разрешены', /выбранные автором оригиналы разрешено/i],
+  ['unavailable', 'Статус неизвестен', /не удалось проверить статус референсов/i],
+] as const)('shows readable %s on compact and full cards', (status, compact, full) => {
+  const { rerender } = render(<ReferencePermissionBadge status={status} compact />)
+  expect(screen.getByText(compact)).toBeVisible()
+  rerender(<ReferencePermissionBadge status={status} />)
+  expect(screen.getByText(full)).toBeVisible()
 })

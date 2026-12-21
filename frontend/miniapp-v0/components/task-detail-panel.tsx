@@ -949,21 +949,22 @@ export function TaskDetailPanel() {
                         </div>
                       ) : (
                         <p className="mt-2 text-[11px] text-muted-foreground">
-                          {taskDetail.type === 'image' ? 'Нет доступных фото-референсов.' : 'Нет доступных референсов.'}
+                          Нет файлов, которые можно выбрать для передачи. Это не означает отказ автора.
+                          Если работа создана без референсов, при доступном повторе файлы не нужны.
                         </p>
                       )}
                       {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
                         <label className="mt-2 flex min-h-11 items-center gap-2 text-xs">
                           <input type="checkbox" checked={allowDownstreamRepeat} disabled={publishBusy}
                             onChange={(event) => setAllowDownstreamRepeat(event.target.checked)} />
-                          <span>Разрешить использовать оригиналы при повторах по цепочке. Это разрешение не открывает просмотр или скачивание файлов.</span>
+                          <span>Разрешить использовать оригиналы при повторах по цепочке. Это касается только выбранных файлов и не позволяет их смотреть или скачивать.</span>
                         </label>
                       ) : null}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="text-muted-foreground" aria-live="polite">
                           {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0
                             ? `Для повторов выбрано: ${selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size}`
-                            : 'Приватные референсы для повторов не разрешены'}
+                            : 'Файлы для передачи не выбраны'}
                         </span>
                         {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
                           <button

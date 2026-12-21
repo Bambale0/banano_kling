@@ -95,7 +95,7 @@ export async function testHappyWanPhotoChoice(browser, origin, base) {
   await zoom.waitFor({state:'hidden'})
   await owner.getByRole('button',{name:'Фото 2',exact:true}).click()
   assert.equal(await owner.getByLabel('Фото для варианта Одежда').inputValue(),'1')
-  await owner.getByText('Приватные референсы для повторов не разрешены',{exact:true}).waitFor()
+  await owner.getByText('Файлы для передачи не выбраны',{exact:true}).waitFor()
   assert.equal(uploads,2)
   assert.deepEqual(publications,[])
   const page = await openActor('viewer')
