@@ -139,7 +139,7 @@ describe('TaskDetailPanel publication references', () => {
     fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [coat] } })
     await waitFor(() => expect(upload).toHaveBeenCalledWith('happywan_repeat_choice_image', coat))
     fireEvent.change(await screen.findByLabelText('Фото для варианта Одежда'), { target: { value: '1' } })
-    expect(screen.getByText('Приватные референсы для повторов не разрешены')).toBeVisible()
+    expect(screen.getByText('Файлы для передачи не выбраны')).toBeVisible()
     fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('happywan-task', expect.objectContaining({
       repeatReferenceImageIndices: [], repeatReferenceVideoIndices: [],
