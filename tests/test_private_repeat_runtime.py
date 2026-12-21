@@ -237,8 +237,8 @@ async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monk
     monkeypatch.setattr(generation, "credit_feed_prompt_repeat", AsyncMock())
     screen = AsyncMock()
     monkeypatch.setattr(generation, "_show_repeat_image_screen", screen)
-    # Explicit consumer selection replaces every inherited slot. Revoking an
-    # ancestor grant cannot block a repeat that no longer uses that grant.
+    # An owner repeating an unpublished child may replace the inherited slots.
+    # A published repeat preserves selected root originals, or fails if removed.
     await state.update_data(reference_images=[OTHER])
     function = generation.quick_repeat_image_confirm if quick else generation.run_repeat_image_generation
     await function(callback, state)
@@ -247,10 +247,19 @@ async def test_owner_child_repeat_preserves_lineage_and_checks_before_debit(monk
         launch.assert_not_awaited()
         screen.assert_awaited_once()
         assert state.data["reference_images"] == []
-    elif published:
+    elif published and revoke:
         debit.assert_not_awaited()
         launch.assert_not_awaited()
-        assert "Автор не разрешил использовать оригиналы при повторах по цепочке" in str(callback.answer.await_args_list)
+        assert "Исходная публикация недоступна" in str(callback.answer.await_args_list)
+    elif published:
+        debit.assert_awaited_once()
+        launch.assert_awaited_once()
+        params = launch.await_args.kwargs
+        assert params["source_feed_gen_id"] == root_id
+        assert params["parent_generation_id"] == child.id
+        assert params["reference_images"] == [PRIVATE, OTHER]
+        assert params["private_repeat_reference_images"] == [PRIVATE]
+        assert params["private_recipe"] is True
     else:
         debit.assert_awaited_once()
         launch.assert_awaited_once()

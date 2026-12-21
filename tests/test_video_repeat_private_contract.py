@@ -1432,9 +1432,10 @@ async def test_shared_repeat_uses_only_canonical_prompt_and_consented_refs(monke
     assert request._video_repeat_guard["source_id"] == 999
     assert await continuity.verify_video_repeat_before_charge(request) is None
     root["feed_repeat_reference_selection"].pop("allow_downstream")
+    assert await continuity.verify_video_repeat_before_charge(request) is None
+    root["feed_repeat_reference_selection"]["images"] = []
+    root["feed_repeat_reference_selection"]["videos"] = []
     assert (await continuity.verify_video_repeat_before_charge(request)).status == 400
-    with pytest.raises(continuity.VideoRepeatReferenceError, match="по цепочке"):
-        await continuity._restore_repeat_request(request, await request.json())
 
 
 @pytest.mark.asyncio

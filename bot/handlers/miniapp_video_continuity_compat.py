@@ -20,7 +20,6 @@ from aiohttp import web
 from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
     CanonicalRepeatMissing,
-    downstream_fixed_reference_consent,
     resolve_video_chain_source,
 )
 from bot.database import generation_has_private_recipe, get_generation_task_payload
@@ -914,7 +913,6 @@ def _video_repeat_snapshot(source: dict[str, Any]) -> str:
     grant = parse_video_repeat_grant(source.get("feed_repeat_reference_selection"))
     payload = {
         "grant": grant,
-        "downstream": downstream_fixed_reference_consent(source.get("feed_repeat_reference_selection")),
         "legacy_selection": source.get("feed_reference_selection") if grant is None else None,
         "legacy_visible": source.get("feed_references_visible") if grant is None else None,
         "user_id": source.get("user_id"), "source_feed_gen_id": source.get("source_feed_gen_id"),

@@ -62,11 +62,12 @@ def test_downstream_opt_in_is_independent_and_explicit():
     assert downstream_fixed_reference_consent('{"images":["author"],"allow_downstream":true}')
 
 
-def test_fixed_and_replaceable_positions_follow_root_even_with_duplicate_fixed_slots():
+@pytest.mark.parametrize("legacy_flag", [{}, {"allow_downstream": False}, {"allow_downstream": True}])
+def test_fixed_and_replaceable_positions_follow_root_even_with_duplicate_fixed_slots(legacy_flag):
     from bot.canonical_repeat_recipe import assemble_canonical_image_slots
 
     fixed = "https://example.test/hidden.png"
-    root = published(1, grant={"images": [fixed], "allow_downstream": True})
+    root = published(1, grant={"images": [fixed], **legacy_flag})
     root["request_data"]["source_reference_images"] = ["https://example.test/old.png", fixed, fixed]
     own = "https://example.test/viewers-photo.png"
     assert assemble_canonical_image_slots(root, [own, fixed], retained_grant=[fixed], prior_inherited=True) == (
@@ -132,20 +133,6 @@ async def test_photo_chain_launches_only_root_prompt_and_fixed_slots(monkeypatch
             "init_data": "signed", "gen_id": previous, "source_feed_gen_id": previous,
             "reference_images": [own],
         }))
-        if idx == 3:
-            # Existing B originally launched under A's old direct-only grant;
-            # only the original author updating the existing post can recover it.
-            debit.reset_mock()
-            launch.reset_mock()
-            blocked = await handler(request)
-            assert blocked.status == 400
-            assert "по цепочке" in json.loads(blocked.text)["error"]
-            debit.assert_not_awaited()
-            launch.assert_not_awaited()
-            changed = await database.share_to_feed(
-                "chain-a", author.id, repeat_reference_image_indices=[0], allow_downstream=True,
-            )
-            assert changed["id"] == root["id"]
         response = await handler(request)
         assert response.status == 200, response.text
         assert root_prompt not in response.text and fixed not in response.text and private not in response.text
@@ -168,10 +155,9 @@ async def test_photo_chain_launches_only_root_prompt_and_fixed_slots(monkeypatch
         await database.complete_video_task(key, f"https://example.test/result-{idx}.png")
         previous = (await database.share_to_feed(key, viewer.id))["id"]
 
-    # Revocation through the same author update endpoint contract is immediate,
-    # even with the originally fixed positions remaining enabled for direct use.
+    # Removing the actual retained file still revokes its use immediately.
     await database.share_to_feed(
-        "chain-a", author.id, repeat_reference_image_indices=[0], allow_downstream=False,
+        "chain-a", author.id, repeat_reference_image_indices=[], allow_downstream=False,
     )
     debit.reset_mock()
     launch.reset_mock()
@@ -182,7 +168,7 @@ async def test_photo_chain_launches_only_root_prompt_and_fixed_slots(monkeypatch
     }))
     response = await handler(request)
     assert response.status == 400
-    assert "по цепочке" in json.loads(response.text)["error"]
+    assert "недоступ" in json.loads(response.text)["error"].lower()
     assert fixed not in response.text
     debit.assert_not_awaited()
     launch.assert_not_awaited()

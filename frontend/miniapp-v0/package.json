@@ -50,7 +50,7 @@
     "framer-motion": "^12.38.0",
     "input-otp": "1.4.2",
     "lucide-react": "^0.564.0",
-    "next": "^16.4.2",
+    "next": "16.5.2",
     "next-themes": "^0.4.6",
     "react": "^19",
     "react-day-picker": "9.13.2",
@@ -80,6 +80,7 @@
     "identity-obj-proxy": "^3.0.0",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
+    "picomatch": "file:vendor/picomatch",
     "playwright": "1.61.1",
     "postcss": "^8.5.25",
     "sharp": "^0.35.5",
@@ -87,8 +88,7 @@
     "ts-jest": "^29.4.12",
     "tw-animate-css": "1.3.3",
     "typescript": "5.7.3",
-    "typescript-eslint": "^8.65.0",
-    "picomatch": "file:vendor/picomatch"
+    "typescript-eslint": "^8.65.0"
   },
   "overrides": {
     "cross-spawn": "7.1.1",
