@@ -70,13 +70,13 @@ from bot.database import (
     deactivate_prompt,
     deduct_credits,
     generation_adult_content,
-    generation_default_repeat_reference_indices,
     generation_profile_visible,
     generation_publication_references,
     generation_publication_scope,
     generation_reference_selection,
     generation_repeat_reference_indices,
     generation_repeat_reference_selection,
+    generation_selectable_repeat_reference_indices,
     get_and_clear_miniapp_notifications,
     get_approved_prompts,
     get_author_prompts,
@@ -2496,6 +2496,8 @@ async def _fetch_task_detail(telegram_id: int, task_id: str) -> dict[str, Any] |
     request_data = _parse_request_data(row["request_data"])
     publication_references = generation_publication_references(row)
     stored_reference_selection = generation_reference_selection(row)
+    saved_repeat_selection = generation_repeat_reference_indices(row, publication_references)
+    selectable_repeat_selection = generation_selectable_repeat_reference_indices(row, publication_references)
     reference_selection = (
         {
             "images": [
@@ -2545,8 +2547,9 @@ async def _fetch_task_detail(telegram_id: int, task_id: str) -> dict[str, Any] |
         "feed_prompt_visible": bool(row["feed_prompt_visible"]) if "feed_prompt_visible" in row.keys() else False,
         "feed_references_visible": bool(row["feed_references_visible"]) if "feed_references_visible" in row.keys() else False,
         "feed_reference_selection": reference_selection,
-        "feed_repeat_reference_selection": generation_repeat_reference_indices(row, publication_references),
-        "default_repeat_reference_selection": generation_default_repeat_reference_indices(row, publication_references),
+        "feed_repeat_reference_selection": saved_repeat_selection,
+        "default_repeat_reference_selection": saved_repeat_selection if generation_profile_visible(row) else selectable_repeat_selection,
+        "selectable_repeat_reference_selection": selectable_repeat_selection,
         "allow_downstream_repeat": downstream_fixed_reference_consent(row["feed_repeat_reference_selection"]),
         "publication_reference_images": publication_references["images"],
         "publication_reference_videos": publication_references["videos"],

@@ -7625,14 +7625,18 @@ def generation_repeat_reference_indices(generation: Any, references: dict[str, A
 def generation_default_repeat_reference_indices(
     generation: Any, references: dict[str, Any],
 ) -> dict[str, list[int]]:
-    """Suggest owner-only slots for an explicit new publication.
+    """Suggest owner-only slots for an explicit new publication."""
+    if generation_profile_visible(generation):
+        return generation_repeat_reference_indices(generation, references)
+    return generation_selectable_repeat_reference_indices(generation, references)
 
-    Editing an existing publication must never silently expand its stored grant.
-    Never offer inherited/private recipe sources or unsupported video recipes.
-    This is read-only; the existing publication transaction validates the grant.
-    """
+
+def generation_selectable_repeat_reference_indices(
+    generation: Any, references: dict[str, Any],
+) -> dict[str, list[int]]:
+    """Read-only eligible choices, not a grant or an expansion of saved defaults."""
     saved = generation_repeat_reference_indices(generation, references)
-    if generation_profile_visible(generation) or _generation_attr(generation, "status") != "completed":
+    if _generation_attr(generation, "status") != "completed":
         return saved
     image_indices = list(references["image_indices"])
     video_indices = list(references["video_indices"])

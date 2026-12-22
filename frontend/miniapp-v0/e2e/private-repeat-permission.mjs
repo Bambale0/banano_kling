@@ -115,9 +115,9 @@ try {
     await page.getByRole('button', { name: 'Студия', exact: true }).click()
     await page.getByRole('button', { name: /Private repeat E2E portrait/ }).click()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    const obsolete = page.getByRole('group', { name: 'Референсы для повторов' })
+    const choices = page.getByRole('group', { name: 'Референсы для повтора' })
     const editor = page.getByRole('heading', { name: 'Что показать в публикации' })
-    assert.equal(await obsolete.count(), 0)
+    assert.equal(await choices.count(), 1)
     assert.equal(await page.getByRole('checkbox', { name: /для повторов/ }).count(), 0)
     // Keep an ordinary visibility draft across the exact focus and timer refresh paths.
     await page.getByRole('button', { name: 'Описание', exact: true }).click()
@@ -129,7 +129,7 @@ try {
       await page.getByText(String(freshBootstrap.credits), { exact: true }).waitFor({ state: 'attached' })
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       assert.equal(await editor.count(), 1, `${refresh} refresh must not close publication editor at ${width}px`)
-      assert.equal(await obsolete.count(), 0)
+      assert.equal(await choices.count(), 1)
     }
     await editor.scrollIntoViewIfNeeded()
     const bounds = await editor.boundingBox()
@@ -149,7 +149,7 @@ try {
 
     // An existing stored grant is preserved, independently of display.
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    assert.equal(await obsolete.count(), 0)
+    assert.equal(await choices.count(), 1)
     await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
     await editor.waitFor({ state: 'hidden' })
     assert.equal(requests.length, 2)
@@ -161,13 +161,13 @@ try {
     assert.deepEqual(ownerTask.feed_repeat_reference_selection, { images: [] })
     // Republishing is an explicit new publish with server-proposed available slots.
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    assert.equal(await obsolete.count(), 0)
+    assert.equal(await choices.count(), 1)
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).first().click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).waitFor()
     assert.equal(requests.length, 3)
     assert.deepEqual(requests[2].repeat_reference_image_indices, [1, 4])
     assert.deepEqual(errors, [], `Browser errors at width ${width}`)
-    console.log(`PASS ${width}px: no obsolete controls, focus/timer refresh preserves draft, validated source indices, independent display, preserved saved grant, withdrawal/republication, no overflow or page errors`)
+    console.log(`PASS ${width}px: independent repeat selection, focus/timer refresh preserves draft, validated source indices, independent display, preserved saved grant, withdrawal/republication, no overflow or page errors`)
     await context.close()
   }
 } finally {

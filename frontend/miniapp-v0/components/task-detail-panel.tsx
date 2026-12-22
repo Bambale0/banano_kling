@@ -11,7 +11,7 @@ import { notifyFeedChanged } from '@/lib/feed-events'
 import { cn } from '@/lib/utils'
 import { 
   X, Image, Video, Clock, CheckCircle2, XCircle,
-  Banana, ExternalLink, Copy, RefreshCw, Headphones, UserRound, Images, BookOpen, Eye, EyeOff, ShieldAlert
+  Banana, ExternalLink, Copy, RefreshCw, Headphones, UserRound, Images, BookOpen, Eye, EyeOff, ShieldAlert, Check
 } from 'lucide-react' 
 import { motion, AnimatePresence } from 'framer-motion'
 import { Button } from '@/components/ui/button'
@@ -131,6 +131,21 @@ export function TaskDetailPanel() {
   )
   const referenceCount = publicationReferenceImages.length + publicationReferenceVideos.length
   const selectedReferenceCount = selectedReferenceImages.size + selectedReferenceVideos.size
+  const repeatChoices = taskDetail?.selectable_repeat_reference_selection
+    ?? taskDetail?.default_repeat_reference_selection
+    ?? taskDetail?.feed_repeat_reference_selection
+  const repeatChoiceImages = publicationReferenceImages.flatMap((url, position) => {
+    const index = publicationReferenceImageIndices[position]
+    return repeatChoices?.images.includes(index) ? [{ url, index, position }] : []
+  })
+  const repeatChoiceVideos = taskDetail?.type === 'video' ? publicationReferenceVideos.flatMap((url, position) => {
+    const index = publicationReferenceVideoIndices[position]
+    return repeatChoices?.videos?.includes(index) ? [{ url, index, position }] : []
+  }) : []
+  const repeatChoiceCount = repeatChoiceImages.length + repeatChoiceVideos.length
+  const selectedRepeatCount = repeatChoiceImages.filter(({ index }) =>
+    selectedRepeatReferenceImages.has(index) && !catalogImageSlots.has(index)).length
+    + repeatChoiceVideos.filter(({ index }) => selectedRepeatReferenceVideos.has(index)).length
 
   useEffect(() => {
     const previousSource = publicationSourceRef.current
@@ -872,6 +887,71 @@ export function TaskDetailPanel() {
                           )
                         })}
                       </div>
+                    </div>
+                  ) : null}
+                  {repeatChoiceCount > 0 ? (
+                    <div role="group" aria-labelledby="repeat-reference-choice-heading"
+                      className="mt-3 rounded-lg border border-border/50 bg-background/30 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 id="repeat-reference-choice-heading" className="text-xs font-semibold text-foreground">
+                          Референсы для повтора
+                        </h3>
+                        <span className="text-[11px] text-muted-foreground" aria-live="polite">
+                          {selectedRepeatCount} из {repeatChoiceCount}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Выберите файлы для повтора. Их показ в посте настраивается выше.
+                      </p>
+                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                        {repeatChoiceImages.map(({ url, index, position }) => {
+                          const selected = selectedRepeatReferenceImages.has(index) && !catalogImageSlots.has(index)
+                          return (
+                            <button key={`repeat-image-${index}`} type="button"
+                              aria-label={`Фото ${position + 1} для повтора`} aria-pressed={selected}
+                              disabled={publishBusy || catalogImageSlots.has(index)}
+                              onClick={() => toggleReference(index, setSelectedRepeatReferenceImages)}
+                              className={cn('relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border-2 focus-visible:ring-2 focus-visible:ring-cyan disabled:opacity-50',
+                                selected ? 'border-cyan' : 'border-border/50 opacity-70')}>
+                              <img src={normalizeMiniAppMediaUrl(url)} alt="" className="h-full w-full object-cover" />
+                              <span className={cn('absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/90',
+                                selected ? 'text-cyan' : 'text-muted-foreground')}>
+                                {selected ? <Check className="h-4 w-4" /> : <span className="h-3 w-3 rounded-full border border-current" />}
+                              </span>
+                            </button>
+                          )
+                        })}
+                        {repeatChoiceVideos.map(({ url, index, position }) => {
+                          const selected = selectedRepeatReferenceVideos.has(index)
+                          return (
+                            <button key={`repeat-video-${index}`} type="button"
+                              aria-label={`Видео ${position + 1} для повтора`} aria-pressed={selected}
+                              disabled={publishBusy}
+                              onClick={() => toggleReference(index, setSelectedRepeatReferenceVideos)}
+                              className={cn('relative h-20 w-28 shrink-0 overflow-hidden rounded-lg border-2 bg-secondary/60 focus-visible:ring-2 focus-visible:ring-cyan disabled:opacity-50',
+                                selected ? 'border-cyan' : 'border-border/50 opacity-70')}>
+                              <video src={videoPreviewFrameUrl(normalizeMiniAppMediaUrl(url))} muted playsInline preload="metadata"
+                                className="h-full w-full object-cover pointer-events-none" />
+                              <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-background/85 px-1.5 py-0.5 text-[10px] text-foreground">
+                                <Video className="h-3 w-3" /> Видео
+                              </span>
+                              <span className={cn('absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/90',
+                                selected ? 'text-cyan' : 'text-muted-foreground')}>
+                                {selected ? <Check className="h-4 w-4" /> : <span className="h-3 w-3 rounded-full border border-current" />}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {selectedRepeatCount > 0 ? (
+                        <button type="button" disabled={publishBusy}
+                          onClick={() => {
+                            setSelectedRepeatReferenceImages(new Set())
+                            setSelectedRepeatReferenceVideos(new Set())
+                          }} className="min-h-11 rounded-md px-2 text-xs text-cyan disabled:opacity-50">
+                          Снять выбор
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                   {taskDetail.repeat_personalization_editor_enabled ? (
