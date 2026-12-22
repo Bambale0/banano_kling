@@ -596,3 +596,69 @@ async def test_content_total_deadline_removes_partial_file(native, monkeypatch, 
     assert not list(tmp_path.glob(".happywan-*"))
     assert session.get.call_count == 1
     submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_receipt_lookup_503_does_not_consume_paid_post_retry_budget(native, monkeypatch):
+    service, clock = native
+    monkeypatch.setenv("NEIRONYCH_HAPPYWAN_SUBMIT_ATTEMPTS", "2")
+    operation = await service.register("receipt-503-budget", {"model": "happywan", "prompt": "test"})
+    mock = AsyncMock(side_effect=[
+        service.APIError(503), service.APIError(503), service.APIError(503),
+        service.APIError(404), (202, {"request_id": "retried-after-lookup-outage"}),
+    ])
+    monkeypatch.setattr(service, "_request_json", mock)
+    assert await service.advance(operation) == "uncertain"
+    assert (await service._record(operation))["attempts"] == 1
+    for _ in range(2):
+        clock[0] += 360
+        assert await service.advance(operation) == "uncertain"
+        assert (await service._record(operation))["attempts"] == 1
+    clock[0] += 360
+    assert await service.advance(operation) == "accepted"
+    posts = [call for call in mock.await_args_list if call.args[0] == "POST"]
+    assert len(posts) == 2
+    assert posts[0].kwargs == posts[1].kwargs
+    assert (await service._record(operation))["attempts"] == 2
+
+
+@pytest.mark.asyncio
+async def test_expired_lookup_lease_cannot_post_after_other_worker_recovers(native, monkeypatch):
+    import asyncio
+
+    service, clock = native
+    monkeypatch.setenv("NEIRONYCH_HAPPYWAN_SUBMIT_ATTEMPTS", "3")
+    operation = await service.register("receipt-lease-race", {"model": "happywan"})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    get_count = 0
+    post_count = 0
+
+    async def request(method, *args, **kwargs):
+        nonlocal get_count, post_count
+        if method == "POST":
+            post_count += 1
+            if post_count == 1:
+                raise service.APIError(503)
+            if post_count == 2:
+                return 202, {"request_id": "recovered-by-second-worker"}
+            raise AssertionError("expired lookup lease must not submit another POST")
+        get_count += 1
+        if get_count == 1:
+            entered.set()
+            await release.wait()
+        raise service.APIError(404)
+
+    monkeypatch.setattr(service, "_request_json", AsyncMock(side_effect=request))
+    assert await service.advance(operation) == "uncertain"
+    clock[0] += 360
+    first = asyncio.create_task(service.advance(operation))
+    await asyncio.wait_for(entered.wait(), 2)
+    clock[0] += 360  # the first reconciliation lease is now stale
+    try:
+        assert await service.advance(operation) == "accepted"
+    finally:
+        release.set()
+        await first
+    assert post_count == 2
+    assert await service.receipt_for(operation) == ("recovered-by-second-worker", "happywan")

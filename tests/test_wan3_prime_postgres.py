@@ -336,3 +336,32 @@ async def test_postgres_new_reference_pin_survives_retention_prefilter(tmp_path,
     from tests.test_wan3_retention import assert_new_pin_survives_retention_prefilter
 
     await assert_new_pin_survives_retention_prefilter(tmp_path, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_happywan_receipt_lookup_503_preserves_post_budget_with_concurrent_workers(monkeypatch):
+    import uuid
+    from unittest.mock import AsyncMock
+
+    from bot.services import happywan_neironych as service
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "synthetic-only")
+    monkeypatch.setenv("NEIRONYCH_HAPPYWAN_SUBMIT_ATTEMPTS", "2")
+    clock = [1000]
+    monkeypatch.setattr(service, "_now", lambda: clock[0])
+    operation = await service.register("pg-budget-" + uuid.uuid4().hex, {"model": "happywan"})
+    request = AsyncMock(side_effect=[service.APIError(503), service.APIError(503),
+                                    service.APIError(404), (202, {"request_id": "pg-recovered"})])
+    monkeypatch.setattr(service, "_request_json", request)
+    assert await service.advance(operation) == "uncertain"
+    clock[0] += 360
+    assert await service.advance(operation) == "uncertain"
+    assert (await service._record(operation))["attempts"] == 1
+    clock[0] += 360
+    results = await asyncio.gather(*(service.advance(operation) for _ in range(4)))
+    assert "accepted" in results
+    assert await service.receipt_for(operation) == ("pg-recovered", "happywan")
+    assert (await service._record(operation))["attempts"] == 2
+    posts = [call for call in request.await_args_list if call.args[0] == "POST"]
+    assert len(posts) == 2
+    assert posts[0].kwargs == posts[1].kwargs

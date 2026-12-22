@@ -120,3 +120,67 @@ class DirectWalletReserveFence(IsolatedAsyncioTestCase):
         ):
             response = await web_omni_assets.create_asset(request)
         self.assertEqual(response.status, 409)
+
+
+class PostgresWorkerRowRecovery(IsolatedAsyncioTestCase):
+    async def test_worker_claims_real_task_and_phase_from_postgres_row(self):
+        """The PG adapter iterates mapping keys, not column values."""
+        from unittest.mock import MagicMock
+
+        from bot.postgres_aiosqlite import PostgresRow
+
+        task_id = "web_" + "a" * 32
+        record = PostgresRow(["task_id", "phase"], (task_id, "provider"))
+        connection = AsyncMock()
+        rows = AsyncMock()
+        rows.fetchall.return_value = [record]
+        claimed = MagicMock(rowcount=1)
+        connection.execute.side_effect = [rows, claimed]
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=connection)
+        context.__aexit__ = AsyncMock(return_value=None)
+        task_row = PostgresRow(["task_id", "phase"], (task_id, "checking"))
+        with (
+            patch.object(web_generation.config, "KIE_AI_API_KEY", "test-key"),
+            patch.object(web_generation, "_enabled", return_value=True),
+            patch.object(web_generation, "ensure_web_tasks_schema", new=AsyncMock()),
+            patch.object(web_generation.db_backend, "connect", return_value=context),
+            patch.object(web_generation, "_task_row", new=AsyncMock(return_value=task_row)) as lookup,
+            patch.object(web_generation, "_process_task", new=AsyncMock()) as process,
+        ):
+            self.assertEqual(await web_generation.run_worker_tick(), [task_id])
+        lookup.assert_awaited_once_with(task_id)
+        process.assert_awaited_once_with(task_row, claimed_from="provider")
+        claim_params = connection.execute.await_args_list[1].args[1]
+        self.assertEqual(claim_params[0], "checking")
+        self.assertEqual(claim_params[3:5], (task_id, "provider"))
+
+    async def test_release_uses_real_owner_and_reserve_from_postgres_row(self):
+        from unittest.mock import MagicMock
+
+        from bot.postgres_aiosqlite import PostgresRow
+
+        task_id, owner = "web_" + "a" * 32, "b" * 32
+        record = PostgresRow(
+            ["task_id", "account_id", "media_type", "model", "status", "phase", "provider_task_id",
+             "request_json", "cost", "reservation_key"],
+            (task_id, owner, "image", "banana_3", "pending", "releasing", None, "{}", "10.00", "reserve:test"),
+        )
+        connection = AsyncMock()
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=connection)
+        context.__aexit__ = AsyncMock(return_value=None)
+        wallet = MagicMock()
+        wallet.apply = AsyncMock()
+        with (
+            patch.object(web_generation, "WalletService", return_value=wallet),
+            patch.object(web_generation, "_task_update", new=AsyncMock()) as update,
+            patch.object(web_generation.db_backend, "connect", return_value=context),
+        ):
+            await web_generation._release_failed(record, "provider_rejected")
+        self.assertEqual(update.await_args.args, (task_id, "releasing"))
+        wallet.apply.assert_awaited_once_with(owner, "release", "10.00", "web:release:" + task_id,
+                                             reference_key="reserve:test")
+        final_params = connection.execute.await_args.args[1]
+        self.assertEqual((final_params[0], final_params[2]), ("provider_rejected", task_id))
+        self.assertIsInstance(final_params[1], int)

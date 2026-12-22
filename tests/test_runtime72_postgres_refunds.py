@@ -18,8 +18,15 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-async def refund_postgres_schema(isolated_database):
+async def refund_postgres_schema(isolated_database, monkeypatch):
+    from bot import postgres_aiosqlite, postgres_pool
+
     assert db_backend.is_postgres()
+    # Each isolated pytest case owns a fresh event loop; production owns one.
+    # Match the result-durability PG fixture. The real pool/DB remain in use.
+    monkeypatch.setattr(postgres_pool, "_POOL_LOCK", None)
+    monkeypatch.setattr(postgres_pool, "_PERFORMANCE_INDEXES_LOCK", None)
+    monkeypatch.setattr(postgres_aiosqlite, "_HELPERS_LOCK", None)
     async with runtime_postgres_schema():
         yield
 
@@ -510,3 +517,43 @@ async def test_concurrent_prompt_repeat_reward_credits_once_on_postgres(legacy_t
             (author_id,),
         )
         assert tuple(await cursor.fetchone()) == (expected_reward,) * 3
+
+
+@pytest.mark.asyncio
+async def test_native_image_orphan_rebind_and_ordinary_refund_concurrent_postgres(monkeypatch):
+    """Two watchdogs may recover one pre-POST UUID, but must not refund it."""
+    from bot import database
+    from bot.config import config
+    from bot.services.neironych_nano_banana_provider import NeironychNanoBanana3Provider
+
+    monkeypatch.setattr(config, "is_admin", lambda _: False)
+    local = "img_1234abcd5678"
+    native = NeironychNanoBanana3Provider.task_id(local)
+    metadata = json.dumps({"provider": "neironych", "provider_model": "nano-banana-3",
+                           "provider_task_id": native, "task_id_aliases": [local, native]})
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as connection:
+        for name, definition in (("telegram_id", "BIGINT"), ("model", "TEXT"),
+                                 ("type", "TEXT"), ("result_url", "TEXT")):
+            await connection.execute(f"ALTER TABLE generation_tasks ADD COLUMN IF NOT EXISTS {name} {definition}")
+        user = await connection.execute("""
+            INSERT INTO users(telegram_id,credits) VALUES(741864,80)
+            ON CONFLICT(telegram_id) DO UPDATE SET credits=80 RETURNING id
+        """)
+        user_id = (await user.fetchone())[0]
+        for task_id, raw_metadata in ((local, metadata), ("img_abcdef123456", "{}")):
+            await connection.execute("""INSERT INTO generation_tasks
+                (user_id,telegram_id,task_id,model,type,cost,request_data,status,created_at)
+                VALUES(%s,741864,%s,'banana_3','image',10,%s,'pending', CURRENT_TIMESTAMP - INTERVAL '1 hour')""",
+                (user_id, task_id, raw_metadata))
+        await connection.commit()
+    results = await asyncio.gather(*(
+        database.cleanup_stale_local_generation_tasks(max_age_seconds=60) for _ in range(2)
+    ))
+    assert sum(row["failed_count"] for row in results) == 1
+    assert sum(row["refunded_credits"] for row in results) == 10
+    async with await psycopg.AsyncConnection.connect(os.environ["DATABASE_URL"]) as connection:
+        rows = await connection.execute("SELECT task_id,status,request_data FROM generation_tasks WHERE user_id=%s", (user_id,))
+        observed = {row[0]: tuple(row[1:]) for row in await rows.fetchall()}
+        assert observed == {native: ("pending", metadata), "img_abcdef123456": ("failed", "{}")}
+        balance = await connection.execute("SELECT credits FROM users WHERE id=%s", (user_id,))
+        assert (await balance.fetchone())[0] == 90

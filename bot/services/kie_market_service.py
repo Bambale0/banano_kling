@@ -25,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import aiohttp
 
 from bot.config import config
+from bot.services.kie_read_retry import KieReadUnavailable, read_json_with_503_retry
 from bot.utils.user_facing_errors import sanitize_provider_log_payload
 
 logger = logging.getLogger(__name__)
@@ -114,13 +115,14 @@ class KieMarketService:
         headers = self._auth_headers()
         logger.debug("KIE Market GET %s params=%s", sanitize_provider_log_payload(url), sanitize_provider_log_payload(params))
         try:
-            async with session.get(
-                url, headers=headers, params=params,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as resp:
-                data = await resp.json(content_type=None)
-                logger.debug("KIE Market GET %s → code=%s", url, data.get("code"))
-                return data
+            data = await read_json_with_503_retry(
+                session, url, headers=headers, params=params, timeout=timeout,
+                reject_http_errors=False,
+            )
+            logger.debug("KIE Market GET %s → code=%s", url, data.get("code"))
+            return data
+        except KieReadUnavailable as exc:
+            raise KieMarketError(str(exc)) from exc
         except Exception as exc:
             logger.warning("KIE Market GET failed: exception_type=%s error=%s", type(exc).__name__, sanitize_provider_log_payload(exc))
             raise KieMarketError(str(exc)) from exc

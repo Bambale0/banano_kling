@@ -1452,7 +1452,7 @@ async def _task_update(task_id: str, phase: str, *, until: int,
 
 
 async def _release_failed(row, error_code: str) -> None:
-    task_id, account_id, *_ = row
+    task_id, account_id = row[0], row[1]
     await _task_update(
         task_id, "releasing",
         until=int(time.time()) + _POLL_LEASE_SECONDS, error_code=error_code,
@@ -1804,7 +1804,9 @@ async def run_worker_tick() -> list[str]:
             (now, _TASK_BATCH),
         )).fetchall()
     processed = []
-    for task_id, phase in rows:
+    for row in rows:
+        # PostgresRow implements Mapping iteration (column names).
+        task_id, phase = row[0], row[1]
         next_phase = "submitting" if phase == "queued" else (
             "checking" if phase in ("provider", "checking") else str(phase)
         )

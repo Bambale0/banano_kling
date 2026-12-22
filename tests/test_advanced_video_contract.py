@@ -158,12 +158,19 @@ async def test_kling_status_boundary_preserves_http_error_and_rejects_malformed_
     monkeypatch, caplog, http_status, body, expected_log
 ):
     import importlib
+    import json
+    from unittest.mock import AsyncMock
 
     module = importlib.import_module("bot.services.kling_service")
     calls = []
+    sleep = AsyncMock()
+    monkeypatch.setattr("asyncio.sleep", sleep)
 
     class Response:
         status = http_status
+
+        def __init__(self):
+            self.headers = {}
 
         async def __aenter__(self):
             return self
@@ -173,6 +180,11 @@ async def test_kling_status_boundary_preserves_http_error_and_rejects_malformed_
 
         async def text(self):
             return body
+
+        async def json(self, *, content_type=None):
+            assert content_type is None
+            assert http_status != 503, "a 503 body must never become task state"
+            return json.loads(body)
 
     class Session:
         def __init__(self, **kwargs):
@@ -192,8 +204,10 @@ async def test_kling_status_boundary_preserves_http_error_and_rejects_malformed_
     service = KlingService(kie_key="synthetic-key")
     result = await service.get_task_status("synthetic-task")
 
-    assert len(calls) == 1
+    assert len(calls) == (2 if http_status == 503 else 1)
+    assert all(call == calls[0] for call in calls)
     assert calls[0][1] == {"taskId": "synthetic-task"}
+    assert sleep.await_count == (1 if http_status == 503 else 0)
     if expected_log:
         assert result is None
         assert expected_log in caplog.text
