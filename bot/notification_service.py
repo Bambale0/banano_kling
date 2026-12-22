@@ -33,8 +33,6 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
 LEASE_SECONDS = 90
 MAX_ATTEMPTS = 5
-BATCH_DELAY_SECONDS = 0.25
-CAMPAIGN_REFRESH_SECONDS = 30.0
 _INTERACTIVE_BUSY: Callable[[], bool] = lambda: False
 _WORKER_TASK: asyncio.Task[None] | None = None
 assert REQUEST_TIMEOUT_SECONDS < LEASE_SECONDS
@@ -631,7 +629,7 @@ async def notification_campaign_worker(bot: Bot) -> None:
                     await _refresh_running_campaigns()
                 finally:
                     # Even a slow or failed scan must not trigger a retry storm.
-                    next_campaign_refresh = time.monotonic() + CAMPAIGN_REFRESH_SECONDS
+                    next_campaign_refresh = time.monotonic() + config.NOTIFICATION_CAMPAIGN_REFRESH_SECONDS
             await _cancel_obsolete_tests()
             if _INTERACTIVE_BUSY():
                 await asyncio.sleep(POLL_SECONDS)
@@ -644,7 +642,7 @@ async def notification_campaign_worker(bot: Bot) -> None:
                 continue
             await process_delivery(bot, item)
             await _refresh_item(item)
-            await asyncio.sleep(BATCH_DELAY_SECONDS)
+            await asyncio.sleep(config.NOTIFICATION_CAMPAIGN_BREATHER_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - redact errors; unknown acceptance must stop replay

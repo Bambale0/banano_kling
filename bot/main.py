@@ -3183,7 +3183,7 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         ensure_notification_campaign_worker(
             bot,
             interactive_busy=lambda: (
-                len(_TELEGRAM_WEBHOOK_TASKS) >= TELEGRAM_WEBHOOK_CONCURRENCY_LIMIT // 2
+                len(_TELEGRAM_WEBHOOK_TASKS) >= config.NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT
             ),
         )
         ensure_support_outbox_worker(bot)

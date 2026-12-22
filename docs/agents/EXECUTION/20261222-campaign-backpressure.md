@@ -35,3 +35,9 @@ source of latency.
 
 Skills: systematic-debugging, test-driven-development,
 verification-before-completion.
+
+Review follow-up: managed environment values for backlog threshold, periodic
+refresh seconds and per-delivery breather, bounded and validated with the original
+4/30/.25 defaults. Runtime config tests reproduce the missing setting and cover
+valid overrides and fallback for invalid/nonfinite values. See production
+deployment documentation. No production config changes are required.
