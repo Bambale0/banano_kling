@@ -1,0 +1,16 @@
+# Native image HTTP 503 retry — #898, incremental slice
+
+Baseline: `b85da3de6df2c3c5bc50facba90d55703b977fd3` on `tanyapi`.
+
+## Preflight and scope
+Both public native Nano Banana 2.1 and 3 share `NeironychNanoBananaProvider`. The Telegram and web/Mini App callers already commit the deterministic provider UUID before the paid POST. The admin lab uses the underlying service independently. Prior code never attempted another POST after 503, even when the authoritative original-key lookup would report no request; subsequent worker polling only checked the UUID. Other providers and terminal provider failures are outside this slice. No change to rates, reserve, settlement, routes, UI or schema. No old tasks are selected or replayed by this change.
+
+The deployed Neironych `/docs` authentication/recovery contract explicitly documents a partner-scoped operation key, same body/key for the same operation and recovery with `GET /api/v1/generations/by-client-request-id/<UUID>`. This slice uses the existing exact native endpoint and original in-memory request body; no new UUID, fallback, or alternate model. The same-call retry is possible only with a caller's existing persisted intent and a 404 from that canonical lookup; any response, mismatched data, lookup failure or timeout prevents another POST. The caller must reaffirm its intent before the retry. A second error, even a definitive 402, retains the original UUID for normal polling rather than asserting the first submission never happened. One bounded retry, short delay, bounded lookup, no shortening Retry-After over the 5-second inline window. The adapter exposes Retry-After internally without changing the admin lab behavior.
+
+## Tests and limits
+- `.agents` systematic-debugging, test-driven-development, verification-before-completion loaded from authorized connector. Initial eight new regressions RED: only one POST and no receipt lookup. Tests for both models, exact body/key, receipt/mismatch/lookup-error suppression and second definitive/503 error preserving the task. Also cover absent intent, long Retry-After, and lost fence. The first green suite passed 56 tests; final verification follows below.
+- Existing native bot, web, polling, admin lab, provider-only entry points stay intact. No paid smoke, real iPhone or production state change outside normal protected CI release.
+- **Not crash-durable auto-resubmission:** original UUID persists, but the exact image payload does not yet have a durable fenced retry operation independent of the submit coroutine. If the process dies or receipt lookup remains unavailable, defer to status polling; long Retry-After is also not scheduled for replay by this slice. This remains open in #898, along with other adapters, terminal no-charge retry, and full cross-surface E2E. Do not mark the epic complete.
+- Release: dedicated PR to `tanyapi`; strict native squash auto-merge only, exact SHA CI/deploy/health and telemetry after release. Reversible by scoped revert.
+
+Final local verification: 59 tests for native 2.1 / 3 provider and admin lab, plus 43 product/web fence/watchdog regression tests (102 total). Ruff and `git diff --check` passed; existing pytest configuration warning only. `Bambale0/skills`, `Bambale0/claw` and `anthropics/skills` README guidance reviewed; no unrelated UI work.

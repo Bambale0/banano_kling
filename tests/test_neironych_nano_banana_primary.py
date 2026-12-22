@@ -10,6 +10,7 @@ from bot.services.neironych_nano_banana_admin_service import (
     NeironychNanoBananaAdminService,
 )
 from bot.services.neironych_nano_banana_provider import (
+    NeironychNanoBanana3Provider,
     NeironychNanoBananaProvider,
     native_task_id,
     trusted_native_result_url,
@@ -240,3 +241,83 @@ def test_catalog_and_preparation_keep_classic_separate_from_native():
     refs = [f"https://cdn.example/ref-{i}.png" for i in range(14)]
     assert _prepare_banana_reference_images("banana_2", refs) == refs
     assert image_quality_rates("banana_2") == image_quality_rates("banana_2_classic")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_class", [NeironychNanoBananaProvider, NeironychNanoBanana3Provider])
+async def test_http_503_retries_only_original_request_after_confirmed_missing_receipt(provider_class):
+    provider = provider_class()
+    build = provider.api.build_payload
+    provider.api = AsyncMock()
+    provider.api.enabled = True
+    provider.api.available_models.return_value = {provider.model}
+    provider.api.build_payload = build
+    provider.api.generate.side_effect = [NanoLabError("503", status=503), None]
+    provider.api.status.side_effect = NanoLabError("not found", status=404, definitive=True)
+    intent = AsyncMock()
+    result = await provider.submit("Test", "9:16", "2K", ["https://cdn.example/ref.png"],
+                                   local_task_id="retry", before_submit=intent)
+    key = provider.client_id(result["task_id"])
+    assert provider.api.generate.await_count == 2
+    assert provider.api.generate.await_args_list[0] == provider.api.generate.await_args_list[1]
+    provider.api.status.assert_awaited_once_with(key)
+    assert intent.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["receipt", "mismatch", "503", "timeout"])
+async def test_http_503_never_reposts_without_confirmed_missing_receipt(lookup):
+    provider = NeironychNanoBananaProvider()
+    provider.api = AsyncMock()
+    provider.api.enabled = True
+    provider.api.available_models.return_value = {provider.model}
+    provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
+    provider.api.generate.side_effect = NanoLabError("503", status=503)
+    key = provider.client_id(provider.task_id("retry"))
+    if lookup == "receipt":
+        provider.api.status.return_value = {"client_request_id": key, "model_slug": provider.model, "status": "processing"}
+    elif lookup == "mismatch":
+        provider.api.status.return_value = {"client_request_id": "other", "model_slug": provider.model, "status": "processing"}
+    else:
+        provider.api.status.side_effect = NanoLabError(lookup, status=503 if lookup == "503" else 0)
+    result = await provider.submit("Test", "1:1", "1K", [], local_task_id="retry", before_submit=AsyncMock())
+    assert result["task_id"] == provider.task_id("retry")
+    provider.api.status.assert_awaited_once_with(key)
+    provider.api.generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_status", [402, 503])
+async def test_http_503_retry_never_refunds_or_falls_back_on_second_error(second_status):
+    provider = NeironychNanoBananaProvider()
+    provider.api = AsyncMock()
+    provider.api.enabled = True
+    provider.api.available_models.return_value = {provider.model}
+    provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
+    provider.api.generate.side_effect = [NanoLabError("503", status=503), NanoLabError("second", status=second_status, definitive=second_status == 402)]
+    provider.api.status.side_effect = NanoLabError("not found", status=404, definitive=True)
+    result = await provider.submit("Test", "1:1", "1K", [], local_task_id="retry", before_submit=AsyncMock())
+    assert result["task_id"] == provider.task_id("retry")
+    assert provider.api.generate.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocker", ["missing_intent", "retry_after", "fence_lost"])
+async def test_http_503_retry_defers_if_replay_cannot_be_authorized(blocker):
+    provider = NeironychNanoBananaProvider()
+    provider.api = AsyncMock()
+    provider.api.enabled = True
+    provider.api.available_models.return_value = {provider.model}
+    provider.api.build_payload = NeironychNanoBananaAdminService.build_payload
+    provider.api.generate.side_effect = NanoLabError("503", status=503, retry_after="30" if blocker == "retry_after" else "")
+    provider.api.status.side_effect = NanoLabError("not found", status=404, definitive=True)
+    intent = None if blocker == "missing_intent" else AsyncMock()
+    if blocker == "fence_lost":
+        intent.side_effect = [None, RuntimeError("intent missing")]
+    result = await provider.submit("Test", "1:1", "1K", [], local_task_id="retry", before_submit=intent)
+    assert result["task_id"] == provider.task_id("retry")
+    provider.api.generate.assert_awaited_once()
+    if blocker == "fence_lost":
+        provider.api.status.assert_awaited_once()
+    else:
+        provider.api.status.assert_not_awaited()
