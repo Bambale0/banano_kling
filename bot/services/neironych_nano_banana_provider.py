@@ -6,10 +6,15 @@ import asyncio
 import logging
 import os
 import re
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
+
+import psycopg
 
 from bot.services.media_input_utils import image_sources_to_supported_image_urls
 from bot.services.neironych_nano_banana_admin_service import (
@@ -132,9 +137,57 @@ class NeironychNanoBananaProvider:
             )
             if exc.definitive:
                 return {"error": "provider_rejected", "retryable": False, "provider": "neironych", "provider_model": self.model}
+            if exc.status == 503 and before_submit is not None:
+                await self._recover_submit_503(path, body, key, task_id, before_submit, exc.retry_after)
             # A timeout/conflict/5xx may already have incurred provider work.
             # Poll the original client UUID; NEVER create a KIE replacement.
         return queued
+
+    async def _recover_submit_503(
+        self, path: str, body: dict[str, Any], key: str, task_id: str,
+        before_submit: Callable[[str], Awaitable[None]], retry_after: str,
+    ) -> None:
+        """One bounded same-call retry; a missing receipt is the only replay gate."""
+        # Do not shorten a server-requested delay or hold the submit worker for
+        # an unbounded interval. The existing UUID poll remains the safe fallback.
+        delay = 1.0
+        if retry_after:
+            try:
+                delay = max(delay, float(retry_after))
+            except ValueError:
+                try:
+                    delay = max(delay, (parsedate_to_datetime(retry_after) - datetime.now(UTC)).total_seconds())
+                except (ValueError, TypeError, OverflowError):
+                    return
+        if delay > 5:
+            logger.info("neironych_nano 503 retry deferred client_request_id=%s", key)
+            return
+        await asyncio.sleep(delay)
+        try:
+            await asyncio.wait_for(self.api.status(key), timeout=5)
+        except NanoLabError as exc:
+            if exc.status != 404:
+                return
+        except TimeoutError:
+            return
+        else:
+            # Even a malformed or mismatched response is not a verified absence.
+            return
+        try:
+            # Refresh the caller's existing submission fence. A lost or expired
+            # local intent must never authorize a further paid operation.
+            await before_submit(task_id)
+        except (RuntimeError, sqlite3.Error, psycopg.Error, OSError, ValueError, TypeError) as exc:
+            logger.warning("neironych_nano 503 retry fence unavailable client_request_id=%s error_type=%s",
+                           key, type(exc).__name__)
+            return
+        logger.info("neironych_nano 503 retry same client_request_id=%s", key)
+        try:
+            await self.api.generate(path, body, key, recovery=True)
+        except NanoLabError as exc:
+            # The first attempt was ambiguous. Even a definitive second rejection
+            # cannot establish that the earlier operation was never accepted.
+            logger.warning("neironych_nano 503 retry outcome client_request_id=%s http=%s", key, exc.status)
 
     async def get_task_status(self, task_id: str) -> dict[str, Any] | None:
         key = self.client_id(task_id)

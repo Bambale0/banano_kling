@@ -23,10 +23,11 @@ from bot.services.neironych_seedance_admin_service import NeironychSeedanceAdmin
 class NanoLabError(RuntimeError):
     """Sanitized failure; an unknown outcome must retain the original key."""
 
-    def __init__(self, message: str, *, definitive: bool = False, status: int = 0):
+    def __init__(self, message: str, *, definitive: bool = False, status: int = 0, retry_after: str = ""):
         super().__init__(message)
         self.definitive = definitive
         self.status = status
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ class NeironychNanoBananaAdminService:
                         f"Нейроныч: HTTP {response.status}.",
                         definitive=response.status in {400, 401, 402, 403, 404, 422},
                         status=response.status,
+                        retry_after=response.headers.get("Retry-After", ""),
                     )
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
