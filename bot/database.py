@@ -4742,9 +4742,17 @@ async def cleanup_orphaned_reference_files(max_age_seconds: int = 24 * 3600) -> 
 async def cleanup_stale_local_generation_tasks(
     max_age_seconds: int = 15 * 60,
 ) -> dict[str, float | int]:
-    """Fail old local image tasks that never received a provider task id."""
+    """Recover durable native image IDs before failing unsubmitted local orphans."""
     from bot.config import config
+    from bot.services.neironych_nano_banana_provider import (
+        NeironychNanoBanana3Provider,
+        NeironychNanoBananaProvider,
+    )
 
+    native_providers = {
+        "banana_2": NeironychNanoBananaProvider,
+        "banana_3": NeironychNanoBanana3Provider,
+    }
     cutoff_modifier = f"-{max(60, int(max_age_seconds))} seconds"
     refunded_credits = 0.0
     failed_count = 0
@@ -4753,18 +4761,55 @@ async def cleanup_stale_local_generation_tasks(
         db.row_factory = db_backend.Row
         cursor = await db.execute(
             """
-            SELECT id, user_id, telegram_id, task_id, COALESCE(cost, 0) AS cost
+            SELECT id, user_id, telegram_id, task_id, COALESCE(cost, 0) AS cost,
+                   model, request_data
             FROM generation_tasks
             WHERE status = 'pending'
               AND type = 'image'
               AND task_id LIKE ?
               AND datetime(created_at) < datetime('now', ?)
+            ORDER BY id
             """,
             ('img_%', cutoff_modifier),
         )
         rows = await cursor.fetchall()
 
         for row in rows:
+            provider = native_providers.get(row["model"])
+            observed_metadata = row["request_data"]
+            metadata = _parse_json_dict(observed_metadata)
+            local_id = row["task_id"]
+            aliases = metadata.get("task_id_aliases")
+            if provider is not None and metadata.get("provider") == "neironych":
+                native_id = provider.task_id(local_id)
+                if (
+                    not metadata.get("refund_claimed")
+                    and metadata.get("refund_state") != "refunded"
+                    and metadata.get("provider_model") == provider.model
+                    and metadata.get("provider_task_id") == native_id
+                    and isinstance(aliases, list)
+                    and local_id in aliases and native_id in aliases
+                ):
+                    # The normal submit path committed this exact UUID before POST.
+                    # It might have charged upstream; recover by polling the original
+                    # ID rather than treating a process crash as an unsubmitted task.
+                    rebound = await db.execute(
+                        """
+                        UPDATE generation_tasks SET task_id=?, updated_at=CURRENT_TIMESTAMP
+                        WHERE id=? AND user_id=? AND task_id=? AND status='pending'
+                          AND COALESCE(request_data,'')=COALESCE(?,'')
+                          AND NOT EXISTS (SELECT 1 FROM generation_tasks WHERE task_id=?)
+                        """,
+                        (native_id, int(row["id"]), int(row["user_id"]), local_id,
+                         observed_metadata, native_id),
+                    )
+                    if rebound.rowcount == 1:
+                        logger.info("Recovered native image intent: task=%s", native_id)
+                else:
+                    logger.warning("Native image intent requires reconciliation: local_task=%s", local_id)
+                # Invalid binding evidence, a collision or concurrent mutation must
+                # not refund an ambiguous submission. Never poll somebody else's ID.
+                continue
             result = await db.execute(
                 """
                 UPDATE generation_tasks
@@ -4772,9 +4817,10 @@ async def cleanup_stale_local_generation_tasks(
                     result_url = NULL,
                     completed_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND status = 'pending'
+                WHERE id = ? AND user_id = ? AND task_id = ? AND status = 'pending'
+                  AND COALESCE(request_data,'')=COALESCE(?,'')
                 """,
-                (int(row["id"]),),
+                (int(row["id"]), int(row["user_id"]), local_id, observed_metadata),
             )
             if result.rowcount <= 0:
                 continue

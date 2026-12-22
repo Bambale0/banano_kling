@@ -239,26 +239,39 @@ def _now():
     return int(time.time())
 
 
-async def _claim(operation, row, *, can_post):
+async def _claim(operation, row):
     now = _now()
     lease = now + 2 * _int_setting("NEIRONYCH_HAPPYWAN_HTTP_TIMEOUT_SECONDS", 25, 5, 120) + 10
     async with db_backend.connect() as db:
-        changed = await db.execute("""UPDATE happywan_native_operations SET attempts=attempts+?,
+        changed = await db.execute("""UPDATE happywan_native_operations SET
             state='uncertain',next_attempt_epoch=?,updated_at=CURRENT_TIMESTAMP
             WHERE operation_id=? AND request_id IS NULL AND state IN ('ready','uncertain')
             AND attempts=? AND next_attempt_epoch<=?""",
-            (int(can_post), lease, operation, row["attempts"], now))
+            (lease, operation, row["attempts"], now))
+        await db.commit()
+        return lease if changed.rowcount == 1 else None
+
+
+async def _begin_post(operation, attempt, lease):
+    """Consume a paid attempt only when the worker still owns its claim."""
+    async with db_backend.connect() as db:
+        changed = await db.execute("""UPDATE happywan_native_operations SET attempts=attempts+1,
+            updated_at=CURRENT_TIMESTAMP WHERE operation_id=? AND attempts=?
+            AND request_id IS NULL AND state='uncertain'
+            AND next_attempt_epoch=? AND next_attempt_epoch>?""",
+            (operation, attempt, lease, _now()))
         await db.commit()
         return changed.rowcount == 1
 
 
-async def _save_attempt(operation, attempt, *, receipt=None, state="uncertain", status=None, delay=0):
+async def _save_attempt(operation, attempt, lease, *, receipt=None, state="uncertain", status=None, delay=0):
     async with db_backend.connect() as db:
-        await db.execute("""UPDATE happywan_native_operations SET request_id=COALESCE(?,request_id),
+        changed = await db.execute("""UPDATE happywan_native_operations SET request_id=COALESCE(?,request_id),
             state=?,last_http=?,next_attempt_epoch=?,updated_at=CURRENT_TIMESTAMP
-            WHERE operation_id=? AND attempts=? AND request_id IS NULL""",
-            (receipt, state, status, _now() + delay, operation, attempt))
+            WHERE operation_id=? AND attempts=? AND request_id IS NULL AND next_attempt_epoch=?""",
+            (receipt, state, status, _now() + delay, operation, attempt, lease))
         await db.commit()
+        return changed.rowcount == 1
 
 
 async def _lookup_receipt(row, key):
@@ -288,26 +301,35 @@ async def advance(operation):
         return "rejected"
     maximum = _int_setting("NEIRONYCH_HAPPYWAN_SUBMIT_ATTEMPTS", 3, 1, 8)
     can_post = row["attempts"] < maximum
-    if not await _claim(operation, row, can_post=can_post):
+    lease = await _claim(operation, row)
+    if lease is None:
         return "uncertain"
-    attempt = row["attempts"] + int(can_post)
+    attempt = row["attempts"]
     key = operation[len(PREFIX):]
     posting = False
     try:
-        if row["attempts"]:
+        if attempt:
             receipt = await _lookup_receipt(row, key)
             if receipt:
-                await _save_attempt(operation, attempt, receipt=receipt, state="accepted", status=200)
-                logger.info("happywan_native_recovered operation=%s request_id=%s", operation, receipt)
-                return "accepted"
+                saved = await _save_attempt(operation, attempt, lease, receipt=receipt, state="accepted", status=200)
+                if saved:
+                    logger.info("happywan_native_recovered operation=%s request_id=%s", operation, receipt)
+                    return "accepted"
+                return "uncertain"
         if not can_post:
-            await _save_attempt(operation, attempt, delay=300)
+            await _save_attempt(operation, attempt, lease, delay=300)
             logger.warning("happywan_native_receipt_unconfirmed operation=%s attempts=%s", operation, attempt)
             return "uncertain"
         from bot.services.happywan_repeat_choices import all_choices_still_published
         if not await all_choices_still_published({tuple(choice) for choice in json.loads(row["choices"])}):
-            await _save_attempt(operation, attempt, state="rejected" if attempt == 1 else "uncertain", delay=300)
-            return "rejected" if attempt == 1 else "uncertain"
+            state = "rejected" if attempt == 0 else "uncertain"
+            saved = await _save_attempt(operation, attempt, lease, state=state, delay=300)
+            return state if saved else "uncertain"
+        # GET errors and permission checks are not paid attempts. Recheck the
+        # exact lease just before POST: a slow lookup may have been superseded.
+        if not await _begin_post(operation, attempt, lease):
+            return "uncertain"
+        attempt += 1
         posting = True
         status, response = await _request_json("POST", row["origin"], "/v1/videos/generations",
                                                key=key, body=row["payload"].encode("utf-8"))
@@ -315,16 +337,19 @@ async def advance(operation):
         if (status != 202 or not isinstance(receipt, str) or not RECEIPT.fullmatch(receipt)
                 or response.get("client_request_id", key) != key):
             raise APIError(status)
-        await _save_attempt(operation, attempt, receipt=receipt, state="accepted", status=status)
-        logger.info("happywan_native_accepted operation=%s request_id=%s", operation, receipt)
-        return "accepted"
+        saved = await _save_attempt(operation, attempt, lease, receipt=receipt, state="accepted", status=status)
+        if saved:
+            logger.info("happywan_native_accepted operation=%s request_id=%s", operation, receipt)
+            return "accepted"
+        return "uncertain"
     except (APIError, aiohttp.ClientError, TimeoutError) as exc:
         status = exc.status if isinstance(exc, APIError) else None
         definite = posting and attempt == 1 and status in {400, 401, 402, 403, 404, 422}
-        delay = max(2 ** attempt if can_post else 300, exc.retry_after if isinstance(exc, APIError) else 0)
-        await _save_attempt(operation, attempt, state="rejected" if definite else "uncertain", status=status, delay=delay)
+        delay = max(2 ** max(1, attempt) if can_post else 300, exc.retry_after if isinstance(exc, APIError) else 0)
+        saved = await _save_attempt(operation, attempt, lease, state="rejected" if definite else "uncertain",
+                                    status=status, delay=delay)
         logger.warning("happywan_native_submit operation=%s attempt=%s http=%s definite=%s", operation, attempt, status, definite)
-        return "rejected" if definite else "uncertain"
+        return "rejected" if definite and saved else "uncertain"
 
 
 async def submission_result(operation):

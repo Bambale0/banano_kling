@@ -95,7 +95,7 @@ class RenderGridClient:
             "Content-Type": "application/json",
         }
         if idempotency_key:
-            headers["Idempotency-Key"] = idempotency_key
+            headers["X-Idempotency-Key"] = idempotency_key
         return headers
 
     @staticmethod
