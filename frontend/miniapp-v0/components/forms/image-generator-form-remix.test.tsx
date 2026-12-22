@@ -49,7 +49,7 @@ describe('ImageGeneratorForm feed remix', () => {
     const face = { id: 'face', name: 'Моё фото', type: 'image' as const,
       url: 'https://neuromixbot.com/uploads/refs/image/123/own.jpg', size: 1 }
     render(<ImageGeneratorForm models={models} onSubmit={onSubmit} savedReferences={[face]}
-      promptPreset={{ ...remixPreset, initialReferences: [face], repeatUserFields: [{
+      promptPreset={{ ...remixPreset, imageRepeatSourceSlotCount: 0, initialReferences: [face], repeatUserFields: [{
         key: 'car', label: 'Машина', type: 'text',
         image_choices: [{ id: 'car', label: 'Чёрная машина', image_url: 'https://catalog.test/car.jpg' }],
       }] }} isSubmitting={false} credits={100} />)
@@ -58,6 +58,8 @@ describe('ImageGeneratorForm feed remix', () => {
     expect(launch).toBeDisabled()
     expect(screen.getByTestId('upload-area')).toHaveAttribute('data-required', 'true')
     expect(screen.getByText('Своё фото обязательно')).toBeInTheDocument()
+    expect(screen.getByText('Добавьте одно своё фото')).toBeVisible()
+    expect(screen.getByText('Обязательно', { exact: true })).toBeVisible()
     fireEvent.click(launch)
     expect(onSubmit).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Моё фото' }))
@@ -196,5 +198,21 @@ describe.each(['banana_3', 'nano-banana-3'])('hidden model links (%s)', (model) 
     expect(screen.queryByRole('button', { name: /Повторить образ/i })).not.toBeInTheDocument()
     expect(screen.getByRole('textbox')).toHaveValue('')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+})
+
+describe('photo repeat upload guidance', () => {
+  it.each([
+    [{ imageRepeatSourceSlotCount: 0 }, 'Загружать фото не нужно'],
+    [{ imageRepeatReferencePermission: 'no_references' as const }, 'Загружать фото не нужно'],
+    [{ imageRepeatSourceSlotCount: 1 }, 'Добавьте одно своё фото'],
+    [{ imageRepeatSourceSlotCount: 2 }, 'Добавьте свои фото: 2'],
+    [{ imageRepeatReferencePermission: 'not_granted' as const }, 'Проверьте поля ниже'],
+    [{}, 'Проверьте поля ниже'],
+  ])('does not infer upload requirements or permissions from missing metadata (%j)', (metadata, copy) => {
+    render(<ImageGeneratorForm models={models} onSubmit={jest.fn()}
+      promptPreset={{ ...remixPreset, ...metadata }} isSubmitting={false} credits={100} />)
+    expect(screen.getByText(copy)).toBeVisible()
+    expect(screen.queryByDisplayValue(remixPreset.prompt)).not.toBeInTheDocument()
   })
 })

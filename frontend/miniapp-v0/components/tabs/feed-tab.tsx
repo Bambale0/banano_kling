@@ -499,6 +499,7 @@ export function FeedTab() {
       repeatUserFields: item.repeat_user_fields,
       promptHidden: false,
       imageRepeatSourceSlotCount: item.image_repeat_source_slot_count,
+      imageRepeatReferencePermission: item.reference_permission,
     })
     setActiveTab(1)
   }

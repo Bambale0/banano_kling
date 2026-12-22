@@ -108,7 +108,9 @@ export function RepeatPersonalizationFields({
       <legend className="sr-only">Персонализация</legend>
       {fields.map((field) => (
         <div key={field.key} className="block space-y-1.5 text-sm text-foreground">
-          <span>{field.label}{field.required !== false ? ' *' : ''}</span>
+          <span>{field.label}<span className="ml-1.5 text-xs text-muted-foreground">
+            {field.required !== false || field.image_choices?.length ? 'Обязательно' : 'Необязательно'}
+          </span></span>
           {field.image_choices?.length ? <ImageChoices key={JSON.stringify(field)} field={field}
             value={values[field.key] || ''} onChange={value => changeValue(field.key, value)} /> : field.choices?.length ? (
             <span className="flex flex-wrap gap-2" role="group" aria-label={field.label}>
