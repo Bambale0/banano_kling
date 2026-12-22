@@ -1537,7 +1537,7 @@ export function VideoGeneratorForm({
             Видеореференсы: {confirmedVideoQuote.source_video_seconds} с + генерация: {confirmedVideoQuote.output_seconds} с = {confirmedVideoQuote.billable_seconds} с. К оплате: {confirmedVideoQuote.cost}🍌.
           </p>
         ) : null}
-        {videoQuoteError ? <p role="alert" className="text-xs text-destructive">{videoQuoteError}</p> : null}
+        {videoQuoteError && !repeatError ? <p role="alert" className="text-xs text-destructive">{videoQuoteError}</p> : null}
         {priceAvailable && !canAfford && (
           <div className="flex items-center gap-2 p-3 rounded-xl bg-destructive/10 border border-destructive/30">
             <AlertCircle className="w-4 h-4 text-destructive flex-shrink-0" />

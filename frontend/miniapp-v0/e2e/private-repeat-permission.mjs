@@ -21,6 +21,7 @@ const task = {
   prompt: 'Private repeat E2E portrait', prompt_preview: 'Private repeat E2E portrait',
   cost: 1, publication_reference_images: ['https://example.test/face.png', 'https://example.test/outfit.png'],
   publication_reference_image_indices: [1, 4],
+  default_repeat_reference_selection: { images: [1, 4] },
 }
 const bootstrap = {
   ok: true, telegram_id: 424242, first_name: 'E2E', last_name: 'Owner',
@@ -43,7 +44,7 @@ try {
     if (Date.now() >= deadline) throw new Error('Static export server did not start')
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
   for (const width of [320, 375, 390, 430]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     const page = await context.newPage()
@@ -107,29 +108,32 @@ try {
 
     await page.goto(baseUrl)
     await page.waitForLoadState('networkidle')
+    const balance = page.getByRole('button', { name: /^Баланс:/ })
+    await balance.getByText('Баланс', { exact: true }).waitFor()
+    const balanceBounds = await balance.boundingBox()
+    assert.ok(balanceBounds && balanceBounds.height >= 44 && balanceBounds.x >= 0 && balanceBounds.x + balanceBounds.width <= width + 1)
     await page.getByRole('button', { name: 'Студия', exact: true }).click()
     await page.getByRole('button', { name: /Private repeat E2E portrait/ }).click()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    const selection = page.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' })
-    assert.equal(await selection.getAttribute('aria-checked'), 'false')
-    await selection.click()
-    assert.equal(await selection.getAttribute('aria-checked'), 'true')
-    const group = page.getByRole('group', { name: 'Референсы для повторов' })
-    // Exercise both real refresh paths while the author has an unsaved draft.
-    // A changed balance confirms React applied the fresh bootstrap snapshot.
+    const obsolete = page.getByRole('group', { name: 'Референсы для повторов' })
+    const editor = page.getByRole('heading', { name: 'Что показать в публикации' })
+    assert.equal(await obsolete.count(), 0)
+    assert.equal(await page.getByRole('checkbox', { name: /для повторов/ }).count(), 0)
+    // Keep an ordinary visibility draft across the exact focus and timer refresh paths.
+    await page.getByRole('button', { name: 'Описание', exact: true }).click()
     for (const refresh of ['focus', 'timer']) {
-      const refreshed = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.status() === 200)
+      const refreshed = page.waitForResponse(response => response.url().endsWith('/bootstrap') && response.status() === 200)
       if (refresh === 'focus') await page.evaluate(() => window.dispatchEvent(new Event('focus')))
       else await page.clock.fastForward(30_000)
       const freshBootstrap = await (await refreshed).json()
       await page.getByText(String(freshBootstrap.credits), { exact: true }).waitFor({ state: 'attached' })
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      assert.equal(await group.count(), 1, `${refresh} refresh must not close the publication editor at ${width}px`)
-      assert.equal(await selection.getAttribute('aria-checked'), 'true', `${refresh} refresh must preserve explicit consent at ${width}px`)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.equal(await editor.count(), 1, `${refresh} refresh must not close publication editor at ${width}px`)
+      assert.equal(await obsolete.count(), 0)
     }
-    await group.scrollIntoViewIfNeeded()
-    const bounds = await group.boundingBox()
-    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1, `Permission group overflows width ${width}`)
+    await editor.scrollIntoViewIfNeeded()
+    const bounds = await editor.boundingBox()
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
     if (width === 390) {
       mkdirSync('test-results', { recursive: true })
@@ -139,33 +143,31 @@ try {
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).waitFor()
     assert.equal(requests.length, 1)
     assert.equal(requests[0].references_visible, false)
-    assert.deepEqual(requests[0].repeat_reference_image_indices, [4])
+    assert.equal(requests[0].prompt_visible, true)
+    assert.deepEqual(requests[0].repeat_reference_image_indices, [1, 4])
     assert.deepEqual(requests[0].reference_image_indices, [1, 4])
 
+    // An existing stored grant is preserved, independently of display.
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    assert.equal(await selection.getAttribute('aria-checked'), 'true')
-    await page.getByRole('button', { name: 'Снять выбор', exact: true }).click()
+    assert.equal(await obsolete.count(), 0)
     await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
-    await page.getByRole('group', { name: 'Референсы для повторов' }).waitFor({ state: 'hidden' })
+    await editor.waitFor({ state: 'hidden' })
     assert.equal(requests.length, 2)
-    assert.deepEqual(requests[1].repeat_reference_image_indices, [])
+    assert.deepEqual(requests[1].repeat_reference_image_indices, [1, 4])
     assert.equal(requests[1].references_visible, false)
-    await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    await page.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).click()
-    await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
-    await group.waitFor({ state: 'hidden' })
-    assert.deepEqual(requests[2].repeat_reference_image_indices, [1])
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
     await page.getByRole('button', { name: 'Убрать публикацию', exact: true }).click()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).waitFor()
+    assert.deepEqual(ownerTask.feed_repeat_reference_selection, { images: [] })
+    // Republishing is an explicit new publish with server-proposed available slots.
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    assert.equal(await page.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked'), 'false')
+    assert.equal(await obsolete.count(), 0)
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).first().click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).waitFor()
-    assert.equal(requests.length, 4)
-    assert.deepEqual(requests[3].repeat_reference_image_indices, [])
+    assert.equal(requests.length, 3)
+    assert.deepEqual(requests[2].repeat_reference_image_indices, [1, 4])
     assert.deepEqual(errors, [], `Browser errors at width ${width}`)
-    console.log(`PASS ${width}px: off by default, focus/timer refresh preserves draft, explicit source-index grant, independent hidden display, saved consent restoration, empty-selection revoke, unpublish/re-publish clears consent, no overflow or page errors`)
+    console.log(`PASS ${width}px: no obsolete controls, focus/timer refresh preserves draft, validated source indices, independent display, preserved saved grant, withdrawal/republication, no overflow or page errors`)
     await context.close()
   }
 } finally {

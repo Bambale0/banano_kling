@@ -33,7 +33,8 @@ const card = { id: 777, task_id: 'synthetic-video', model: 'seedance_2_5', gen_t
 const task = { task_id: 'owner-video', type: 'video', model: 'seedance_2_5', model_label: 'Seedance 2.5', aspect_ratio: '16:9', duration: 5,
   status: 'completed', result_url: card.result_url, prompt: 'Synthetic owner video', prompt_preview: 'Synthetic owner video', cost: 5,
   created_at: card.created_at, publication_reference_images: ['https://example.test/owner-photo.jpg'], publication_reference_image_indices: [2],
-  publication_reference_videos: ['https://example.test/owner-video.mp4'], publication_reference_video_indices: [5] }
+  publication_reference_videos: ['https://example.test/owner-video.mp4'], publication_reference_video_indices: [5],
+  default_repeat_reference_selection: { images: [2], videos: [5] } }
 const bootstrap = { ok: true, telegram_id: 424242, first_name: 'E2E', last_name: 'Owner', telegram_username: 'e2e_owner', photo_url: '',
   referral_code: 'E2EOWNER', profile_link: '', referral_link: '', channel_url: '', prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0,
   bot_username: 'test_bot', credits: 125, is_admin: false, mini_app_url: baseUrl, actions: [], payment_packages: [
@@ -143,7 +144,7 @@ try {
             response = generationPending
               ? { ok: false, code: 'video_status_pending', task_id: 'video_repeat_receipt_browser', error: 'Видео принято провайдером. Ожидаем подтверждения.' }
               : { ok: false, code: 'repeat_permission_changed',
-                  error: 'Разрешения автора изменились. Откройте публикацию заново.' }
+                  error: 'Повтор недоступен. Откройте публикацию заново.' }
           }
         } else if (/generate|repeat|remix|start/.test(url.pathname)) throw new Error('Unexpected generation request: ' + url.pathname)
         return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(response) })
@@ -157,36 +158,32 @@ try {
     await page.getByRole('button', { name: 'Студия', exact: true }).click()
     await page.getByRole('button', { name: /Synthetic owner video/ }).click()
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    const imageConsent = page.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' })
-    const videoConsent = page.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' })
-    assert.equal(await videoConsent.getAttribute('aria-checked'), 'false')
-    await imageConsent.click(); await videoConsent.click()
+    const obsolete = page.getByRole('group', { name: 'Референсы для повторов' })
+    const editor = page.getByRole('heading', { name: 'Что показать в публикации' })
+    assert.equal(await obsolete.count(), 0)
     const refreshed = page.waitForResponse(response => response.url().endsWith('/bootstrap'))
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await refreshed
-    assert.equal(await videoConsent.getAttribute('aria-checked'), 'true')
+    assert.equal(await editor.count(), 1)
+    assert.equal(await obsolete.count(), 0)
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).first().click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).waitFor()
     assert.equal(publications[0].references_visible, false)
     assert.deepEqual(publications[0].repeat_reference_image_indices, [2])
     assert.deepEqual(publications[0].repeat_reference_video_indices, [5])
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    await page.getByRole('button', { name: 'Снять выбор', exact: true }).click()
+    assert.equal(await obsolete.count(), 0)
     await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
-    await page.getByRole('group', { name: 'Референсы для повторов' }).waitFor({ state: 'hidden' })
-    assert.deepEqual(publications[1].repeat_reference_image_indices, [])
-    assert.deepEqual(publications[1].repeat_reference_video_indices, [])
+    await editor.waitFor({ state: 'hidden' })
+    assert.deepEqual(publications[1].repeat_reference_image_indices, [2])
+    assert.deepEqual(publications[1].repeat_reference_video_indices, [5])
 
-    // Full withdrawal uses the scoped publication route; a failure preserves grants.
-    await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    await imageConsent.click(); await videoConsent.click()
-    await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
-    await page.getByRole('group', { name: 'Референсы для повторов' }).waitFor({ state: 'hidden' })
+    // Full withdrawal uses the scoped route; failure preserves saved grants.
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
     await page.getByRole('button', { name: 'Убрать публикацию', exact: true }).click()
     await page.getByText('Не удалось убрать публикацию', { exact: true }).waitFor()
     assert.equal(await page.getByText('Synthetic withdrawal unavailable', { exact: true }).count(), 0)
-    assert.equal(await videoConsent.getAttribute('aria-checked'), 'true')
+    assert.equal(await editor.count(), 1)
     assert.equal(currentTask.is_profile_visible, true)
     assert.deepEqual(currentTask.feed_repeat_reference_selection, { images: [2], videos: [5] })
     withdrawalAllowed = true
@@ -197,8 +194,7 @@ try {
     assert.deepEqual(currentTask.feed_repeat_reference_selection, { images: [], videos: [] })
     assert.equal(await page.evaluate(() => sessionStorage.getItem('banano:pending-publication')), null)
     await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
-    assert.equal(await imageConsent.getAttribute('aria-checked'), 'false')
-    assert.equal(await videoConsent.getAttribute('aria-checked'), 'false')
+    assert.equal(await obsolete.count(), 0)
 
     await page.evaluate(() => sessionStorage.clear())
     // Every consumer entry point receives the same URL-free contract.
@@ -261,8 +257,8 @@ try {
 
     credits = 7
     await page.goto(baseUrl + '?startapp=remix_777')
-    await page.getByRole('group', { name: 'Референсы повтора', exact: true }).waitFor()
-    assert.equal(await page.getByRole('group', { name: 'Референсы повтора', exact: true }).locator('input[type=file]').count(), 0)
+    await page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ }).waitFor()
+    assert.equal(await page.getByRole('group', { name: 'Референсы повтора', exact: true }).count(), 0)
     const beforeInsufficient = generations.length
     const fixedLaunch = page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ })
     assert.equal(await fixedLaunch.isEnabled(), true)
@@ -373,7 +369,8 @@ try {
     const beforeRetained = generations.length
     await page.goto(baseUrl + '?startapp=remix_779')
     const historicalLaunch = page.getByRole('button', { name: /Рассчитать точную стоимость|Подтвердить цену и запустить|Запустить видео/ })
-    await page.getByText('Сохранено автором: 2', { exact: true }).waitFor()
+    await page.getByRole('group', { name: 'Фото 1', exact: true }).waitFor()
+    assert.equal(await page.getByText('Сохранено автором: 2', { exact: true }).count(), 0)
     assert.equal(await page.getByRole('group', { name: /^Фото [1-4]$/ }).count(), 2)
     assert.equal(await historicalLaunch.isDisabled(), true)
     await page.getByRole('group', { name: 'Фото 1', exact: true }).getByRole('button', { name: 'first.jpg', exact: true }).click()

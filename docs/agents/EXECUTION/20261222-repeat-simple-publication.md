@@ -28,3 +28,12 @@ statuses.
   replacement slots, and existing chain/payout safeguards.
 - Deployment must use protected tanyapi CI; current #901 has failed
   image publication and #902 is queued. Do not start competing deploys.
+
+CI follow-up: #903 revealed I001 import sorting, stale positive assertions
+for removed copy, and parse5 CVE-2026-133245 in test dependencies. Pin upstream
+patched parse5 8.1.1 (official release), regenerate lock without audit bypass.
+Clean npm ci, audit 0 high/critical (19 existing moderate); 77 focused UI
+tests after dependency install, later 24 changed form/header tests passed.
+New user request: replace header's banana-only icon with visible «Баланс»
+and number, keep the same existing top-up and Stars action. Test first red
+then green, 0/125/100000 values and original click handlers; 44px touch target.
