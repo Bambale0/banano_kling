@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from datetime import UTC, datetime
@@ -16,6 +17,14 @@ class KieReadUnavailable(RuntimeError):
 
     def __init__(self, status: int = 0):
         super().__init__("Status lookup temporarily unavailable")
+        self.status = status
+
+
+class KieReadInvalidJSON(ValueError):
+    """Malformed response without retaining the upstream body."""
+
+    def __init__(self, status: int):
+        super().__init__("Invalid lookup JSON")
         self.status = status
 
 
@@ -59,7 +68,10 @@ async def read_json_with_503_retry(
             if response.status != 503:
                 if reject_http_errors and response.status >= 400:
                     raise KieReadUnavailable(response.status)
-                data = await response.json(content_type=None)
+                try:
+                    data = await response.json(content_type=None)
+                except json.JSONDecodeError:
+                    raise KieReadInvalidJSON(response.status) from None
                 if not isinstance(data, dict):
                     raise ValueError("Invalid lookup response")
                 if str(data.get("code")) != "503":

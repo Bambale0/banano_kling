@@ -22,7 +22,11 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 
-from bot.services.kie_read_retry import KieReadUnavailable, read_json_with_503_retry
+from bot.services.kie_read_retry import (
+    KieReadInvalidJSON,
+    KieReadUnavailable,
+    read_json_with_503_retry,
+)
 from bot.utils.user_facing_errors import sanitize_provider_log_payload
 
 logger = logging.getLogger(__name__)
@@ -131,7 +135,10 @@ class KlingService:
                     session, url, params=params, headers=headers, timeout=15,
                 )
         except KieReadUnavailable as exc:
-            logger.warning("Kie.ai GET unavailable: status=%s", exc.status)
+            logger.error("Kie.ai GET HTTP error: status=%s", exc.status)
+            return None
+        except KieReadInvalidJSON as exc:
+            logger.error("Kie.ai GET invalid JSON: status=%s", exc.status)
             return None
         except Exception as exc:  # noqa: BLE001 - provider boundary returns sanitized failure
             logger.error("Kie.ai GET error: %s", sanitize_provider_log_payload(exc))

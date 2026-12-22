@@ -18,8 +18,15 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-async def refund_postgres_schema(isolated_database):
+async def refund_postgres_schema(isolated_database, monkeypatch):
+    from bot import postgres_aiosqlite, postgres_pool
+
     assert db_backend.is_postgres()
+    # Each isolated pytest case owns a fresh event loop; production owns one.
+    # Match the result-durability PG fixture. The real pool/DB remain in use.
+    monkeypatch.setattr(postgres_pool, "_POOL_LOCK", None)
+    monkeypatch.setattr(postgres_pool, "_PERFORMANCE_INDEXES_LOCK", None)
+    monkeypatch.setattr(postgres_aiosqlite, "_HELPERS_LOCK", None)
     async with runtime_postgres_schema():
         yield
 
