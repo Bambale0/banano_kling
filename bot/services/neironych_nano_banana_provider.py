@@ -6,12 +6,15 @@ import asyncio
 import logging
 import os
 import re
+import sqlite3
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
+
+import psycopg
 
 from bot.services.media_input_utils import image_sources_to_supported_image_urls
 from bot.services.neironych_nano_banana_admin_service import (
@@ -174,7 +177,7 @@ class NeironychNanoBananaProvider:
             # Refresh the caller's existing submission fence. A lost or expired
             # local intent must never authorize a further paid operation.
             await before_submit(task_id)
-        except Exception as exc:
+        except (RuntimeError, sqlite3.Error, psycopg.Error, OSError, ValueError, TypeError) as exc:
             logger.warning("neironych_nano 503 retry fence unavailable client_request_id=%s error_type=%s",
                            key, type(exc).__name__)
             return

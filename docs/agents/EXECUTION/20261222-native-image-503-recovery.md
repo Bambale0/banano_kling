@@ -14,3 +14,5 @@ The deployed Neironych `/docs` authentication/recovery contract explicitly docum
 - Release: dedicated PR to `tanyapi`; strict native squash auto-merge only, exact SHA CI/deploy/health and telemetry after release. Reversible by scoped revert.
 
 Final local verification: 59 tests for native 2.1 / 3 provider and admin lab, plus 43 product/web fence/watchdog regression tests (102 total). Ruff and `git diff --check` passed; existing pytest configuration warning only. `Bambale0/skills`, `Bambale0/claw` and `anthropics/skills` README guidance reviewed; no unrelated UI work.
+
+CI follow-up: the protected changed-line Ruff gate identified BLE001 at the recovery fence. Narrowed handling to actual SQLite/PostgreSQL storage, lost-intent, I/O and malformed-metadata failures; the original task remains queued without a second POST in each case. Added regressions for SQLite and PostgreSQL failures, timeout and invalid metadata. Verification: 106 focused tests passed, exact changed-line Ruff gate reports zero relevant diagnostics, and diff check passed.

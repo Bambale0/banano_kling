@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import AsyncMock, Mock
 
+import psycopg
 import pytest
 
 from bot.services.nano_banana_2_service import NanoBanana2Service
@@ -302,7 +304,7 @@ async def test_http_503_retry_never_refunds_or_falls_back_on_second_error(second
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("blocker", ["missing_intent", "retry_after", "fence_lost"])
+@pytest.mark.parametrize("blocker", ["missing_intent", "retry_after", "fence_lost", "sqlite_failure", "postgres_failure", "timeout", "invalid_metadata"])
 async def test_http_503_retry_defers_if_replay_cannot_be_authorized(blocker):
     provider = NeironychNanoBananaProvider()
     provider.api = AsyncMock()
@@ -312,12 +314,19 @@ async def test_http_503_retry_defers_if_replay_cannot_be_authorized(blocker):
     provider.api.generate.side_effect = NanoLabError("503", status=503, retry_after="30" if blocker == "retry_after" else "")
     provider.api.status.side_effect = NanoLabError("not found", status=404, definitive=True)
     intent = None if blocker == "missing_intent" else AsyncMock()
-    if blocker == "fence_lost":
-        intent.side_effect = [None, RuntimeError("intent missing")]
+    fence_errors = {
+        "fence_lost": RuntimeError("intent missing"),
+        "sqlite_failure": sqlite3.OperationalError("database unavailable"),
+        "postgres_failure": psycopg.OperationalError("commit failed"),
+        "timeout": TimeoutError("storage unavailable"),
+        "invalid_metadata": ValueError("metadata invalid"),
+    }
+    if blocker in fence_errors:
+        intent.side_effect = [None, fence_errors[blocker]]
     result = await provider.submit("Test", "1:1", "1K", [], local_task_id="retry", before_submit=intent)
     assert result["task_id"] == provider.task_id("retry")
     provider.api.generate.assert_awaited_once()
-    if blocker == "fence_lost":
+    if blocker in fence_errors:
         provider.api.status.assert_awaited_once()
     else:
         provider.api.status.assert_not_awaited()
