@@ -21,7 +21,7 @@ const newest = Array.from({ length: 8 }, (_, i) => makeTask(20 - i))
 const original = { ...makeTask(12), is_public_feed: true, is_profile_visible: true, publication_scope: 'feed',
   publication_reference_images: ['https://example.test/own-photo.jpg'], publication_reference_image_indices: [2],
   publication_reference_videos: ['https://example.test/own-video.mp4'], publication_reference_video_indices: [5],
-  feed_repeat_reference_selection: { images: [], videos: [] } }
+  feed_repeat_reference_selection: { images: [2], videos: [5] } }
 const bootstrap = { ok: true, telegram_id: 424242, first_name: 'Synthetic', last_name: 'Owner', telegram_username: 'e2e_owner', photo_url: '',
   referral_code: 'SYNTHETIC', profile_link: '', referral_link: '', channel_url: '', prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0,
   bot_username: 'synthetic_bot', credits: 125, is_admin: false, telegram_chat_available: true, actions: [], payment_packages: [],
@@ -35,12 +35,14 @@ try {
     if (Date.now() > deadline) throw new Error('Static export unavailable')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
   for (const width of [320, 390, 430]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     const page = await context.newPage(); page.setDefaultTimeout(12000)
     const errors = [], cursors = [], publications = []
-    let current = { ...original }, failNextPage = true
+    // Existing publications must preserve both retained and explicitly empty grants.
+    const expectedGrant = width === 390 ? { images: [], videos: [] } : original.feed_repeat_reference_selection
+    let current = { ...original, feed_repeat_reference_selection: expectedGrant }, failNextPage = true
     page.on('pageerror', error => errors.push(error.message))
     page.on('dialog', dialog => dialog.accept())
     await page.addInitScript(() => { window.Telegram = { WebApp: { initData: 'query_id=synthetic-history', ready() {}, expand() {}, onEvent() {}, offEvent() {} } } })
@@ -84,13 +86,14 @@ try {
     const older = page.getByRole('button', { name: /Older bot publication/ })
     await older.click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
-    await page.getByRole('checkbox', { name: 'Фото-референс 1 для повторов', exact: true }).click()
-    await page.getByRole('checkbox', { name: 'Видео-референс 1 для повторов', exact: true }).click()
+    await page.getByRole('heading', { name: 'Что показать в публикации' }).waitFor()
+    assert.equal(await page.getByRole('group', { name: 'Референсы для повторов' }).count(), 0)
+    assert.equal(await page.getByRole('checkbox', { name: /для повторов/ }).count(), 0)
     await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
     await page.waitForFunction(() => document.body.textContent.includes('Настройки публикации сохранены') || document.body.textContent.includes('Опубликовано'))
     assert.equal(publications.length, 1)
-    assert.deepEqual(publications[0].repeat_reference_image_indices, [2])
-    assert.deepEqual(publications[0].repeat_reference_video_indices, [5])
+    assert.deepEqual(publications[0].repeat_reference_image_indices, expectedGrant.images)
+    assert.deepEqual(publications[0].repeat_reference_video_indices, expectedGrant.videos)
     await page.getByRole('heading', { name: 'Детали задачи', exact: true }).locator('..').getByRole('button').click()
     await page.getByRole('button', { name: 'Загрузить ещё', exact: true }).click()
     await page.getByText('Owned video 2', { exact: true }).waitFor()
@@ -98,7 +101,7 @@ try {
     assert.equal(await page.getByText('Older bot publication', { exact: true }).count(), 1)
     assert.deepEqual(cursors, ['history-13', 'history-13', 'history-5'])
     assert.deepEqual(errors, [])
-    console.log(`PASS ${width}px: older bot publication beyond eight, retry, own photo/video reference settings, all history pages, no generation/payment calls`)
+    console.log(`PASS ${width}px: older bot publication beyond eight, retry, no obsolete reference controls, saved photo/video grant preserved, all history pages, no generation/payment calls`)
     await context.close()
   }
 } finally {
