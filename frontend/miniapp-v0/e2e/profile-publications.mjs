@@ -80,6 +80,15 @@ try {
       const card = document.querySelector('[aria-label="Повторов: 23"]')?.closest('article')
       const img = card?.querySelector('img')
       return Boolean(img?.complete && img.naturalWidth && getComputedStyle(img).opacity === '1')
+    }).catch(async error => {
+      // Preserve the actual painted-image assertion and distinguish a failed
+      // request from a decoded image stuck behind its loading placeholder.
+      console.error(device, await badge.evaluate(node => {
+        const image = node.closest('article')?.querySelector('img')
+        return { complete: image?.complete, width: image?.naturalWidth,
+          opacity: image && getComputedStyle(image).opacity }
+      }))
+      throw error
     })
     const painted = await badge.evaluate(node => {
       // elementsFromPoint ignores pointer-events:none. Enable hit-testing only
