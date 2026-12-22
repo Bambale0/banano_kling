@@ -95,7 +95,9 @@ export async function testHappyWanPhotoChoice(browser, origin, base) {
   await zoom.waitFor({state:'hidden'})
   await owner.getByRole('button',{name:'Фото 2',exact:true}).click()
   assert.equal(await owner.getByLabel('Фото для варианта Одежда').inputValue(),'1')
-  await owner.getByText('Файлы для передачи не выбраны',{exact:true}).waitFor()
+  assert.equal(await owner.getByText('Файлы для передачи не выбраны',{exact:true}).count(),0)
+  assert.equal(await owner.getByRole('group',{name:'Референсы для повторов'}).count(),0)
+  assert.equal(await owner.getByRole('checkbox',{name:/для повторов/}).count(),0)
   assert.equal(uploads,2)
   assert.deepEqual(publications,[])
   const page = await openActor('viewer')
@@ -109,6 +111,7 @@ export async function testHappyWanPhotoChoice(browser, origin, base) {
   assert.equal(publications.length,1)
   assert.equal(consents.length,1)
   assert.match(consents[0], /согласие на исходники/)
+  assert.match(consents[0], /Опубликованную работу смогут повторять другие пользователи/)
   const saved = publications[0]
   assert.deepEqual(saved.repeat_reference_image_indices,[])
   assert.deepEqual(saved.repeat_reference_video_indices,[])
