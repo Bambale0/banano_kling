@@ -453,3 +453,146 @@ async def test_recovery_worker_reads_postgres_mapping_values(monkeypatch):
     advance.assert_awaited_once_with(operation)
     bind.assert_awaited_once_with(task, operation)
     checked.assert_awaited_once_with(task, retry_seconds=12)
+
+
+@pytest.mark.asyncio
+async def test_ready_content_retries_only_interrupted_range(native, monkeypatch, tmp_path):
+    """A stalled response must not restart generation or the entire file."""
+    from unittest.mock import MagicMock
+    service, _ = native
+    operation = await service.register("test-range-retry", {"model": "happywan"})
+    submit = AsyncMock(return_value=(202, {"request_id": "range-content"}))
+    monkeypatch.setattr(service, "_request_json", submit)
+    assert await service.advance(operation) == "accepted"
+    payload = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 20
+    monkeypatch.setattr(service, "CONTENT_RANGE_BYTES", 16, raising=False)
+
+    def range_response(start, end, fail=False):
+        async def chunks(_):
+            yield payload[start:start+4]
+            if fail:
+                raise TimeoutError()
+            yield payload[start+4:end+1]
+
+        response = MagicMock(status=206, content_length=end-start+1,
+                             headers={"Content-Range": f"bytes {start}-{end}/{len(payload)}"})
+        response.content.iter_chunked.side_effect = chunks
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=response)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        return ctx
+
+    session = MagicMock()
+    session.get.side_effect = [
+        range_response(0, 15),
+        range_response(16, 31, fail=True),
+        range_response(16, 31),
+    ]
+    outer = MagicMock()
+    outer.__aenter__ = AsyncMock(return_value=session)
+    outer.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(service.aiohttp, "ClientSession", MagicMock(return_value=outer))
+    destination = tmp_path / "result.mp4"
+    assert await service.download_content(operation, destination, maximum=100) == str(destination)
+    assert destination.read_bytes() == payload
+    assert [c.kwargs["headers"]["Range"] for c in session.get.call_args_list] == [
+        "bytes=0-15", "bytes=16-31", "bytes=16-31"
+    ]
+    assert all(c.kwargs["allow_redirects"] is False for c in session.get.call_args_list)
+    assert all(c.args[0].endswith("/v1/videos/range-content/content") for c in session.get.call_args_list)
+    submit.assert_awaited_once()
+    assert not list(tmp_path.glob(".happywan-*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_response, expected_exception", [
+    ("wrong_start", "APIError"),
+    ("changed_length", "APIError"),
+    ("changed_etag", "APIError"),
+    ("full_after_partial", "APIError"),
+    ("oversized_total", "ValueError"),
+    ("truncated", "ClientPayloadError"),
+    ("unavailable", "APIError"),
+])
+async def test_range_failure_never_publishes_partial_file(native, monkeypatch, tmp_path,
+                                                          bad_response, expected_exception):
+    from unittest.mock import MagicMock
+    service, _ = native
+    operation = await service.register("test-range-bad", {"model": "happywan"})
+    submit = AsyncMock(return_value=(202, {"request_id": "range-content"}))
+    monkeypatch.setattr(service, "_request_json", submit)
+    assert await service.advance(operation) == "accepted"
+    monkeypatch.setattr(service, "CONTENT_RANGE_BYTES", 16)
+    monkeypatch.setattr(service.asyncio, "sleep", AsyncMock())
+    payload = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 20
+
+    def ctx(status, content_range, data, length=16, etag='"v1"'):
+        async def chunks(_):
+            yield data
+        headers = {"Content-Range": content_range, "ETag": etag}
+        response = MagicMock(status=status, headers=headers, content_length=length)
+        response.content.iter_chunked.side_effect = chunks
+        result = MagicMock()
+        result.__aenter__ = AsyncMock(return_value=response)
+        result.__aexit__ = AsyncMock(return_value=False)
+        return result
+
+    first = ctx(206, "bytes 0-15/32", payload[:16])
+    bad = {
+        "wrong_start": lambda: ctx(206, "bytes 0-15/32", payload[:16]),
+        "changed_length": lambda: ctx(206, "bytes 16-31/48", payload[16:]),
+        "changed_etag": lambda: ctx(206, "bytes 16-31/32", payload[16:], etag='"v2"'),
+        "full_after_partial": lambda: ctx(200, "", payload, length=32),
+        "oversized_total": lambda: ctx(206, "bytes 16-31/101", payload[16:]),
+        "truncated": lambda: ctx(206, "bytes 16-31/32", payload[16:20]),
+        "unavailable": lambda: ctx(503, "", b""),
+    }[bad_response]
+    session = MagicMock()
+    session.get.side_effect = [first, bad(), bad(), bad()]
+    outer = MagicMock()
+    outer.__aenter__ = AsyncMock(return_value=session)
+    outer.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(service.aiohttp, "ClientSession", MagicMock(return_value=outer))
+    destination = tmp_path / "result.mp4"
+    destination.write_bytes(b"existing")
+    expected = {"APIError": service.APIError, "ValueError": ValueError,
+                "ClientPayloadError": service.aiohttp.ClientPayloadError}[expected_exception]
+    with pytest.raises(expected):
+        await service.download_content(operation, destination, maximum=100)
+    assert destination.read_bytes() == b"existing"
+    assert not list(tmp_path.glob(".happywan-*"))
+    assert session.get.call_args_list[1].kwargs["headers"]["If-Range"] == '"v1"'
+    submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_content_total_deadline_removes_partial_file(native, monkeypatch, tmp_path):
+    import asyncio
+    from unittest.mock import MagicMock
+    service, _ = native
+    operation = await service.register("test-range-total-deadline", {"model": "happywan"})
+    submit = AsyncMock(return_value=(202, {"request_id": "range-content"}))
+    monkeypatch.setattr(service, "_request_json", submit)
+    assert await service.advance(operation) == "accepted"
+
+    async def stalled(_):
+        yield b"\x00\x00\x00\x18ftypmp42"
+        await asyncio.sleep(10)
+
+    response = MagicMock(status=206, content_length=32,
+                         headers={"Content-Range": "bytes 0-31/32"})
+    response.content.iter_chunked.side_effect = stalled
+    session = MagicMock()
+    session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+    session.get.return_value.__aexit__ = AsyncMock(return_value=False)
+    outer = MagicMock()
+    outer.__aenter__ = AsyncMock(return_value=session)
+    outer.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(service.aiohttp, "ClientSession", MagicMock(return_value=outer))
+    destination = tmp_path / "result.mp4"
+    with pytest.raises(TimeoutError):
+        await service.download_content(operation, destination, maximum=100, max_elapsed=0.05)
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".happywan-*"))
+    assert session.get.call_count == 1
+    submit.assert_awaited_once()

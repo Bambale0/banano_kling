@@ -1315,6 +1315,7 @@ class Wan3PrimeLifecycle:
 
     async def _settle_success(self, row: db_backend.Row, provider_data: dict[str, Any]) -> bool:
         from bot.services.wan3_prime_result_repair import reject_invalid_result
+        from bot.services.wan3_prime_storage_policy import positive_setting
 
         urls = _extract_result_urls(provider_data)
         if not urls:
@@ -1331,7 +1332,8 @@ class Wan3PrimeLifecycle:
             elif native.is_native_id(row["provider_task_id"]):
                 local_path = await native.download_content(row["provider_task_id"],
                     Path("static/uploads/wan3_prime/results") / (row["internal_task_id"] + ".mp4"),
-                    maximum=int(os.getenv("WAN3_RESULT_MAX_BYTES", str(250 * 1024 * 1024))))
+                    maximum=int(os.getenv("WAN3_RESULT_MAX_BYTES", str(250 * 1024 * 1024))),
+                    max_elapsed=positive_setting("WAN3_RESULT_DOWNLOAD_TIMEOUT_SECONDS", 180))
             else:
                 local_path = await downloader.download(urls[0], task_id=row["internal_task_id"])
         except Exception as exc:  # noqa: BLE001 - isolate transport/storage failures with durable outcome state
