@@ -1197,3 +1197,30 @@ async def test_explicit_video_edit_intent_reaches_fallback_without_changing_kie_
     assert body["duration"] == -1
     assert body["aspect_ratio"] == "adaptive"
     assert body["omni_reference_task_type"] == "edit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_status", [400, 402, 422, 429])
+async def test_neironych_503_then_rejection_does_not_switch_uncertain_generation(
+    monkeypatch, neironych_primary, later_status,
+):
+    from bot.services import seedance_provider_fallback as routing
+    from bot.services.kling_service import KlingService
+
+    create = AsyncMock(return_value={"task_id": "kie-secondary"})
+    monkeypatch.setattr(KlingService, "_kie_post", create)
+    neironych_primary.submit.side_effect = [
+        routing.NeironychAPIError("temporarily unavailable", status=503),
+        routing.NeironychAPIError("later rejection", status=later_status),
+    ]
+    result = await _submit_and_attach(primary_payload(), AsyncMock())
+    task_id = result["task_id"]
+    assert (await resolve_seedance_status(task_id, AsyncMock()))["state"] == "generating"
+    monkeypatch.setattr(routing.time, "time", lambda: 9999999999)
+    assert (await resolve_seedance_status(task_id, AsyncMock()))["state"] == "generating"
+    assert neironych_primary.submit.await_count == 2
+    assert neironych_primary.submit.call_args_list[0] == neironych_primary.submit.call_args_list[1]
+    create.assert_not_awaited()
+    route = await routing._load(task_id)
+    assert route["phase"] == "submitting"
+    assert await routing.has_unresolved_fallback(task_id)
