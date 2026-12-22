@@ -278,10 +278,9 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
         onChange={values => patch({ repeat_user_values: values })} />
     </fieldset> : null}
     {plan?.slots.map(slot => {
-      if (slot.binding === 'choice') return null
+      if (slot.binding !== 'upload') return null
       const label = slot.role === 'first_frame' ? 'Первый кадр' : slot.role === 'last_frame' ? 'Последний кадр'
         : slot.role === 'source_video' ? 'Исходное видео' : `${{ image: 'Фото', video: 'Видео', audio: 'Аудио', file: 'Файл', link: 'Ссылка' }[slot.kind]} ${slot.index + 1}`
-      if (slot.binding === 'fixed') return <p key={slot.key} className={CARD}>{label}: материал автора</p>
       if (slot.kind !== 'image' && slot.kind !== 'video' && slot.kind !== 'audio') return null
       const url = recipe.repeat_replacements?.[slot.key]
       return <MediaField {...mediaProps} key={slot.key} title={label} label={`Загрузить: ${label}`} prefix={label + ' '}

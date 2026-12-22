@@ -1,7 +1,6 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-import { ReferencePermissionBadge } from '@/components/reference-permission-badge'
 import { TaskDetailPanel } from '@/components/task-detail-panel'
 import { publishGeneration, unpublishGeneration } from '@/lib/api'
 import { useApp } from '@/lib/app-context'
@@ -104,405 +103,207 @@ describe('TaskDetailPanel private image-repeat permission', () => {
 
   afterEach(() => jest.restoreAllMocks())
 
-  it('lets a video owner privately authorize image and video references for repeats', async () => {
-    mockedPublish.mockResolvedValueOnce({
-      task_id: 'video-task',
-      publication_scope: 'feed',
-      feed_references_visible: false,
-      feed_interactions_enabled: true,
-    } as FeedItem)
-    useTask(videoTask())
+  it('publishes the recommended slots without a separate permission selector or copy', async () => {
+    useTask(imageTask({ default_repeat_reference_selection: { images: [1, 4] } } as Partial<TaskDetail>))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-
-    const repeatGroup = screen.getByRole('group', { name: 'Референсы для повторов' })
-    expect(repeatGroup.textContent).toContain('фото и видео')
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' }))
+    expect(screen.queryByRole('group', { name: 'Референсы для повторов' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Выбранные оригиналы/)).not.toBeInTheDocument()
     savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('video-task', expect.objectContaining({
-      referencesVisible: false,
-      repeatReferenceImageIndices: [2],
-      repeatReferenceVideoIndices: [5],
-    }))
-    expect(updateTask).toHaveBeenCalledWith('video-task', expect.objectContaining({
-      feed_repeat_reference_selection: { images: [2], videos: [5] },
-    }))
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      repeatReferenceImageIndices: [1, 4], referencesVisible: false,
+    })))
   })
 
-  it('removes revoked video consent during refresh and resets drafts on task navigation', () => {
-    const task = videoTask({ feed_repeat_reference_selection: { images: [2], videos: [5] } })
+
+  it('uses the owner-only photo and video defaults without exposing a selector', async () => {
+    useTask(videoTask({ default_repeat_reference_selection: { images: [2], videos: [5] } }))
+    render(<TaskDetailPanel />)
+    openPublicationEditor()
+    expect(screen.queryByRole('checkbox', { name: /для повторов/ })).not.toBeInTheDocument()
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('video-task', expect.objectContaining({
+      referencesVisible: false, repeatReferenceImageIndices: [2], repeatReferenceVideoIndices: [5],
+    })))
+  })
+
+  it('keeps the existing private selection unchanged when editing a publication', async () => {
+    useTask(imageTask({
+      is_public_feed: true, is_profile_visible: true,
+      feed_repeat_reference_selection: { images: [4] },
+      default_repeat_reference_selection: { images: [1, 4] },
+    }))
+    render(<TaskDetailPanel />)
+    openPublicationEditor()
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      referencesVisible: false, repeatReferenceImageIndices: [4],
+    })))
+  })
+
+  it('does not infer legacy consent from visible photos or widen saved permissions', async () => {
+    useTask(imageTask({ is_profile_visible: true, feed_references_visible: true,
+      feed_reference_selection: { images: [1, 4], videos: [] } }))
+    render(<TaskDetailPanel />)
+    openPublicationEditor()
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      referencesVisible: true, referenceImageIndices: [1, 4], repeatReferenceImageIndices: [],
+    })))
+  })
+
+  it('never shifts an unavailable source index to a different photo', async () => {
+    useTask(imageTask({ is_profile_visible: true, feed_repeat_reference_selection: { images: [0, 4] } }))
+    render(<TaskDetailPanel />)
+    openPublicationEditor()
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      repeatReferenceImageIndices: [4],
+    })))
+  })
+
+  it('respects grant revocation during refresh while the publication editor is open', async () => {
+    const task = imageTask({ is_profile_visible: true, feed_repeat_reference_selection: { images: [1, 4] } })
     useTask(task)
     const view = render(<TaskDetailPanel />)
     openPublicationEditor()
-    expect(screen.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' })).toHaveAttribute('aria-checked', 'true')
-    useTask({ ...task, feed_repeat_reference_selection: { images: [2], videos: [] } })
+    useTask({ ...task, feed_repeat_reference_selection: { images: [4] } })
     view.rerender(<TaskDetailPanel />)
-    expect(screen.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' })).toHaveAttribute('aria-checked', 'false')
-    useTask(videoTask({ task_id: 'another-video' }))
-    view.rerender(<TaskDetailPanel />)
-    openPublicationEditor()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' })).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' })).toHaveAttribute('aria-checked', 'false')
-  })
-
-  it('defaults legacy tasks to no repeat permission even when references are public', async () => {
-    useTask(imageTask({
-      feed_references_visible: true,
-      feed_reference_selection: { images: [1, 4], videos: [] },
-    }))
-    render(<TaskDetailPanel />)
-    openPublicationEditor()
-
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('false')
     savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      referencesVisible: true,
-      referenceImageIndices: [1, 4],
-      repeatReferenceImageIndices: [],
-    }))
-  })
-
-  it('allows private repeats with selected source indices while public reference display stays off', async () => {
-    render(<TaskDetailPanel />)
-    openPublicationEditor()
-
-    expect(screen.getByRole('heading', { name: 'Что показать в публикации' })).toBeTruthy()
-    expect(screen.getByRole('group', { name: 'Референсы для повторов' }).textContent).toContain('При повторе исходные файлы не показываются')
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }))
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      referencesVisible: false,
-      referenceImageIndices: [1, 4],
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
       repeatReferenceImageIndices: [4],
-    }))
-    expect(updateTask).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      feed_references_visible: false,
-      feed_repeat_reference_selection: { images: [4] },
-    }))
+    })))
   })
 
-  it('keeps public display and repeat source selections independent', async () => {
+  it('does not add newly arriving media to a draft or shift absent files', async () => {
+    useTask(imageTask({ default_repeat_reference_selection: { images: [1] },
+      publication_reference_images: ['https://example.test/face.jpg'], publication_reference_image_indices: [1] }))
+    const view = render(<TaskDetailPanel />)
+    openPublicationEditor()
+    useTask(imageTask({ default_repeat_reference_selection: { images: [1, 4] } }))
+    view.rerender(<TaskDetailPanel />)
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      repeatReferenceImageIndices: [1],
+    })))
+  })
+
+  it('keeps visibility and replacement permissions independent', async () => {
+    useTask(imageTask({ default_repeat_reference_selection: { images: [1, 4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
     fireEvent.click(screen.getByRole('button', { name: 'Рефы (2)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Исключить фото-референс 1' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
     savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      referencesVisible: true,
-      referenceImageIndices: [4],
-      repeatReferenceImageIndices: [1],
-    }))
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      referencesVisible: true, referenceImageIndices: [4], repeatReferenceImageIndices: [1, 4],
+    })))
   })
 
-  it('restores explicit owner consent and revokes it by saving an empty selection', async () => {
-    useTask(imageTask({
-      is_profile_visible: true,
-      feed_repeat_reference_selection: { images: [4] },
-      feed_reference_selection: { images: [1], videos: [] },
-    }))
-    render(<TaskDetailPanel />)
-    openPublicationEditor()
-
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: 'Снять выбор' }))
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      referenceImageIndices: [1],
-      repeatReferenceImageIndices: [],
-    }))
-    expect(updateTask).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      feed_repeat_reference_selection: { images: [] },
-    }))
-  })
-
-  it('never shifts an unavailable saved source index onto another reference', async () => {
-    useTask(imageTask({ feed_repeat_reference_selection: { images: [0, 4] } }))
-    render(<TaskDetailPanel />)
-    openPublicationEditor()
-
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      repeatReferenceImageIndices: [4],
-    }))
-  })
-
-  it('does not carry draft permission into another task or a reopened panel', () => {
-    const task = imageTask()
-    useTask(task)
-    const { rerender } = render(<TaskDetailPanel />)
-    openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-
-    useTask(task, false)
-    rerender(<TaskDetailPanel />)
-    useTask(task)
-    rerender(<TaskDetailPanel />)
-    expect(screen.queryByRole('group', { name: 'Референсы для повторов' })).toBeNull()
-    openPublicationEditor()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }))
-    useTask(imageTask({ task_id: 'another-image-task' }))
-    rerender(<TaskDetailPanel />)
-    openPublicationEditor()
-    expect(screen.getAllByRole('checkbox').every((checkbox) => checkbox.getAttribute('aria-checked') === 'false')).toBe(true)
-    expect(mockedPublish).not.toHaveBeenCalled()
-  })
-
-  it('does not publish or update consent after cancelled confirmation', () => {
+  it('does not publish after cancelled confirmation', () => {
     jest.spyOn(window, 'confirm').mockReturnValue(false)
+    useTask(imageTask({ default_repeat_reference_selection: { images: [1, 4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
     savePublication()
-
     expect(mockedPublish).not.toHaveBeenCalled()
     expect(updateTask).not.toHaveBeenCalled()
   })
 
-  it('preserves the draft after a failed save and allows retry without changing consent', async () => {
+  it('retains the effective selection after a failed save and retries once', async () => {
     mockedPublish.mockRejectedValueOnce(new Error('Network error'))
+    useTask(imageTask({ default_repeat_reference_selection: { images: [4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }))
     savePublication()
-
-    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }) as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0]).toBeEnabled())
     expect(updateTask).not.toHaveBeenCalled()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
     savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(2))
-    expect(mockedPublish).toHaveBeenNthCalledWith(2, 'image-task', expect.objectContaining({
+    await waitFor(() => expect(mockedPublish).toHaveBeenNthCalledWith(2, 'image-task', expect.objectContaining({
       repeatReferenceImageIndices: [4],
-    }))
+    })))
   })
 
-  it('locks repeat selection and prevents duplicate submissions while saving', async () => {
-    let resolvePublish: ((result: FeedItem) => void) | undefined
-    mockedPublish.mockImplementationOnce(() => new Promise((resolve) => { resolvePublish = resolve }))
+  it('prevents duplicate submissions while saving', async () => {
+    let finish: ((result: FeedItem) => void) | undefined
+    mockedPublish.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    useTask(imageTask({ default_repeat_reference_selection: { images: [4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
     savePublication()
-
-    expect((screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Снять выбор' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0]).toBeDisabled()
     savePublication()
     expect(mockedPublish).toHaveBeenCalledTimes(1)
-
-    resolvePublish?.({ publication_scope: 'feed' } as FeedItem)
+    finish?.({ publication_scope: 'feed' } as FeedItem)
     await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(1))
   })
 
-  it('shows an empty state and sends no implicit permission when references are unavailable', async () => {
-    useTask(imageTask({
-      publication_reference_images: [],
-      publication_reference_image_indices: [],
-      feed_repeat_reference_selection: { images: [4] },
-    }))
+  it('does not display status or implicitly select unavailable references', async () => {
+    useTask(imageTask({ publication_reference_images: [], publication_reference_image_indices: [],
+      default_repeat_reference_selection: { images: [4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-
-    expect(screen.getByText(/если работа создана без референсов/i)).toBeVisible()
-    expect(screen.getByText(/это не означает отказ автора/i)).toBeVisible()
-    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByText(/это не означает отказ автора/i)).not.toBeInTheDocument()
     savePublication()
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
       repeatReferenceImageIndices: [],
-    }))
+    })))
   })
 
-  it('does not treat legacy public video references as private repeat consent', async () => {
-    useTask(videoTask({
-      feed_references_visible: true,
-      feed_reference_selection: { images: [2], videos: [5] },
-    }))
+  it('clears saved grants on unpublish', async () => {
+    useTask(imageTask({ is_public_feed: true, feed_repeat_reference_selection: { images: [4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
-
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Видео-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    savePublication()
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('video-task', expect.objectContaining({
-      repeatReferenceImageIndices: [],
-      repeatReferenceVideoIndices: [],
-    }))
-  })
-
-  it('clears saved and draft consent on unpublish so republishing requires explicit reselection', async () => {
-    const publishedTask = imageTask({
-      is_public_feed: true,
-      is_profile_visible: true,
-      feed_repeat_reference_selection: { images: [4] },
-    })
-    useTask(publishedTask)
-    const { rerender } = render(<TaskDetailPanel />)
-    openPublicationEditor()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Убрать публикацию' }))
-
-    await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(1))
-    expect(updateTask).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      is_public_feed: false,
-      feed_repeat_reference_selection: { images: [] },
-    }))
-    useTask({ ...publishedTask, ...updateTask.mock.calls[0][1] })
-    rerender(<TaskDetailPanel />)
-    openPublicationEditor()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      repeatReferenceImageIndices: [],
-    }))
+    await waitFor(() => expect(updateTask).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      is_public_feed: false, feed_repeat_reference_selection: { images: [] },
+    })))
   })
 
-  it('keeps consent unchanged if unpublish fails', async () => {
+  it('does not mutate the existing grant if unpublish fails', async () => {
     mockedUnpublish.mockRejectedValueOnce(new Error('Network error'))
-    useTask(imageTask({
-      is_profile_visible: true,
-      feed_repeat_reference_selection: { images: [4] },
-    }))
+    useTask(imageTask({ is_profile_visible: true, feed_repeat_reference_selection: { images: [4] } }))
     render(<TaskDetailPanel />)
     openPublicationEditor()
     fireEvent.click(screen.getByRole('button', { name: 'Убрать публикацию' }))
-
-    await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }) as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Убрать публикацию' })).toBeEnabled())
     expect(updateTask).not.toHaveBeenCalled()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      repeatReferenceImageIndices: [4],
+    })))
   })
 
-  it('keeps the open draft across equivalent same-task polling snapshots', async () => {
-    const task = imageTask({
-      feed_reference_selection: { images: [1, 4], videos: [] },
-      feed_repeat_reference_selection: { images: [] },
-    })
+  it('resets defaults when switching tasks', async () => {
+    useTask(videoTask({ default_repeat_reference_selection: { images: [2], videos: [5] } }))
+    const view = render(<TaskDetailPanel />)
+    openPublicationEditor()
+    useTask(imageTask({ task_id: 'another-image', default_repeat_reference_selection: { images: [4] } }))
+    view.rerender(<TaskDetailPanel />)
+    openPublicationEditor()
+    savePublication()
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('another-image', expect.objectContaining({
+      repeatReferenceImageIndices: [4],
+    })))
+  })
+
+  it('keeps the other open editor fields across an equivalent refresh', async () => {
+    const task = imageTask({ default_repeat_reference_selection: { images: [4] } })
     useTask(task)
-    const { rerender } = render(<TaskDetailPanel />)
+    const view = render(<TaskDetailPanel />)
     openPublicationEditor()
     fireEvent.click(screen.getByRole('button', { name: 'Описание' }))
     fireEvent.click(screen.getByRole('button', { name: 'Рефы (2)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Исключить фото-референс 1' }))
     fireEvent.click(screen.getByRole('button', { name: 'Blur' }))
     fireEvent.click(screen.getByRole('button', { name: 'Только профиль' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }))
-
     useTask(JSON.parse(JSON.stringify(task)) as TaskDetail)
-    rerender(<TaskDetailPanel />)
-    expect(screen.getByRole('group', { name: 'Референсы для повторов' })).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
+    view.rerender(<TaskDetailPanel />)
     savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
-      promptVisible: true,
-      referencesVisible: true,
-      referenceImageIndices: [4],
-      repeatReferenceImageIndices: [4],
-      blurred: true,
-      publicationScope: 'profile',
-    }))
-  })
-
-  it('preserves explicit choices when more source details arrive and never preselects newly available refs', async () => {
-    useTask(imageTask({
-      publication_reference_images: ['https://example.test/face.jpg'],
-      publication_reference_image_indices: [1],
-    }))
-    const { rerender } = render(<TaskDetailPanel />)
-    openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-
-    useTask(imageTask())
-    rerender(<TaskDetailPanel />)
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [1] }))
-  })
-
-  it('publishes the retained slot for the full chain without a separate toggle', async () => {
-    useTask(imageTask())
-    render(<TaskDetailPanel />)
-    openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-    expect(screen.queryByRole('checkbox', { name: /Разрешить использовать оригиналы при повторах по цепочке/ })).not.toBeInTheDocument()
-    expect(screen.getByText(/используются во всей цепочке повторов/)).toBeVisible()
-    savePublication()
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith(
-      'image-task', expect.objectContaining({ repeatReferenceImageIndices: [1] }),
-    ))
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({
+      promptVisible: true, referencesVisible: true, referenceImageIndices: [4],
+      repeatReferenceImageIndices: [4], blurred: true, publicationScope: 'profile',
+    })))
     expect(mockedPublish.mock.calls[0][1]).not.toHaveProperty('allowDownstreamRepeat')
   })
-
-  it('drops unavailable selected refs from an open draft without closing it', async () => {
-    useTask(imageTask())
-    const { rerender } = render(<TaskDetailPanel />)
-    openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }))
-
-    useTask(imageTask({
-      publication_reference_images: ['https://example.test/outfit.jpg'],
-      publication_reference_image_indices: [4],
-    }))
-    rerender(<TaskDetailPanel />)
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [] }))
-  })
-
-  it('honors server-side revocation without losing other explicit draft choices', async () => {
-    useTask(imageTask({ feed_repeat_reference_selection: { images: [1] } }))
-    const { rerender } = render(<TaskDetailPanel />)
-    openPublicationEditor()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }))
-
-    useTask(imageTask({ feed_repeat_reference_selection: { images: [] } }))
-    rerender(<TaskDetailPanel />)
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' }).getAttribute('aria-checked')).toBe('true')
-    savePublication()
-
-    await waitFor(() => expect(mockedPublish).toHaveBeenCalledTimes(1))
-    expect(mockedPublish).toHaveBeenCalledWith('image-task', expect.objectContaining({ repeatReferenceImageIndices: [4] }))
-  })
-})
-
-it.each([
-  ['no_references', 'Промпт без референсов', /загружать файлы не нужно/i],
-  ['replaceable', 'Нужны свои референсы', /загрузите свои файлы/i],
-  ['not_granted', 'Статус неизвестен', /обновите публикацию/i],
-  ['granted', 'Оригиналы в повторе', /используются оригиналы, выбранные/i],
-  ['unavailable', 'Статус неизвестен', /не удалось проверить статус референсов/i],
-] as const)('shows readable %s on compact and full cards', (status, compact, full) => {
-  const { rerender } = render(<ReferencePermissionBadge status={status} compact />)
-  expect(screen.getByText(compact)).toBeVisible()
-  rerender(<ReferencePermissionBadge status={status} />)
-  expect(screen.getByText(full)).toBeVisible()
 })

@@ -17,6 +17,10 @@ jobs:
   feed_share_mobile:
     name: Feed links — Android Chromium and iOS WebKit emulation
     runs-on: ubuntu-24.04
+    # Match the locked Playwright runtime and existing Mini App Browser E2E.
+    # This avoids exhausting the job budget on the hosted apt mirror.
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
     timeout-minutes: 20
     defaults:
       run:
@@ -39,8 +43,8 @@ jobs:
           npm run lint
       - name: Build production Mini App
         run: npm run build
-      - name: Install mobile-emulation browser engines
-        run: npx playwright install --with-deps chromium webkit
+      - name: Verify mobile-emulation browser engines
+        run: npx playwright install chromium webkit
       - name: Run intercepted share-link journeys
         run: node e2e/feed-share-link.mjs
       - name: Upload mobile screenshots

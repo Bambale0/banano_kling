@@ -133,7 +133,7 @@ try {
     if (Date.now() > deadline) throw new Error('Static export not ready')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
   for (const ordinary of [false, true]) {
   for (const [mode, label] of cases) {
     const qa = await setup(mode === 'edit' ? 320 : 375, { ordinary }), { page } = qa
@@ -264,7 +264,7 @@ try {
   await happy.page.getByRole('heading', { name: 'HappyWan', exact: true }).waitFor()
   assert.equal(await happy.page.getByRole('slider', { name: 'Длительность HappyWan' }).inputValue(), '35')
   assert.equal(await happy.page.getByLabel('Формат кадра').inputValue(), '21:9')
-  assert.equal(await happy.page.getByText('Фото 1: материал автора', { exact: true }).count(), 1)
+  assert.equal(await happy.page.getByText('Фото 1: материал автора', { exact: true }).count(), 0)
   assert.equal(happy.quotes.length, 0)
   assert.equal(happy.generations.length, 0)
   assert.equal(await happy.page.getByRole('button', { name: 'Создать видео' }).isDisabled(), true)

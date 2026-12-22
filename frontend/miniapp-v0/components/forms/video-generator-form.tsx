@@ -1346,7 +1346,7 @@ export function VideoGeneratorForm({
           </div>
         ) : null}
 
-        {repeatSlots && !repeatPending ? (
+        {repeatSlots && !repeatPending && (!repeatSlots.available || repeatError || typedSlots.some(slot => slot.binding === 'upload')) ? (
           <div role="group" aria-label="Референсы повтора" className="min-w-0 space-y-3 rounded-2xl border border-cyan/25 p-3">
             <p className="text-sm font-medium">Референсы повтора</p>
             {!repeatSlots.available || repeatError ? (
@@ -1354,18 +1354,14 @@ export function VideoGeneratorForm({
                 {repeatModelUnavailable
                   ? 'Модель исходной публикации сейчас недоступна. Попробуйте позже или выберите другой тренд.'
                   : repeatError
-                    ? 'Повтор недоступен: разрешение автора или исходные файлы изменились. Откройте публикацию заново.'
+                    ? 'Повтор недоступен. Откройте публикацию заново.'
                     : 'Не удалось подготовить повтор. Откройте работу заново или выберите другую.'}
               </p>
             ) : (
               <>
-                <p className="text-xs text-muted-foreground">Сохранено автором: {typedSlots.filter((slot) => slot.binding === 'fixed').length}</p>
-                <p className="text-xs text-muted-foreground">Готовые варианты выбираются отдельно ниже. Загрузите только свои фото для свободных позиций.</p>
                 {typedSlots.map((slot) => {
                   const label = `${slot.role === 'first_frame' ? 'Первый кадр · ' : slot.role === 'last_frame' ? 'Последний кадр · ' : ''}${slot.type === 'image' ? 'Фото' : 'Видео'} ${slot.index + 1}`
-                  return slot.binding === 'choice' ? null : slot.binding === 'fixed' ? (
-                    <p key={slot.key} className="text-xs text-muted-foreground">{label} · Сохранён автором</p>
-                  ) : (
+                  return slot.binding === 'upload' ? (
                     <fieldset key={`${slotSession}-${slot.key}`} aria-label={label} className="min-w-0 space-y-2" disabled={isSubmitting}>
                       <legend className="text-sm font-medium">{label} · Ваш файл</legend>
                       <UploadArea files={repeatUploads[slot.key] || []}
@@ -1382,7 +1378,7 @@ export function VideoGeneratorForm({
                             && repeatUploads[other.key]?.some((selected) => selected.url === file.url)))}
                         libraryLabel={slot.type === 'image' ? 'Сохранённые фото' : 'Сохранённые видео'} />
                     </fieldset>
-                  )
+                  ) : null
                 })}
               </>
             )}
@@ -1392,7 +1388,7 @@ export function VideoGeneratorForm({
         {framesOptional && (!repeatSlots || (repeatSlots.available && typedSlots.some(optionalFrame))) ? (
           <p className="text-xs text-muted-foreground">
             {frameOrderInvalid ? 'Добавьте первый кадр, чтобы использовать последний.'
-              : 'Если нужного кадра нет, повтор может запуститься без него. Цена сохраняется, результат может отличаться от оригинала.'}
+              : 'Если кадра нет, можно запустить без него. Цена сохраняется.'}
           </p>
         ) : null}
         <div className="space-y-2">
@@ -1541,7 +1537,7 @@ export function VideoGeneratorForm({
             Видеореференсы: {confirmedVideoQuote.source_video_seconds} с + генерация: {confirmedVideoQuote.output_seconds} с = {confirmedVideoQuote.billable_seconds} с. К оплате: {confirmedVideoQuote.cost}🍌.
           </p>
         ) : null}
-        {videoQuoteError ? <p role="alert" className="text-xs text-destructive">{videoQuoteError}</p> : null}
+        {videoQuoteError && !repeatError ? <p role="alert" className="text-xs text-destructive">{videoQuoteError}</p> : null}
         {priceAvailable && !canAfford && (
           <div className="flex items-center gap-2 p-3 rounded-xl bg-destructive/10 border border-destructive/30">
             <AlertCircle className="w-4 h-4 text-destructive flex-shrink-0" />

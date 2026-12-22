@@ -549,9 +549,9 @@ def build_review_text(draft: Wan3PrimeDraft, quote: dict[str, Any] | None = None
     if draft.source_feed_gen_id or draft.trend_id:
         lines.append("Повтор публикации " + str(draft.trend_id or draft.source_feed_gen_id))
         for slot in draft.repeat_slots:
-            if slot["binding"] == "choice" and draft.repeat_photo_fields:
+            if slot["binding"] == "fixed" or (slot["binding"] == "choice" and draft.repeat_photo_fields):
                 continue
-            state = "материал автора" if slot["binding"] == "fixed" else "загружено" if draft.repeat_replacements.get(slot["key"]) else "нужен ваш файл"
+            state = "загружено" if draft.repeat_replacements.get(slot["key"]) else "добавьте файл"
             lines.append(_repeat_slot_label(slot) + ": " + state)
         lines.extend(_repeat_photo_lines(draft))
     if quote:
@@ -1464,7 +1464,7 @@ async def restore_wan3_owner_recipe(callback: types.CallbackQuery, state: FSMCon
             await _show_dashboard(callback.message, state, draft)
             await callback.answer()
         except (ValueError, RuntimeError):
-            await callback.answer("Публикация или разрешение на повтор больше недоступны.", show_alert=True)
+            await callback.answer("Повтор недоступен. Откройте публикацию заново.", show_alert=True)
         return
     draft = Wan3PrimeDraft(
         model=str(recipe.get("model") or "wan_3_prime"),

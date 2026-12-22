@@ -48,7 +48,7 @@ const imageItem = {
 }
 
 describe('FeedTab image preview loading failure', () => {
-  it('retains repeat action and clears media error on a new preview', async () => {
+  it.each(['granted', 'not_granted', 'replaceable', 'no_references', 'unavailable'] as const)('retains repeat action without permission badges (%s)', async (reference_permission) => {
     const setActiveTab = jest.fn()
     const setPromptPreset = jest.fn()
     mockedUseApp.mockReturnValue({
@@ -64,12 +64,16 @@ describe('FeedTab image preview loading failure', () => {
       setPromptPreset, setVideoPromptPreset: jest.fn(), openProfile: jest.fn(),
     } as unknown as ReturnType<typeof useApp>)
     mockedFetchFeed.mockResolvedValue({
-      feed: [imageItem],
+      feed: [{ ...imageItem, reference_permission }],
       models: [{ id: 'banana_pro', label: 'Nano Banana Pro' }],
     } as Awaited<ReturnType<typeof fetchFeed>>)
 
     const view = render(<FeedTab />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Открыть фото' }))
+    const open = await screen.findByRole('button', { name: 'Открыть фото' })
+    const permissionCopy = /Оригиналы в повторе|В повторе используются оригиналы|Статус неизвестен|Нужны свои референсы|Промпт без референсов|У исходного промпта нет референсов|Для повтора загрузите свои файлы вместо оригиналов|Не удалось проверить статус референсов|Обновите публикацию, чтобы увидеть актуальный статус референсов/i
+    expect(screen.queryByText(permissionCopy)).not.toBeInTheDocument()
+    fireEvent.click(open)
+    expect(screen.queryByText(permissionCopy)).not.toBeInTheDocument()
     const preview = view.container.querySelector('.miniapp-fullscreen-viewer img')
     expect(preview).not.toBeNull()
     fireEvent.error(preview!)

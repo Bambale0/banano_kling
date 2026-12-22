@@ -2299,7 +2299,8 @@ def _publication_disclaimer_text(kind: str) -> str:
     return (
         f"⚠️ <b>Публикация в {target}</b>\n\n"
         "Публикуя материал, вы подтверждаете, что у вас есть права или согласие "
-        "на исходники, результат и текст промпта.\n\n"
+        "на исходники, результат и текст промпта. "
+        "Опубликованную работу смогут повторять другие пользователи.\n\n"
         "Ответственность за опубликованный пользовательский контент несёт пользователь. "
         "Администрация бота не проводит предварительную модерацию и не отвечает за "
         "материалы, которые пользователи выкладывают самостоятельно.\n\n"
@@ -2639,6 +2640,7 @@ async def confirm_publish_image_result_to_feed(
         prompt_visible=prompt_visible,
         references_visible=references_visible,
         blurred=blurred,
+        automatic_repeat_selection=True,
     )
     if not card:
         logger.warning(
@@ -2795,45 +2797,13 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
     img_quality = data.get("img_quality", "2K")
     reference_images = list(data.get("reference_images") or [])
     unit_cost = data.get("repeat_unit_cost", 0)
-    original_ref_count = int(data.get("repeat_original_ref_count") or 0)
-    missing_ref_count = int(data.get("repeat_missing_ref_count") or 0)
     inherited_ref_count = int(data.get("repeat_inherited_reference_count") or 0)
-    user_ref_count = len(reference_images)
-    if missing_ref_count:
-        ref_note = (
-            f"<code>{len(reference_images)}</code> доступно, "
-            f"<code>{missing_ref_count}</code> очищено"
-            if reference_images
-            else "<code>0</code> — прежние фото уже очищены, добавьте их заново"
-        )
-    elif reference_images:
-        ref_note = f"<code>{len(reference_images)}</code>"
-    elif data.get("repeat_refs_cleared") or inherited_ref_count == 0:
-        ref_note = "<code>0</code> — добавьте своё фото, если нужно сохранить лицо"
-    else:
-        ref_note = f"<code>{inherited_ref_count}</code> прежних референсов"
+    ref_note = f"<code>{len(reference_images)}</code>"
     replace_note = ""
     if required_count := int(data.get("repeat_required_ref_count") or 0):
-        replace_note = f"Для повтора нужны <code>{required_count}</code> фото. Добавьте свои фото по порядку вместо скрытых референсов.\n\n"
-    elif data.get("repeat_refs_cleared"):
-        replace_note = "🗑 Референсы автора удалены. Загрузите свои фото или запустите генерацию без референсов.\n\n"
-    elif inherited_ref_count == 0:
-        replace_note = (
-            "⚠️ Референсы автора скрыты. Новые референсы не подтянуты — вы начинаете с нуля. "
-            "Загрузите своё фото и опишите в prompt, что хотите изменить.\n\n"
-        )
-    elif inherited_ref_count and user_ref_count > inherited_ref_count:
-        replace_note = (
-            f"📸 Загружено своей замены: <code>{user_ref_count - inherited_ref_count}</code> — "
-            f"всего референсов: <code>{user_ref_count}</code>\n\n"
-        )
-    elif inherited_ref_count:
-        replace_note = (
-            "📸 Загрузите свои фото — они добавятся к существующим референсам. "
-            "Прежние референсы не удаляются, все фото пойдут в генерацию.\n\n"
-        )
-    else:
-        replace_note = ""
+        replace_note = f"Добавьте свои фото: <code>{required_count}</code>.\n\n"
+    elif int(data.get("repeat_missing_ref_count") or 0):
+        replace_note = "Добавьте недостающие фото.\n\n"
 
     changes_hint = ""
     if inherited_ref_count == 0:
@@ -2847,8 +2817,7 @@ def _repeat_image_text(data: dict, task_id: str) -> str:
 
     return (
         "🔁 <b>Повторить prompt</b>\n\n"
-        "Чтобы не получить результат без вашего лица, сначала отправьте фото прямо в чат. "
-        "Генерация запустится только после отдельного подтверждения.\n\n"
+        "При необходимости добавьте свои фото. Нажмите кнопку запуска, когда всё готово.\n\n"
         f"{replace_note}"
         "<b>Текущие настройки</b>\n"
         f"• Модель: <code>{get_image_model_label(img_service)}</code>\n"
@@ -3221,12 +3190,12 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         if state_matches_repeat and data.get("repeat_private_reference_fingerprint") not in (
             None, _private_repeat_fingerprint(private_refs)
         ):
-            await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
+            await callback.answer("Откройте повтор заново.", show_alert=True)
             return
         if not await validate_private_repeat_reference_access(
             source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
         ):
-            await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
+            await callback.answer("Повтор недоступен. Откройте публикацию заново.", show_alert=True)
             return
         try:
             merged_references = _merge_repeat_private_reference_slots(request_data, raw_reference_images, private_refs)
@@ -3311,7 +3280,7 @@ async def run_repeat_image_generation(callback: types.CallbackQuery, state: FSMC
         if not await _canonical_image_still_authorized(
             task.id, canonical_root, raw_reference_images, reference_images, private_refs,
         ):
-            await callback.answer("Разрешение автора изменилось. Откройте повтор заново.", show_alert=True)
+            await callback.answer("Откройте повтор заново.", show_alert=True)
             return
     if shared_repeat:
         from bot.services.telegram_photo_share import claim_photo_repeat_launch
@@ -3595,7 +3564,7 @@ async def quick_repeat_image_confirm(callback: types.CallbackQuery, state: FSMCo
     if not await validate_private_repeat_reference_access(
         source_feed_gen_id=source_feed_gen_id, private_reference_images=private_refs
     ):
-        await callback.answer("Разрешение автора на скрытые референсы больше недоступно.", show_alert=True)
+        await callback.answer("Повтор недоступен. Откройте публикацию заново.", show_alert=True)
         return
     try:
         reference_images = _merge_repeat_private_reference_slots(request_data, reference_images, private_refs)

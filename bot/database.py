@@ -7576,6 +7576,40 @@ def generation_repeat_reference_indices(generation: Any, references: dict[str, A
     return result
 
 
+def generation_default_repeat_reference_indices(
+    generation: Any, references: dict[str, Any],
+) -> dict[str, list[int]]:
+    """Suggest owner-only slots for an explicit new publication.
+
+    Editing an existing publication must never silently expand its stored grant.
+    Never offer inherited/private recipe sources or unsupported video recipes.
+    This is read-only; the existing publication transaction validates the grant.
+    """
+    saved = generation_repeat_reference_indices(generation, references)
+    if generation_profile_visible(generation) or _generation_attr(generation, "status") != "completed":
+        return saved
+    image_indices = list(references["image_indices"])
+    video_indices = list(references["video_indices"])
+    request_data = _parse_json_dict(_generation_attr(generation, "request_data"))
+    inherited = any(
+        request_data.get(key) for key in (
+            "private_repeat_reference_images", "private_repeat_reference_videos",
+            "_private_repeat_reference_images", "_private_repeat_reference_videos",
+        )
+    )
+    if generation_has_private_recipe(generation) or inherited or not (image_indices or video_indices):
+        return saved
+    try:
+        _repeat_reference_selection_for_publication(
+            generation, image_indices, video_indices if _generation_attr(generation, "type") == "video" else None,
+        )
+    except ValueError:
+        # Keep publication available for unsupported video modes; the original
+        # validation remains authoritative if a client supplies explicit slots.
+        return saved
+    return {"images": image_indices, **({"videos": video_indices} if _generation_attr(generation, "type") == "video" else {})}
+
+
 def _validated_reference_indices(
     values: list[int] | None,
     available_count: int,
@@ -8786,6 +8820,7 @@ async def share_to_feed(
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
     allow_downstream: bool | None = None,
+    automatic_repeat_selection: bool = False,
     blurred: Optional[bool] = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -8846,6 +8881,10 @@ async def share_to_feed(
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        if automatic_repeat_selection:
+            defaults = generation_default_repeat_reference_indices(row, generation_publication_references(row))
+            repeat_reference_image_indices = defaults["images"]
+            repeat_reference_video_indices = defaults.get("videos")
         repeat_reference_selection = _repeat_reference_selection_for_publication(
             row,
             repeat_reference_image_indices,

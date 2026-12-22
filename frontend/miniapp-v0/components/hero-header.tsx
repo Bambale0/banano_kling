@@ -1,7 +1,7 @@
 'use client'
 
 import { useApp } from '@/lib/app-context'
-import { Banana, RefreshCw, Wifi } from 'lucide-react'
+import { RefreshCw, Wifi } from 'lucide-react'
 import { BRAND_NAME } from '@/lib/brand'
 import { cn } from '@/lib/utils'
 import { ChristmasMedia, ChristmasGarland, ChristmasBow, ChristmasHat } from './christmas-theme'
@@ -57,11 +57,13 @@ export function HeroHeader() {
             </button>
 
             <button
+              type="button"
               onClick={() => openBalance()}
-              className="christmas-control relative inline-flex items-center gap-2 rounded-full border border-gold/25 bg-gold/10 px-3 py-1.5 transition-colors hover:bg-gold/15"
+              aria-label={`Баланс: ${user.credits}. Пополнить`}
+              className="christmas-control relative inline-flex min-h-11 shrink-0 flex-col items-center justify-center rounded-full border border-gold/25 bg-gold/10 px-3 py-1 transition-colors hover:bg-gold/15"
             >
-              <Banana className="h-4 w-4 text-gold" />
-              <span className="text-sm font-bold text-gold">{user.credits}</span>
+              <span className="text-[11px] font-medium leading-none text-gold">Баланс</span>
+              <span className="mt-1 text-sm font-bold leading-none tabular-nums text-gold">{user.credits}</span>
             </button>
           </div>
         </div>

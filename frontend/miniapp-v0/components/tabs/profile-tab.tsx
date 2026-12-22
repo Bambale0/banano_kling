@@ -1,12 +1,11 @@
 'use client'
 
-import { ReferencePermissionBadge } from '@/components/reference-permission-badge'
 import { fetchFeedItem } from '@/lib/api'
 import { isHiddenImageModel } from '@/lib/hidden-image-models'
 import { PersonalReferenceLibrary } from '@/components/personal-reference-library'
 import { SharedAccountPreview } from '@/components/shared-account-preview'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '@/lib/app-context'
 import { hydrateSeedance25IdentityPreset } from '@/lib/seedance25-repeat'
 import { openGenjutsu } from '@/lib/genjutsu-api'
@@ -108,14 +107,18 @@ function ProfileFeedImage({ src, fallbackSrc, blurred, onError }: {
 }) {
   const [currentSrc, setCurrentSrc] = useState(src)
   const [loaded, setLoaded] = useState(false)
+  const imageRef = useRef<HTMLImageElement>(null)
 
-  useEffect(() => {
-    setCurrentSrc(src)
-    setLoaded(false)
-  }, [src])
+  // In WebKit a cached image can finish before React's load callback.
+  // Never reset a loaded thumbnail from a later mount effect.
+  useLayoutEffect(() => {
+    const image = imageRef.current
+    if (image?.complete && image.naturalWidth > 0) setLoaded(true)
+  }, [currentSrc])
 
   const handleError = () => {
     if (fallbackSrc && fallbackSrc !== currentSrc) {
+      setLoaded(false)
       setCurrentSrc(fallbackSrc)
       return
     }
@@ -128,6 +131,8 @@ function ProfileFeedImage({ src, fallbackSrc, blurred, onError }: {
         <span className="absolute inset-0 animate-pulse bg-gradient-to-br from-secondary via-muted to-secondary/70" />
       ) : null}
       <img
+        key={currentSrc}
+        ref={imageRef}
         src={currentSrc}
         alt=""
         loading="lazy"
@@ -978,6 +983,7 @@ export function ProfileTab() {
                     />
                   ) : (
                     <ProfileFeedImage
+                      key={item.preview_url || item.result_url}
                       src={item.preview_url || item.result_url}
                       fallbackSrc={item.result_url}
                       blurred={item.feed_blurred && !revealedIds.has(item.id)}
@@ -1021,9 +1027,6 @@ export function ProfileTab() {
                 >
                   <Repeat2 className="h-3 w-3" />
                   {formatCompactNumber(item.remixes)}
-                </span>
-                <span className="pointer-events-none absolute left-1 top-7 z-20 max-w-[calc(100%-0.5rem)]">
-                  <ReferencePermissionBadge status={item.reference_permission} compact />
                 </span>
                 {item.publication_scope === 'profile' ? (
                   <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-background/85 px-1.5 py-0.5 text-[9px] font-semibold text-cyan backdrop-blur">
@@ -1209,9 +1212,6 @@ export function ProfileTab() {
               </div>
             </div>
           ) : null}
-          <div className="pointer-events-none absolute bottom-28 left-3 right-3 flex justify-center">
-            <ReferencePermissionBadge status={previewItem.reference_permission} />
-          </div>
           <div className="absolute bottom-4 left-3 right-3 flex flex-wrap justify-center gap-2">
             <Button
               type="button"

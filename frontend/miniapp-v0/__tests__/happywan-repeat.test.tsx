@@ -38,7 +38,7 @@ test.each(['happywan', 'happywan_prime'] as const)('opening a published %s resto
   expect(screen.getByLabelText('Длительность HappyWan')).toHaveValue('12')
   expect(screen.getByLabelText('Формат кадра')).toHaveValue('21:9')
   expect(screen.getByLabelText('Генерировать звук')).not.toBeChecked()
-  expect(screen.getByText('Фото 1: материал автора')).toBeVisible()
+  expect(screen.queryByText('Фото 1: материал автора')).not.toBeInTheDocument()
   const create = screen.getByRole('button', { name: 'Создать видео' })
   expect(create).toBeDisabled()
   expect(screen.queryByRole('button', { name: 'Проверить настройки' })).not.toBeInTheDocument()

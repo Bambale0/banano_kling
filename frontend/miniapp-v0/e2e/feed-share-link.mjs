@@ -129,7 +129,9 @@ try {
         const popupPromise = context.waitForEvent('page')
         await open.click()
         const popup = await popupPromise
-        await popup.waitForLoadState('domcontentloaded')
+        // The new tab may report an initial blank page before its target
+        // navigation commits, especially with an isolated noopener context.
+        await popup.waitForURL(url => url.href === exactLink, { waitUntil: 'domcontentloaded' })
         assert.equal(popup.url(), exactLink)
         assert.deepEqual(destinations, [exactLink])
         assert.equal(await popup.evaluate(() => window.opener), null)

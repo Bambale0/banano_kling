@@ -85,7 +85,7 @@ describe('VideoGeneratorForm repeat photo references', () => {
       } }}
       onPromptPresetConsumed={() => undefined}
     />)
-    expect(await screen.findByText(/Если нужного кадра нет.*Цена сохраняется/)).toBeInTheDocument()
+    expect(await screen.findByText(/Если кадра нет.*Цена сохраняется/)).toBeInTheDocument()
   })
 
   it('uses a saved photo reference without a separate start-image field', async () => {
@@ -238,7 +238,7 @@ describe('video repeat replacement slots', () => {
       savedImageReferences={[savedFrame, secondFrame]} savedVideoReferences={[savedVideo]} />)
     const launch = screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i })
     expect(launch).toBeDisabled()
-    expect(screen.getByText('Сохранено автором: 2')).toBeInTheDocument()
+    expect(screen.queryByText('Сохранено автором: 2')).not.toBeInTheDocument()
     expect(container.innerHTML).not.toContain('private-source.jpg')
     fireEvent.click(within(screen.getByRole('group', { name: 'Фото 3' })).getByRole('button', { name: 'second.jpg' }))
     fireEvent.click(within(screen.getByRole('group', { name: 'Видео 2' })).getByRole('button', { name: 'clip.mp4' }))
@@ -301,7 +301,8 @@ describe('video repeat slot lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i }))
     await screen.findByText(/Видеореференсы: 10 с/)
     fireEvent.click(screen.getByRole('button', { name: /Подтвердить цену и запустить/i }))
-    await screen.findByText('Разрешение изменилось')
+    await screen.findByText('Повтор недоступен. Откройте публикацию заново.')
+    expect(screen.queryByText('Разрешение изменилось')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox')).toHaveValue('My adjustment')
     expect(screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i })).toBeDisabled()
     view.rerender(<VideoGeneratorForm {...props} promptPreset={{ ...fixed }} />)
@@ -357,9 +358,9 @@ describe('legacy publication repeat slot descriptors', () => {
     )
     const launch = screen.getByRole('button', { name: /Запустить видео|Рассчитать точную стоимость|Подтвердить цену и запустить/i })
     expect(launch).toBeDisabled()
-    expect(screen.getByText('Сохранено автором: 2')).toBeInTheDocument()
-    expect(screen.getByText('Фото 3 · Сохранён автором')).toBeInTheDocument()
-    expect(screen.getByText('Фото 4 · Сохранён автором')).toBeInTheDocument()
+    expect(screen.queryByText('Сохранено автором: 2')).not.toBeInTheDocument()
+    expect(screen.queryByText('Фото 3 · Сохранён автором')).not.toBeInTheDocument()
+    expect(screen.queryByText('Фото 4 · Сохранён автором')).not.toBeInTheDocument()
     expect(container.innerHTML).not.toContain(privateSource)
 
     // Fill Image2 first: payload order must follow slots, not interaction order.
@@ -402,7 +403,7 @@ describe('retriable errors never masquerade as revoked author consent', () => {
     await screen.findByText('Не удалось запустить видео. Попробуйте ещё раз.')
     expect(screen.queryByText('Провайдер временно недоступен')).not.toBeInTheDocument()
     expect(screen.queryByText(/Повтор недоступен\. Откройте публикацию/)).not.toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Референсы повтора' })).toHaveTextContent('Сохранено автором: 1')
+    expect(screen.queryByText('Сохранено автором: 1')).not.toBeInTheDocument()
     expect(button).toBeEnabled()
     fireEvent.click(button)
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
@@ -415,7 +416,8 @@ describe('retriable errors never masquerade as revoked author consent', () => {
       promptPreset={safePreset} credits={100} isSubmitting={false} />)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'My edits' } })
     fireEvent.click(screen.getByRole('button', { name: /Запустить видео/ }))
-    await screen.findByText('Разрешение или исходные файлы изменились')
+    await screen.findByText('Повтор недоступен. Откройте публикацию заново.')
+    expect(screen.queryByText('Разрешение или исходные файлы изменились')).not.toBeInTheDocument()
     expect(screen.getByText(/Повтор недоступен/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Запустить видео/ })).toBeDisabled()
     expect(screen.getByRole('textbox')).toHaveValue('My edits')

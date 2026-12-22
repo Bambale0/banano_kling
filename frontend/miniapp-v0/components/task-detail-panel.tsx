@@ -10,7 +10,7 @@ import { useApp } from '@/lib/app-context'
 import { notifyFeedChanged } from '@/lib/feed-events'
 import { cn } from '@/lib/utils'
 import { 
-  X, Image, Video, Clock, Check, CheckCircle2, XCircle,
+  X, Image, Video, Clock, CheckCircle2, XCircle,
   Banana, ExternalLink, Copy, RefreshCw, Headphones, UserRound, Images, BookOpen, Eye, EyeOff, ShieldAlert
 } from 'lucide-react' 
 import { motion, AnimatePresence } from 'framer-motion'
@@ -180,12 +180,15 @@ export function TaskDetailPanel() {
     const savedSelection = taskDetail?.feed_reference_selection
     setSelectedReferenceImages(new Set(savedSelection?.images ?? publicationReferenceImageIndices))
     setSelectedReferenceVideos(new Set(savedSelection?.videos ?? publicationReferenceVideoIndices))
-    // Public visibility and legacy display selections never imply repeat consent.
+    // Existing publications retain only their saved choices. New publications
+    // use the server's validated defaults, committed only on explicit publish.
+    const defaults = !taskDetail?.is_profile_visible && !taskDetail?.is_public_feed
+      ? taskDetail?.default_repeat_reference_selection : undefined
     setSelectedRepeatReferenceImages(new Set(
-      savedRepeatImages.filter((index) => publicationReferenceImageIndices.includes(index)),
+      (defaults?.images ?? savedRepeatImages).filter((index) => publicationReferenceImageIndices.includes(index)),
     ))
     setSelectedRepeatReferenceVideos(new Set(
-      savedRepeatVideos.filter((index) => publicationReferenceVideoIndices.includes(index)),
+      (defaults?.videos ?? savedRepeatVideos).filter((index) => publicationReferenceVideoIndices.includes(index)),
     ))
     if (taskChanged || !isTaskDetailOpen) {
       setPublicationEditorOpen(false)
@@ -203,6 +206,9 @@ export function TaskDetailPanel() {
     taskDetail?.is_adult_content,
     taskDetail?.feed_reference_selection,
     taskDetail?.feed_repeat_reference_selection,
+    taskDetail?.default_repeat_reference_selection,
+    taskDetail?.is_profile_visible,
+    taskDetail?.is_public_feed,
     taskDetail?.repeat_user_fields,
     taskDetail?.repeat_photo_targets,
     taskDetail?.repeat_image_slot_indices,
@@ -261,7 +267,7 @@ export function TaskDetailPanel() {
     if (typeof window === 'undefined') return true
     return window.confirm(
       `Публикация в ${target}\n\n` +
-        'Вы подтверждаете, что у вас есть права или согласие на исходники, результат и текст промпта.\n\n' +
+        'Вы подтверждаете, что у вас есть права или согласие на исходники, результат и текст промпта. Опубликованную работу смогут повторять другие пользователи.\n\n' +
         'Ответственность за опубликованный пользовательский контент несёт пользователь. Администрация бота не проводит предварительную модерацию и не отвечает за материалы, которые пользователи выкладывают самостоятельно.\n\n' +
         'Спорный материал может быть удалён по жалобе правообладателя или другого заинтересованного лица.'
     )
@@ -304,6 +310,9 @@ export function TaskDetailPanel() {
     const repeatFieldsForPublication = repeatUserFields.map((field) =>
       field.image_choices?.length ? { ...field, original_value: '' } : field
     )
+    const repeatImagesForPublication = [...selectedRepeatReferenceImages]
+      .filter(index => !catalogImageSlots.has(index)).sort((left, right) => left - right)
+    const repeatVideosForPublication = [...selectedRepeatReferenceVideos].sort((left, right) => left - right)
     setPublishBusy(true)
     try {
       const published = await publishGeneration(taskDetail.task_id, {
@@ -311,9 +320,9 @@ export function TaskDetailPanel() {
           referencesVisible: feedReferencesVisible,
           referenceImageIndices: [...selectedReferenceImages].sort((left, right) => left - right),
           referenceVideoIndices: [...selectedReferenceVideos].sort((left, right) => left - right),
-          repeatReferenceImageIndices: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
+          repeatReferenceImageIndices: repeatImagesForPublication,
           ...(taskDetail.type === 'video' ? {
-            repeatReferenceVideoIndices: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
+            repeatReferenceVideoIndices: repeatVideosForPublication,
           } : {}),
           blurred: feedBlurred,
           publicationScope,
@@ -333,9 +342,9 @@ export function TaskDetailPanel() {
             videos: [...selectedReferenceVideos].sort((left, right) => left - right),
           },
           feed_repeat_reference_selection: {
-            images: [...selectedRepeatReferenceImages].sort((left, right) => left - right),
+            images: repeatImagesForPublication,
             ...(taskDetail.type === 'video' ? {
-              videos: [...selectedRepeatReferenceVideos].sort((left, right) => left - right),
+              videos: repeatVideosForPublication,
             } : {}),
           },
           ...(taskDetail.repeat_personalization_editor_enabled ? {
@@ -865,119 +874,13 @@ export function TaskDetailPanel() {
                       </div>
                     </div>
                   ) : null}
-                  {(taskDetail.type === 'image' || taskDetail.type === 'video') ? (
-                    <div
-                      role="group"
-                      aria-labelledby="repeat-reference-permission-heading"
-                      className="mt-3 rounded-lg border border-border/50 bg-background/30 p-3"
-                    >
-                      <h3 id="repeat-reference-permission-heading" className="text-xs font-semibold text-foreground">
-                        Референсы для повторов
-                      </h3>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Выберите {taskDetail.type === 'video' ? 'фото и видео' : 'фото'}, которые разрешаете использовать при чужих повторах.
-                        При повторе исходные файлы не показываются. Их показ в публикации настраивается отдельно выше.
-                      </p>
-                      {referenceCount > 0 ? (
-                        <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
-                          {publicationReferenceImages.map((url, index) => {
-                            const sourceIndex = publicationReferenceImageIndices[index]
-                            const selected = selectedRepeatReferenceImages.has(sourceIndex)
-                            const mediaUrl = normalizeMiniAppMediaUrl(url)
-                            return (
-                              <button
-                                key={`repeat-image-${sourceIndex}`}
-                                type="button"
-                                role="checkbox"
-                                aria-label={`Фото-референс ${index + 1} для повторов`}
-                                aria-checked={selected}
-                                disabled={publishBusy || catalogImageSlots.has(sourceIndex)}
-                                onClick={() => toggleReference(sourceIndex, setSelectedRepeatReferenceImages)}
-                                className={cn(
-                                  'relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan disabled:cursor-not-allowed disabled:opacity-50',
-                                  selected ? 'border-cyan' : 'border-border/50',
-                                )}
-                              >
-                                <img src={mediaUrl} alt="" className="h-full w-full object-cover" />
-                                <span className={cn(
-                                  'absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border bg-background/90',
-                                  selected ? 'border-cyan text-cyan' : 'border-border text-muted-foreground',
-                                )}>
-                                  {selected ? <Check className="h-4 w-4" /> : null}
-                                </span>
-                              </button>
-                            )
-                          })}
-                          {(taskDetail.type === 'video' ? publicationReferenceVideos : []).map((url, index) => {
-                            const sourceIndex = publicationReferenceVideoIndices[index]
-                            const selected = selectedRepeatReferenceVideos.has(sourceIndex)
-                            const mediaUrl = normalizeMiniAppMediaUrl(url)
-                            return (
-                              <button
-                                key={`repeat-video-${sourceIndex}`}
-                                type="button"
-                                role="checkbox"
-                                aria-label={`Видео-референс ${index + 1} для повторов`}
-                                aria-checked={selected}
-                                disabled={publishBusy}
-                                onClick={() => toggleReference(sourceIndex, setSelectedRepeatReferenceVideos)}
-                                className={cn(
-                                  'relative h-20 w-28 shrink-0 overflow-hidden rounded-lg border-2 bg-secondary/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan disabled:cursor-not-allowed disabled:opacity-50',
-                                  selected ? 'border-cyan' : 'border-border/50',
-                                )}
-                              >
-                                <video src={videoPreviewFrameUrl(mediaUrl)} muted playsInline preload="metadata" className="h-full w-full object-cover" />
-                                <span className={cn(
-                                  'absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full border bg-background/90',
-                                  selected ? 'border-cyan text-cyan' : 'border-border text-muted-foreground',
-                                )}>
-                                  {selected ? <Check className="h-4 w-4" /> : null}
-                                </span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      ) : (
-                        <p className="mt-2 text-[11px] text-muted-foreground">
-                          Нет файлов, которые можно выбрать для передачи. Это не означает отказ автора.
-                          Если работа создана без референсов, при доступном повторе файлы не нужны.
-                        </p>
-                      )}
-                      <p className="mt-2 text-[11px] text-muted-foreground">
-                        Выбранные оригиналы используются во всей цепочке повторов без показа и скачивания.
-                      </p>
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <span className="text-muted-foreground" aria-live="polite">
-                          {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0
-                            ? `Для повторов выбрано: ${selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size}`
-                            : 'Файлы для передачи не выбраны'}
-                        </span>
-                        {selectedRepeatReferenceImages.size + selectedRepeatReferenceVideos.size > 0 ? (
-                          <button
-                            type="button"
-                            disabled={publishBusy}
-                            onClick={() => {
-                              setSelectedRepeatReferenceImages(new Set())
-                              setSelectedRepeatReferenceVideos(new Set())
-                            }}
-                            className="min-h-9 rounded-md px-2 text-cyan disabled:opacity-50"
-                          >
-                            Снять выбор
-                          </button>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Чтобы отозвать разрешение для будущих повторов, снимите выбор и сохраните публикацию.
-                      </p>
-                    </div>
-                  ) : null}
                   {taskDetail.repeat_personalization_editor_enabled ? (
                     <div className="mt-3 space-y-3 rounded-lg border border-gold/30 bg-gold/10 p-3">
                       <div>
                         <h3 className="text-xs font-semibold text-foreground">Что можно изменить при повторе</h3>
                         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                           Выберите, что можно менять при повторе: например, одежду или предмет. {taskDetail.repeat_image_choices_supported
-                            ? 'Загруженные варианты станут доступны после сохранения публикации. Исходные фото останутся закрыты, если вы их отдельно не разрешили.'
+                            ? 'Добавьте варианты фото.'
                             : 'Для этой работы доступны только текстовые варианты.'} Для текста укажите слова, которые нужно заменить.
                         </p>
                       </div>
@@ -1025,8 +928,7 @@ export function TaskDetailPanel() {
                                   const url = position >= 0 ? publicationReferenceImages[position] : undefined
                                   return <PhotoTarget key={slotIndex} index={slotIndex} label={hint?.label}
                                     url={url || hint?.preview} selected={field.image_slot_index === slotIndex}
-                                    disabled={(isHappyWan && selectedRepeatReferenceImages.has(slotIndex))
-                                      || (catalogImageSlots.has(slotIndex) && field.image_slot_index !== slotIndex)}
+                                    disabled={catalogImageSlots.has(slotIndex) && field.image_slot_index !== slotIndex}
                                     choose={() => updateRepeatUserField(index, { image_slot_index: slotIndex })} />
                                 })}
                               </div>
@@ -1045,8 +947,7 @@ export function TaskDetailPanel() {
                                   ? 'Выберите фото' : 'Автоматически — последние доступные фото'}</option>
                                 {catalogSlotIndices.map(slotIndex => (
                                   <option key={slotIndex} value={slotIndex}
-                                    disabled={(isHappyWan && selectedRepeatReferenceImages.has(slotIndex))
-                                      || repeatUserFields.some((other, otherIndex) => otherIndex !== index
+                                    disabled={repeatUserFields.some((other, otherIndex) => otherIndex !== index
                                         && Boolean(other.image_choices?.length) && other.image_slot_index === slotIndex)}>
                                     Фото {slotIndex + 1}
                                   </option>

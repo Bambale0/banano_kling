@@ -349,3 +349,56 @@ async def test_shared_kie_adapter_never_logs_private_urls(monkeypatch, caplog, o
     result = await service._kie_post("/synthetic", {"input": {"image_urls": [secret]}}) if operation == "post_exception" else await service._kie_get("/synthetic")
     assert secret not in caplog.text
     assert secret not in json.dumps(result)
+
+@pytest.mark.asyncio
+async def test_new_owner_publication_suggests_safe_repeat_slots_without_mutation(monkeypatch):
+    author = await database.get_or_create_user(930089)
+    face, outfit = "https://example.test/face.png", "https://example.test/outfit.png"
+    await database.add_generation_task(author.id, author.telegram_id, "auto-grant-detail", "image", "banana_pro",
+        request_data={"source_reference_images": [face, outfit]})
+    await database.complete_video_task("auto-grant-detail", "https://example.test/result.png")
+    monkeypatch.setattr(miniapp, "DATABASE_PATH", database.DATABASE_PATH)
+    detail = await miniapp._fetch_task_detail(author.telegram_id, "auto-grant-detail")
+    assert detail["default_repeat_reference_selection"] == {"images": [0, 1]}
+    assert detail["feed_repeat_reference_selection"] == {"images": []}
+    assert database.generation_repeat_reference_selection(await database.get_generation_task_payload("auto-grant-detail")) == []
+    await database.share_to_feed("auto-grant-detail", author.id, repeat_reference_image_indices=[1])
+    detail = await miniapp._fetch_task_detail(author.telegram_id, "auto-grant-detail")
+    assert detail["default_repeat_reference_selection"] == {"images": [1]}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["feed", "profile"])
+async def test_bot_automatic_publish_grants_available_owned_slots_only(scope):
+    from bot.handlers import publication_scope_compat as publication
+
+    author = await database.get_or_create_user(930099)
+    ref = "https://example.test/own-photo.png"
+    await database.add_generation_task(author.id, author.telegram_id, "auto-publish", "image", "banana_pro",
+        request_data={"source_reference_images": [ref]})
+    await database.complete_video_task("auto-publish", "https://example.test/result.png")
+    publish = publication.share_to_feed_scoped if scope == "feed" else publication.share_to_profile
+    card = await publish("auto-publish", author.id, automatic_repeat_selection=True)
+    assert card
+    assert card["reference_images"] == []
+    raw = await database.get_generation_task_payload(card["id"])
+    assert database.generation_repeat_reference_selection(raw) == [ref]
+    # Editing a historical publication with no selected private materials is
+    # not a reason to grant anything; deliberate removal persists.
+    await publish("auto-publish", author.id, repeat_reference_image_indices=[])
+    await publish("auto-publish", author.id, automatic_repeat_selection=True)
+    raw = await database.get_generation_task_payload(card["id"])
+    assert database.generation_repeat_reference_selection(raw) == []
+
+
+def test_unsupported_video_and_inherited_private_recipe_get_no_new_default():
+    own = "https://example.test/own.png"
+    task = {"type": "video", "model": "seedance_2_5", "status": "completed",
+            "request_data": {"seedance25_scenario": "multimodal", "reference_images": [own],
+                "seedance25_reference_audio_urls": ["https://example.test/a.mp3"]}}
+    refs = database.generation_publication_references(task)
+    assert refs["image_indices"]
+    assert database.generation_default_repeat_reference_indices(task, refs) == {"images": [], "videos": []}
+    private = {"type": "image", "status": "completed", "source_feed_gen_id": 45, "request_data": {"private_repeat_reference_images": [own],
+               "source_reference_images": [own]}}
+    assert database.generation_publication_references(private)["images"] == []
+    assert database.generation_default_repeat_reference_indices(private, database.generation_publication_references(private)) == {"images": []}

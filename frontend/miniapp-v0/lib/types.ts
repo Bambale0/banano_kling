@@ -211,6 +211,8 @@ export interface TaskDetail extends Task {
   prompt: string
   publication_reference_images?: string[]
   publication_reference_videos?: string[]
+  /** Owner-only defaults for an explicitly confirmed new publication. */
+  default_repeat_reference_selection?: { images: number[]; videos?: number[] }
   publication_reference_image_indices?: number[]
   publication_reference_video_indices?: number[]
   repeat_personalization_editor_enabled?: boolean

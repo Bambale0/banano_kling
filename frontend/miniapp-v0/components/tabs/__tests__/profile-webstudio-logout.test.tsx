@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ProfileTab } from '../profile-tab'
 import { useApp } from '@/lib/app-context'
 import { fetchMyFeed, fetchPartnerOverview } from '@/lib/api'
@@ -68,4 +68,45 @@ it('publishes the actual website profile URL without Telegram deep link', async 
   expect(await screen.findByText('http://localhost/mini-app/?web=1&profile=SEL4DQAP&ref=SEL4DQAP'))
     .toBeInTheDocument()
   expect(screen.queryByText(/https:\/\/t\.me/)).not.toBeInTheDocument()
+})
+
+it('shows a successfully cached profile thumbnail even when load fired before React attached', async () => {
+  const complete = jest.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
+  const width = jest.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(160)
+  try {
+    mockedMyFeed.mockResolvedValue([{ id: 401, task_id: 'photo-fixture', model: 'banana_pro',
+      gen_type: 'image', result_url: 'https://example.test/loaded.png', result_urls: [],
+      publication_scope: 'feed', is_profile_visible: true, is_mine: true,
+      likes_count: 7, shares_count: 5, remixes: 23, created_at: '2026-12-19T13:00:00Z' }])
+    render(<ProfileTab />)
+    const card = (await screen.findByLabelText('Повторов: 23')).closest('article')
+    expect(card?.querySelector('img')).toHaveClass('opacity-100')
+  } finally {
+    complete.mockRestore()
+    width.mockRestore()
+  }
+})
+
+it('keeps an unloaded thumbnail hidden and recovers through the original image on preview failure', async () => {
+  const complete = jest.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(false)
+  const width = jest.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(0)
+  try {
+    mockedMyFeed.mockResolvedValue([{ id: 401, task_id: 'photo-fixture', model: 'banana_pro',
+      gen_type: 'image', result_url: 'https://example.test/original.png',
+      preview_url: 'https://example.test/preview.png', result_urls: [],
+      publication_scope: 'feed', is_profile_visible: true, is_mine: true,
+      likes_count: 7, shares_count: 5, remixes: 23, created_at: '2026-12-19T13:00:00Z' }])
+    render(<ProfileTab />)
+    const card = (await screen.findByLabelText('Повторов: 23')).closest('article')!
+    expect(card.querySelector('img')).toHaveAttribute('src', 'https://example.test/preview.png')
+    expect(card.querySelector('img')).toHaveClass('opacity-0')
+    fireEvent.error(card.querySelector('img')!)
+    expect(card.querySelector('img')).toHaveAttribute('src', 'https://example.test/original.png')
+    expect(card.querySelector('img')).toHaveClass('opacity-0')
+    fireEvent.load(card.querySelector('img')!)
+    expect(card.querySelector('img')).toHaveClass('opacity-100')
+  } finally {
+    complete.mockRestore()
+    width.mockRestore()
+  }
 })

@@ -139,7 +139,7 @@ describe('TaskDetailPanel publication references', () => {
     fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [coat] } })
     await waitFor(() => expect(upload).toHaveBeenCalledWith('happywan_repeat_choice_image', coat))
     fireEvent.change(await screen.findByLabelText('Фото для варианта Одежда'), { target: { value: '1' } })
-    expect(screen.getByText('Файлы для передачи не выбраны')).toBeVisible()
+    expect(screen.queryByText('Файлы для передачи не выбраны')).not.toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('happywan-task', expect.objectContaining({
       repeatReferenceImageIndices: [], repeatReferenceVideoIndices: [],
@@ -457,8 +457,7 @@ describe('TaskDetailPanel publication references', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Фото для варианта Машина' }), { target: { value: '1' } })
     const outfit = screen.getByRole('combobox', { name: 'Фото для варианта Одежда' })
     expect(outfit.querySelector('option[value="1"]')).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 2 для повторов' })).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'Фото-референс 1 для повторов' })).not.toBeDisabled()
+    expect(screen.queryByRole('checkbox', { name: /для повторов/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/i })[0])
     await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('seedance-task', expect.objectContaining({
       repeatReferenceImageIndices: [],
