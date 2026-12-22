@@ -369,35 +369,111 @@ async def get_task_status(operation):
     return {"taskId": operation, "model": LEGACY_MODEL, "state": "pending"}
 
 
-async def download_content(operation, destination, *, maximum):
+# The authenticated content endpoint identifies an immutable completed generation.
+# Its documented 206 responses allow bounded retries of a single interrupted range.
+CONTENT_RANGE_BYTES = 4 * 1024 * 1024
+_CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)\Z")
+
+
+async def _read_content_range(session, url, handle, *, start, total, maximum, validator):
+    end = min(start + CONTENT_RANGE_BYTES - 1, maximum - 1)
+    if total is not None:
+        end = min(end, total - 1)
+    headers = {**_headers(), "Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+    if validator:
+        headers["If-Range"] = validator
+    async with session.get(url, headers=headers, allow_redirects=False) as response:
+        if response.status not in {200, 206}:
+            raise APIError(response.status, _retry_after(response.headers.get("Retry-After")))
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise APIError(response.status)
+        if response.status == 206:
+            match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
+            if not match:
+                raise APIError(206)
+            first, last, length = map(int, match.groups())
+            if length > maximum:
+                raise ValueError("HappyWan content too large")
+            if (first != start or last != min(end, length - 1) or last < first
+                    or (total is not None and total != length)):
+                raise APIError(206)
+            expected = last - first + 1
+            if response.content_length is not None and response.content_length != expected:
+                raise APIError(206)
+            etag = response.headers.get("ETag")
+            if validator and etag != validator:
+                raise APIError(206)
+            if etag and not etag.startswith("W/"):
+                validator = etag
+        elif start == 0 and total is None:
+            # Backward compatibility: a server that ignores Range may return a full file.
+            length = expected = response.content_length
+            if length is not None and length > maximum:
+                raise ValueError("HappyWan content too large")
+        else:
+            # Never append a full response to previous ranges (or mix changed assets).
+            raise APIError(response.status)
+
+        size = 0
+        async for chunk in response.content.iter_chunked(256 * 1024):
+            size += len(chunk)
+            if start + size > maximum:
+                raise ValueError("HappyWan content too large")
+            if expected is not None and size > expected:
+                raise APIError(response.status)
+            handle.write(chunk)
+        if expected is not None and size != expected:
+            raise aiohttp.ClientPayloadError("Incomplete HappyWan content range")
+        return start + size, length if length is not None else size, validator
+
+
+async def download_content(operation, destination, *, maximum, max_elapsed=None):
     row = await _record(operation)
     if not row or not row["request_id"] or row["origin"] != _origin():
         raise APIError()
-    timeout = aiohttp.ClientTimeout(total=_int_setting("NEIRONYCH_HAPPYWAN_DOWNLOAD_TIMEOUT_SECONDS", 180, 15, 600), sock_connect=12)
+    budget = _int_setting("NEIRONYCH_HAPPYWAN_DOWNLOAD_TIMEOUT_SECONDS", 180, 15, 600)
+    if max_elapsed is not None:
+        budget = min(budget, max_elapsed)
+    # A stalled connection should release the result poller instead of consuming
+    # the whole wall-clock budget. The outer deadline also bounds all retries.
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=12, sock_read=15)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".happywan-", dir=destination.parent)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            async with (
-                aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
-                session.get(row["origin"] + f"/v1/videos/{row['request_id']}/content",
-                            headers=_headers(), allow_redirects=False) as response,
-            ):
-                if response.status != 200:
-                    raise APIError(response.status, _retry_after(response.headers.get("Retry-After")))
-                if response.content_length and response.content_length > maximum:
-                    raise ValueError("HappyWan content too large")
-                size = 0
-                prefix = b""
-                async for chunk in response.content.iter_chunked(256 * 1024):
-                    size += len(chunk)
-                    if size > maximum:
-                        raise ValueError("HappyWan content too large")
-                    prefix = (prefix + chunk)[:24]
-                    handle.write(chunk)
-                if size < 12 or prefix[4:8] != b"ftyp":
-                    raise ValueError("HappyWan content is not MP4")
+        with os.fdopen(fd, "w+b") as handle:
+            async with asyncio.timeout(budget):
+                async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
+                    url = row["origin"] + f"/v1/videos/{row['request_id']}/content"
+                    start = 0
+                    total = validator = None
+                    while total is None or start < total:
+                        for attempt in range(3):
+                            handle.seek(start)
+                            handle.truncate()
+                            try:
+                                next_start, total, validator = await _read_content_range(
+                                    session, url, handle, start=start, total=total,
+                                    maximum=maximum, validator=validator,
+                                )
+                                break
+                            except (TimeoutError, aiohttp.ClientConnectionError,
+                                    aiohttp.ClientPayloadError, APIError) as exc:
+                                if isinstance(exc, APIError) and (
+                                    exc.status not in {429, 500, 502, 503, 504}
+                                    or exc.retry_after > 2
+                                ):
+                                    raise
+                                if attempt == 2:
+                                    raise
+                                logger.warning("happywan_content_retry operation=%s offset=%s attempt=%s reason=%s",
+                                               operation, start, attempt + 1, type(exc).__name__)
+                                await asyncio.sleep(max(0.25, getattr(exc, "retry_after", 0)))
+                        start = next_start
+                    handle.seek(0)
+                    prefix = handle.read(24)
+                    if start < 12 or prefix[4:8] != b"ftyp":
+                        raise ValueError("HappyWan content is not MP4")
         os.replace(temporary, destination)
         return str(destination)
     except APIError as exc:
@@ -417,6 +493,7 @@ async def archive_web_content(operation, task_id, asset_key):
         raise RuntimeError("Web result delivery requires durable S3 storage")
     with tempfile.TemporaryDirectory(prefix="happywan-web-") as folder:
         path = await download_content(operation, Path(folder) / "result.mp4",
-                                      maximum=_int_setting("WEB_GENERATION_MAX_VIDEO_BYTES", 400 * 1024**2, 1_000_000, 2 * 1024**3))
+                                      maximum=_int_setting("WEB_GENERATION_MAX_VIDEO_BYTES", 400 * 1024**2, 1_000_000, 2 * 1024**3),
+                                      max_elapsed=120)
         return await asyncio.to_thread(persist_upload_file, f"web_results/{task_id}/{asset_key}.mp4", path,
                                        content_type="video/mp4", cache_control="private, max-age=31536000, immutable")
