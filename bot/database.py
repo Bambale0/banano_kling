@@ -7625,10 +7625,12 @@ def generation_repeat_reference_indices(generation: Any, references: dict[str, A
 def generation_default_repeat_reference_indices(
     generation: Any, references: dict[str, Any],
 ) -> dict[str, list[int]]:
-    """Suggest owner-only slots for an explicit new publication."""
-    if generation_profile_visible(generation):
-        return generation_repeat_reference_indices(generation, references)
-    return generation_selectable_repeat_reference_indices(generation, references)
+    """Preserve saved choices; never make eligible media fixed by default.
+
+    Newly published references are replacement slots unless the owner explicitly
+    selects them. The owner-facing eligible list remains independent.
+    """
+    return generation_repeat_reference_indices(generation, references)
 
 
 def generation_selectable_repeat_reference_indices(

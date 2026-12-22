@@ -215,7 +215,7 @@ describe('TaskDetailPanel publication references', () => {
       publication_reference_image_indices: [2],
       publication_reference_videos: ['https://example.test/motion.mp4'],
       publication_reference_video_indices: [5],
-      default_repeat_reference_selection: { images: [2], videos: [5] },
+      default_repeat_reference_selection: { images: [], videos: [] },
       selectable_repeat_reference_selection: { images: [2], videos: [5] },
     } } as ReturnType<typeof useApp>)
     render(<TaskDetailPanel />)
@@ -223,9 +223,9 @@ describe('TaskDetailPanel publication references', () => {
     expect(screen.queryByText('Референсы в публикации')).not.toBeInTheDocument()
     const photo = screen.getByRole('button', { name: 'Фото 1 для повтора' })
     const video = screen.getByRole('button', { name: 'Видео 1 для повтора' })
-    expect(photo).toHaveAttribute('aria-pressed', 'true')
-    expect(video).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(photo)
+    expect(photo).toHaveAttribute('aria-pressed', 'false')
+    expect(video).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(video)
     expect(photo).toHaveAttribute('aria-pressed', 'false')
     expect(video).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
