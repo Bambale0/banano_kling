@@ -1080,7 +1080,9 @@ class Wan3PrimeLifecycle:
                 AND (i.lease_until IS NULL OR i.lease_until<=CURRENT_TIMESTAMP)
                 AND (n.request_id IS NOT NULL OR n.state='rejected' OR n.next_attempt_epoch<=?)
                 ORDER BY i.updated_at, i.id LIMIT ?""", (native._now(), limit))).fetchall()
-        for task_id, operation in rows:
+        for row in rows:
+            # PostgreSQL rows iterate column names, not values; positional access works on both backends.
+            task_id, operation = row[0], row[1]
             if not await self._claim_reconcile_lease(task_id, respect_backoff=True):
                 continue
             try:

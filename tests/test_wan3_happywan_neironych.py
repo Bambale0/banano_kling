@@ -415,3 +415,41 @@ async def test_native_reference_uses_https_without_kie_upload(native, monkeypatc
     assert body["reference_videos"] == [{"url": "https://example.test/video.mp4"}]
     assert body["reference_audios"] == [{"url": "https://example.test/audio.mp3"}]
     assert body["prompt"] == "@Image 1 and @Video 1"
+
+
+@pytest.mark.asyncio
+async def test_recovery_worker_reads_postgres_mapping_values(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from bot import db as db_backend
+    from bot.postgres_aiosqlite import PostgresRow
+    from bot.services import happywan_neironych as service
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeLifecycle
+
+    task = "synthetic-recovery"
+    operation = service.native_id(task)
+    row = PostgresRow(["internal_task_id", "operation_id"], (task, operation))
+    cursor = AsyncMock()
+    cursor.fetchall.return_value = [row]
+    db = AsyncMock()
+    db.execute.return_value = cursor
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield db
+
+    lifecycle = Wan3PrimeLifecycle()
+    monkeypatch.setattr(db_backend, "connect", connect)
+    claim = AsyncMock(side_effect=lambda task_id, **kwargs: task_id == task)
+    advance = AsyncMock(return_value="accepted")
+    bind = AsyncMock()
+    checked = AsyncMock()
+    monkeypatch.setattr(lifecycle, "_claim_reconcile_lease", claim)
+    monkeypatch.setattr(service, "advance", advance)
+    monkeypatch.setattr(lifecycle, "_bind_provider_id", bind)
+    monkeypatch.setattr(lifecycle, "_mark_checked", checked)
+    await lifecycle._recover_native_happywan(limit=10)
+    claim.assert_awaited_once_with(task, respect_backoff=True)
+    advance.assert_awaited_once_with(operation)
+    bind.assert_awaited_once_with(task, operation)
+    checked.assert_awaited_once_with(task, retry_seconds=12)
