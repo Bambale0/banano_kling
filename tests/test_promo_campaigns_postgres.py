@@ -899,3 +899,59 @@ async def test_promo_test_timestamp_is_timezone_aware_in_detail_and_list(worker_
         timestamp = datetime.fromisoformat(item["tested_at"])
         assert timestamp.tzinfo is not None
         assert 0 <= now_epoch - timestamp.timestamp() < 10
+
+
+@pytest.mark.asyncio
+async def test_periodic_recount_finalizes_running_campaign_after_worker_restart():
+    bot = fake_bot()
+    campaign = await draft(payload(buttons=1, album=False))
+    tested = await _test_and_deliver(campaign, bot)
+    campaign = await promos.get_promo(campaign["id"], ADMIN)
+    await promos.start_promo(
+        campaign["id"], ADMIN, bot, campaign["revision"], tested["content_hash"], 3
+    )
+    for _ in range(3):
+        delivery = await worker._claim_delivery()
+        assert delivery is not None
+        await worker.process_delivery(bot, delivery)
+    assert await worker._claim_delivery() is None
+    # Crash/restart before the periodic summary: authoritative receipts survive.
+    assert (await promos.get_promo(campaign["id"], ADMIN))["status"] == "running"
+    before = bot.send_message.await_count
+    await worker._refresh_running_campaigns()
+    final = await promos.get_promo(campaign["id"], ADMIN)
+    assert final["status"] == "completed"
+    assert final["sent_count"] == 3
+    assert final["queued_count"] == 0
+    await worker._refresh_running_campaigns()
+    assert bot.send_message.await_count == before
+
+
+@pytest.mark.asyncio
+async def test_periodic_recount_keeps_cancelled_campaign_and_reconciles_counters():
+    bot = fake_bot()
+    campaign = await draft(payload(buttons=1, album=False))
+    tested = await _test_and_deliver(campaign, bot)
+    campaign = await promos.get_promo(campaign["id"], ADMIN)
+    await promos.start_promo(
+        campaign["id"], ADMIN, bot, campaign["revision"], tested["content_hash"], 3
+    )
+    delivery = await worker._claim_delivery()
+    await worker.process_delivery(bot, delivery)
+    async with db_backend.connect() as conn:
+        await conn.execute(
+            "UPDATE notification_campaigns SET status='cancelled' WHERE id=?",
+            (campaign["id"],),
+        )
+        await conn.execute(
+            "UPDATE notification_deliveries SET status='cancelled' WHERE campaign_id=? AND status='queued'",
+            (campaign["id"],),
+        )
+        await conn.commit()
+    await worker._refresh_running_campaigns()
+    final = await promos.get_promo(campaign["id"], ADMIN)
+    assert final["status"] == "cancelled"
+    assert final["sent_count"] == 1
+    assert final["cancelled_count"] == 2
+    assert final["queued_count"] == 0
+    assert await worker._claim_delivery() is None

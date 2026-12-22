@@ -9,6 +9,20 @@ logger = logging.getLogger(__name__)
 load_project_env()
 
 
+def _bounded_runtime_number(name: str, default: float, low: float, high: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = type(default)(raw)
+        if low <= value <= high:
+            return value
+    except (ValueError, OverflowError):
+        pass
+    logger.warning("Invalid operational setting %s; using default", name)
+    return default
+
+
 @dataclass
 class Config:
     # Telegram
@@ -24,6 +38,16 @@ class Config:
     REDIS_RECOVERY_INTERVAL_SECONDS: float = float(os.getenv("REDIS_RECOVERY_INTERVAL_SECONDS", "5"))
     TELEGRAM_WEBHOOK_QUEUE_WARN_MS: float = float(os.getenv("TELEGRAM_WEBHOOK_QUEUE_WARN_MS", "1000"))
     TELEGRAM_HANDLER_SLOW_WARN_MS: float = float(os.getenv("TELEGRAM_HANDLER_SLOW_WARN_MS", "5000"))
+    # Managed environment policy. Invalid values retain safe defaults.
+    NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT: int = field(default_factory=lambda: int(
+        _bounded_runtime_number("NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT", 4, 1, 8)
+    ))
+    NOTIFICATION_CAMPAIGN_REFRESH_SECONDS: float = field(default_factory=lambda: float(
+        _bounded_runtime_number("NOTIFICATION_CAMPAIGN_REFRESH_SECONDS", 30.0, 5.0, 120.0)
+    ))
+    NOTIFICATION_CAMPAIGN_BREATHER_SECONDS: float = field(default_factory=lambda: float(
+        _bounded_runtime_number("NOTIFICATION_CAMPAIGN_BREATHER_SECONDS", 0.25, 0.05, 2.0)
+    ))
 
     # T-Bank (legacy)
     TBANK_TERMINAL_KEY: str = os.getenv("TBANK_TERMINAL_KEY", "")

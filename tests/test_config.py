@@ -272,3 +272,29 @@ class TestConfig:
         assert nano_banana_2_service.fallback_provider is None
         assert nano_banana_pro_service.primary_provider.base_url == "https://api.kie.ai"
         assert nano_banana_pro_service.fallback_provider is None
+
+
+def test_notification_campaign_runtime_config_defaults_overrides_and_invalid_values(monkeypatch):
+    names = (
+        "NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT",
+        "NOTIFICATION_CAMPAIGN_REFRESH_SECONDS",
+        "NOTIFICATION_CAMPAIGN_BREATHER_SECONDS",
+    )
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    cfg = Config()
+    assert (cfg.NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT,
+            cfg.NOTIFICATION_CAMPAIGN_REFRESH_SECONDS,
+            cfg.NOTIFICATION_CAMPAIGN_BREATHER_SECONDS) == (4, 30.0, 0.25)
+    for name, value in zip(names, ("2", "45", "0.5")):
+        monkeypatch.setenv(name, value)
+    cfg = Config()
+    assert (cfg.NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT,
+            cfg.NOTIFICATION_CAMPAIGN_REFRESH_SECONDS,
+            cfg.NOTIFICATION_CAMPAIGN_BREATHER_SECONDS) == (2, 45.0, 0.5)
+    for name, value in zip(names, ("0", "nan", "-1")):
+        monkeypatch.setenv(name, value)
+    cfg = Config()
+    assert (cfg.NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT,
+            cfg.NOTIFICATION_CAMPAIGN_REFRESH_SECONDS,
+            cfg.NOTIFICATION_CAMPAIGN_BREATHER_SECONDS) == (4, 30.0, 0.25)

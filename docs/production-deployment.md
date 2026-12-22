@@ -244,6 +244,13 @@ Use `aiogram.event` handler durations and the following warning fields:
 Warning thresholds are environment-configurable:
 `TELEGRAM_WEBHOOK_QUEUE_WARN_MS=1000`,
 `TELEGRAM_HANDLER_SLOW_WARN_MS=5000` (defaults; milliseconds).
+Campaign load policy is managed by the backend environment, requiring no
+source edit or new build: `NOTIFICATION_INTERACTIVE_BACKLOG_LIMIT=4` (1–8),
+`NOTIFICATION_CAMPAIGN_REFRESH_SECONDS=30` (5–120 seconds), and
+`NOTIFICATION_CAMPAIGN_BREATHER_SECONDS=0.25` (0.05–2 seconds).
+These are read when the backend starts; use the existing managed environment
+and controlled service restart to apply changes. Out-of-range and nonnumeric
+values fall back to the documented defaults; no recipient data is changed.
 Keep the existing `REDIS_OPERATION_TIMEOUT_SECONDS` and
 `REDIS_RECOVERY_INTERVAL_SECONDS` unless measured production evidence
 justifies changing them. Do not infer successful user delivery from a

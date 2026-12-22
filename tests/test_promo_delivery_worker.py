@@ -346,3 +346,93 @@ async def test_success_logs_only_identifiers_and_delivery_metadata(monkeypatch, 
     assert "duration_ms=" in caplog.text
     assert "Promo" not in caplog.text
     assert "https://" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_bulk_worker_amortizes_full_campaign_recount(monkeypatch):
+    import asyncio
+
+    clock = [100.0]
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(worker, "ensure_internal_admin_notification_schema", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_test_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_cancel_obsolete_tests", AsyncMock())
+    monkeypatch.setattr(worker, "_claim_test_delivery", AsyncMock(return_value=None))
+    deliveries = [item() for _ in range(50)]
+    monkeypatch.setattr(worker, "_claim_delivery", AsyncMock(side_effect=[*deliveries, asyncio.CancelledError()]))
+    monkeypatch.setattr(worker, "process_delivery", AsyncMock())
+    refresh = AsyncMock()
+    monkeypatch.setattr(worker, "_refresh_campaign", refresh)
+    connection = Connection()
+    connection.cursor.fetchall.return_value = [{"id": 9}]
+    monkeypatch.setattr(worker.db_backend, "connect", lambda: connection)
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await worker.notification_campaign_worker(SimpleNamespace())
+
+    assert worker.process_delivery.await_count == 50
+    assert 1 <= refresh.await_count <= 2
+    assert all(call.args == (9,) for call in refresh.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_bulk_worker_yields_before_claim_while_interactive_backlog(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(worker, "ensure_internal_admin_notification_schema", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_test_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_cancel_obsolete_tests", AsyncMock())
+    monkeypatch.setattr(worker, "_claim_test_delivery", AsyncMock(return_value=None))
+    claim = AsyncMock(return_value=None)
+    monkeypatch.setattr(worker, "_claim_delivery", claim)
+    monkeypatch.setattr(worker, "_INTERACTIVE_BUSY", lambda: True, raising=False)
+
+    async def interrupted_sleep(seconds):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=interrupted_sleep, CancelledError=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await worker.notification_campaign_worker(SimpleNamespace())
+    claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bulk_worker_resumes_after_backlog_and_keeps_test_delivery_immediate(monkeypatch):
+    import asyncio
+
+    now = [100.0]
+    busy = [True]
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(worker, "_INTERACTIVE_BUSY", lambda: busy[0])
+    monkeypatch.setattr(worker, "ensure_internal_admin_notification_schema", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_recover_expired_test_leases", AsyncMock())
+    monkeypatch.setattr(worker, "_cancel_obsolete_tests", AsyncMock())
+    monkeypatch.setattr(worker, "_refresh_running_campaigns", AsyncMock())
+    test_claim = AsyncMock(side_effect=[item(is_test=True), None, asyncio.CancelledError()])
+    monkeypatch.setattr(worker, "_claim_test_delivery", test_claim)
+    mass_claim = AsyncMock(return_value=item())
+    monkeypatch.setattr(worker, "_claim_delivery", mass_claim)
+    process = AsyncMock()
+    monkeypatch.setattr(worker, "process_delivery", process)
+    refresh = AsyncMock()
+    monkeypatch.setattr("bot.promo_campaigns.refresh_test_state", refresh)
+
+    async def sleep(seconds):
+        now[0] += seconds
+        busy[0] = False
+
+    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await worker.notification_campaign_worker(SimpleNamespace())
+    assert process.await_count == 2
+    assert process.await_args_list[0].args[1]["is_test"]
+    assert not process.await_args_list[1].args[1]["is_test"]
+    mass_claim.assert_awaited_once()
+    refresh.assert_awaited_once()

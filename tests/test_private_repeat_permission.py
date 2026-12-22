@@ -351,7 +351,7 @@ async def test_shared_kie_adapter_never_logs_private_urls(monkeypatch, caplog, o
     assert secret not in json.dumps(result)
 
 @pytest.mark.asyncio
-async def test_new_owner_publication_suggests_safe_repeat_slots_without_mutation(monkeypatch):
+async def test_new_owner_publication_offers_slots_without_implicitly_retaining_them(monkeypatch):
     author = await database.get_or_create_user(930089)
     face, outfit = "https://example.test/face.png", "https://example.test/outfit.png"
     await database.add_generation_task(author.id, author.telegram_id, "auto-grant-detail", "image", "banana_pro",
@@ -359,7 +359,8 @@ async def test_new_owner_publication_suggests_safe_repeat_slots_without_mutation
     await database.complete_video_task("auto-grant-detail", "https://example.test/result.png")
     monkeypatch.setattr(miniapp, "DATABASE_PATH", database.DATABASE_PATH)
     detail = await miniapp._fetch_task_detail(author.telegram_id, "auto-grant-detail")
-    assert detail["default_repeat_reference_selection"] == {"images": [0, 1]}
+    assert detail["default_repeat_reference_selection"] == {"images": []}
+    assert detail["selectable_repeat_reference_selection"] == {"images": [0, 1]}
     assert detail["feed_repeat_reference_selection"] == {"images": []}
     assert database.generation_repeat_reference_selection(await database.get_generation_task_payload("auto-grant-detail")) == []
     await database.share_to_feed("auto-grant-detail", author.id, repeat_reference_image_indices=[1])
@@ -370,7 +371,7 @@ async def test_new_owner_publication_suggests_safe_repeat_slots_without_mutation
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["feed", "profile"])
-async def test_bot_automatic_publish_grants_available_owned_slots_only(scope):
+async def test_bot_automatic_publish_does_not_retain_photo_without_explicit_selection(scope):
     from bot.handlers import publication_scope_compat as publication
 
     author = await database.get_or_create_user(930099)
@@ -383,7 +384,10 @@ async def test_bot_automatic_publish_grants_available_owned_slots_only(scope):
     assert card
     assert card["reference_images"] == []
     raw = await database.get_generation_task_payload(card["id"])
-    assert database.generation_repeat_reference_selection(raw) == [ref]
+    assert database.generation_repeat_reference_selection(raw) == []
+    await publish("auto-publish", author.id, repeat_reference_image_indices=[0])
+    await publish("auto-publish", author.id, automatic_repeat_selection=True)
+    assert database.generation_repeat_reference_selection(await database.get_generation_task_payload(card["id"])) == [ref]
     # Editing a historical publication with no selected private materials is
     # not a reason to grant anything; deliberate removal persists.
     await publish("auto-publish", author.id, repeat_reference_image_indices=[])
@@ -428,6 +432,7 @@ async def test_happywan_owner_can_keep_only_video_without_showing_any_refs(monke
     monkeypatch.setattr(miniapp, "DATABASE_PATH", database.DATABASE_PATH)
     detail = await miniapp._fetch_task_detail(author.telegram_id, "happywan-private-video-only")
     assert detail["selectable_repeat_reference_selection"] == {"images": [0], "videos": [0]}
+    assert detail["default_repeat_reference_selection"] == {"images": [], "videos": []}
     card = await database.share_to_feed(
         "happywan-private-video-only", author.id, references_visible=False,
         repeat_reference_image_indices=[], repeat_reference_video_indices=[0],
@@ -436,6 +441,10 @@ async def test_happywan_owner_can_keep_only_video_without_showing_any_refs(monke
     assert database.generation_repeat_reference_selection_by_kind(payload) == {
         "images": [], "videos": [video],
     }
+    from bot.services.wan3_prime_repeat import legacy_video_plan
+    plan = legacy_video_plan(payload)
+    assert [slot["binding"] for slot in plan["images"]] == ["upload"]
+    assert [slot["binding"] for slot in plan["videos"]] == ["fixed"]
     public = await database.get_feed_generation_card(card["id"], viewer_user_id=viewer.id)
     assert photo not in json.dumps(public)
     assert video not in json.dumps(public)
