@@ -377,6 +377,18 @@ async def _submit_fallback(task_id: str) -> None:
             if not active:
                 await db.rollback()
                 return
+            # Re-read after the generation lock: another worker may have
+            # transitioned the route while we were waiting for that lock.
+            current = await (
+                await db.execute(
+                    "SELECT phase FROM seedance_provider_routes WHERE task_id = ?",
+                    (task_id,),
+                )
+            ).fetchone()
+        if not current:
+            await db.rollback()
+            return
+        recovering_uncertain = current["phase"] == "submitting"
         cursor = await db.execute(
             "UPDATE seedance_provider_routes SET phase = 'submitting', lease_until = ? "
             "WHERE task_id = ? AND phase IN ('primary', 'ready', 'submitting') AND lease_until < ? "
@@ -413,8 +425,11 @@ async def _submit_fallback(task_id: str) -> None:
     except NeironychAPIError as exc:
         # 409, 5xx and transport failures can mean accepted. Reconcile with
         # precisely the same key, never create another provider attempt.
-        if exc.status in {400, 401, 402, 403, 404, 422, 429}:
+        if not recovering_uncertain and exc.status in {400, 401, 402, 403, 404, 422, 429}:
             await _neironych_failed(task_id, payload, str(exc.status))
+        # A later rejection does not establish that an earlier ambiguous POST
+        # was never accepted. Keep the existing route/key/lease, and never
+        # open another paid provider route on this evidence alone.
         logger.warning(
             "Seedance fallback submission response: task_id=%s status=%s",
             task_id,
