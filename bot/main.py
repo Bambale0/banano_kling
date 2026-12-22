@@ -3180,7 +3180,12 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher | None = None):
         asyncio.create_task(run_generation_worker())
         asyncio.create_task(_memory_dump_loop(bot))
         asyncio.create_task(_db_backup_loop())
-        ensure_notification_campaign_worker(bot)
+        ensure_notification_campaign_worker(
+            bot,
+            interactive_busy=lambda: (
+                len(_TELEGRAM_WEBHOOK_TASKS) >= TELEGRAM_WEBHOOK_CONCURRENCY_LIMIT // 2
+            ),
+        )
         ensure_support_outbox_worker(bot)
         from bot.referral_notifications import ensure_referral_notification_worker
 

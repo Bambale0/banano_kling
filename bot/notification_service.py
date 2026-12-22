@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
@@ -32,7 +33,9 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
 LEASE_SECONDS = 90
 MAX_ATTEMPTS = 5
-BATCH_DELAY_SECONDS = 0.05
+BATCH_DELAY_SECONDS = 0.25
+CAMPAIGN_REFRESH_SECONDS = 30.0
+_INTERACTIVE_BUSY: Callable[[], bool] = lambda: False
 _WORKER_TASK: asyncio.Task[None] | None = None
 assert REQUEST_TIMEOUT_SECONDS < LEASE_SECONDS
 
@@ -576,13 +579,37 @@ async def _refresh_campaign(campaign_id: int) -> None:
         await connection.commit()
 
 
+async def _refresh_running_campaigns() -> None:
+    """Reconcile from persisted deliveries on a bounded cadence, including after restart."""
+    started = time.monotonic()
+    async with db_backend.connect() as connection:
+        connection.row_factory = db_backend.Row
+        cursor = await connection.execute(
+            """
+            SELECT id FROM notification_campaigns
+            WHERE status = 'running'
+               OR (status = 'cancelled' AND audience_count <>
+                   sent_count + failed_count + blocked_count + cancelled_count)
+            ORDER BY id
+            """
+        )
+        campaign_ids = [int(row["id"]) for row in await cursor.fetchall()]
+    for campaign_id in campaign_ids:
+        await _refresh_campaign(campaign_id)
+    if campaign_ids:
+        logger.info(
+            "Notification campaign statistics refreshed: campaigns=%s duration_ms=%.1f",
+            len(campaign_ids), (time.monotonic() - started) * 1000,
+        )
+
+
 async def _refresh_item(item: dict[str, Any]) -> None:
     if item.get("is_test"):
         from bot.promo_campaigns import refresh_test_state
 
         await refresh_test_state(int(item["campaign_id"]), item.get("content_hash"))
-    else:
-        await _refresh_campaign(int(item["campaign_id"]))
+    # Bulk progress is reconciled periodically, not by scanning the entire
+    # audience after every recipient. Test-send results remain immediate.
 
 
 async def notification_campaign_worker(bot: Bot) -> None:
@@ -590,10 +617,25 @@ async def notification_campaign_worker(bot: Bot) -> None:
     await _recover_expired_leases()
     await _recover_expired_test_leases()
     logger.info("Notification campaign worker started")
+    next_campaign_refresh = 0.0
     while True:
         item: dict[str, Any] | None = None
         try:
+            # Give interactive Telegram updates priority before claiming work.
+            # An already claimed delivery always finishes under its existing fence.
+            if _INTERACTIVE_BUSY():
+                await asyncio.sleep(POLL_SECONDS)
+                continue
+            if time.monotonic() >= next_campaign_refresh:
+                try:
+                    await _refresh_running_campaigns()
+                finally:
+                    # Even a slow or failed scan must not trigger a retry storm.
+                    next_campaign_refresh = time.monotonic() + CAMPAIGN_REFRESH_SECONDS
             await _cancel_obsolete_tests()
+            if _INTERACTIVE_BUSY():
+                await asyncio.sleep(POLL_SECONDS)
+                continue
             item = await _claim_test_delivery() or await _claim_delivery()
             if item is None:
                 await _recover_expired_leases()
@@ -621,8 +663,12 @@ async def notification_campaign_worker(bot: Bot) -> None:
             await asyncio.sleep(POLL_SECONDS)
 
 
-def ensure_notification_campaign_worker(bot: Bot) -> asyncio.Task[None]:
-    global _WORKER_TASK
+def ensure_notification_campaign_worker(
+    bot: Bot, *, interactive_busy: Callable[[], bool] | None = None
+) -> asyncio.Task[None]:
+    global _WORKER_TASK, _INTERACTIVE_BUSY
+    if interactive_busy is not None:
+        _INTERACTIVE_BUSY = interactive_busy
     if _WORKER_TASK is None or _WORKER_TASK.done():
         _WORKER_TASK = asyncio.create_task(
             notification_campaign_worker(bot), name="notification-campaign-worker"
