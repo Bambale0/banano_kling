@@ -872,7 +872,7 @@ async def redirect_typed_video_repeat(callback, task) -> bool:
         source = (await recipe_privacy_rows([source]))[0]
         typed = parse_video_repeat_grant(source.get("feed_repeat_reference_selection"))
         if typed is None and not published_child and tagged_child:
-            raise VideoRepeatReferenceError("Разрешение на повтор изменилось.")
+            raise VideoRepeatReferenceError("Повтор недоступен.")
         import bot.miniapp as miniapp_module
         from bot.database import get_or_create_user
 
@@ -954,7 +954,7 @@ async def verify_video_repeat_before_charge(request: web.Request) -> web.Respons
             or not (current.get("is_public_feed") or current.get("is_profile_visible"))
             or _video_repeat_snapshot(current) != authorization["snapshot"]
         ):
-            raise VideoRepeatReferenceError("Разрешение на повтор изменилось. Откройте публикацию заново.")
+            raise VideoRepeatReferenceError("Повтор недоступен. Откройте публикацию заново.")
         if missing_local_upload_sources(authorization["active_media"]):
             raise VideoRepeatReferenceError("Референсы для повтора больше недоступны.")
         if authorization.get("personalization_hash"):
@@ -971,7 +971,7 @@ async def verify_video_repeat_before_charge(request: web.Request) -> web.Respons
         )
         return web.json_response(
             {"ok": False, "code": "repeat_permission_changed",
-             "error": "Разрешение или исходные файлы изменились. Откройте публикацию заново."},
+             "error": "Повтор недоступен. Откройте публикацию заново."},
             status=400,
         )
     return None

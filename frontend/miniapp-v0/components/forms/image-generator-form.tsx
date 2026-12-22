@@ -458,19 +458,17 @@ export function ImageGeneratorForm({
             libraryFiles={savedReferences.filter((item) => item.type === 'image')}
             libraryLabel="Сохранённые фото-референсы"
           />
-          <p className="text-xs text-muted-foreground">
-            {isFeedRemix && imageRepeatSourceSlots > 0
-              ? `Для этого повтора нужно фото: ${imageRepeatSourceSlots}. Добавьте свои фото вместо скрытых референсов в исходном порядке.`
-              : requiresPersonalPhoto
-              ? 'Добавьте своё фото для повтора с промптом автора. Выбранные варианты его не заменяют.'
-              : isFeedRemix
-              ? references.length > 0
-                ? 'Выбранные файлы заменят или дополнят исходные референсы перед повтором.'
-                : 'Для повтора используются доступные исходные референсы. Если чего-то не хватает, добавьте свои фото.'
-              : model?.requires_reference
-                ? 'Для этой модели нужен хотя бы один исходник или референс.'
-                : 'Можно добавить референсы для стиля, композиции или сохранения деталей.'}
-          </p>
+          {isFeedRemix ? (
+            imageRepeatSourceSlots > 0 || requiresPersonalPhoto ? (
+              <p className="text-xs text-muted-foreground">
+                {imageRepeatSourceSlots > 0 ? `Добавьте свои фото: ${imageRepeatSourceSlots}.` : 'Добавьте своё фото.'}
+              </p>
+            ) : null
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {model?.requires_reference ? 'Добавьте хотя бы одно фото.' : 'Можно добавить референсы для стиля, композиции или сохранения деталей.'}
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">

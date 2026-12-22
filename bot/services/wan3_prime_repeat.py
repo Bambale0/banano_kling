@@ -101,7 +101,7 @@ def build_repeat_plan(source: dict[str, Any]) -> dict[str, Any]:
     try:
         grant = parse_video_repeat_grant(source.get("feed_repeat_reference_selection"))
     except ValueError as exc:
-        raise Wan3PrimeValidationError("Разрешение на повтор повреждено", status=409) from exc
+        raise Wan3PrimeValidationError("Повтор недоступен. Откройте публикацию заново.", status=409) from exc
     grant = grant or {"version": 1, "images": [], "videos": []}
     slots = source_slots(recipe)
     fixed = set()
@@ -111,7 +111,7 @@ def build_repeat_plan(source: dict[str, Any]) -> dict[str, Any]:
             try:
                 resolved = resolve_reference_source(value, candidates)
             except ValueError as exc:
-                raise Wan3PrimeValidationError("Разрешение содержит неоднозначный референс", status=409) from exc
+                raise Wan3PrimeValidationError("Не удалось подготовить повтор. Откройте публикацию заново.", status=409) from exc
             if resolved is None:
                 raise Wan3PrimeValidationError("Разрешённый референс отсутствует в рецепте", status=409)
             fixed.add(resolved)
@@ -265,7 +265,7 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
         plan = await get_repeat_plan(actor, source_id)
     if public_input.get("repeat_plan_hash") != plan["hash"]:
         raise Wan3PrimeValidationError(
-            "Разрешение изменилось. Откройте повтор заново", status=409,
+            "Повтор недоступен. Откройте публикацию заново.", status=409,
             code="repeat_plan_changed" if (
                 plan.get("personalization_hash")
                 or (plan["recipe"]["model"] in {"happywan", "happywan_prime"} and "repeat_user_values" in public_input)
@@ -402,7 +402,7 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
     if (not row or row["status"] != "completed" or not (row["is_public_feed"] or row["is_profile_visible"])
             or build_repeat_plan(row)["hash"] != context["source_hash"]):
         raise Wan3PrimeValidationError(
-            "Разрешение на повтор отозвано или изменилось", status=409,
+            "Повтор недоступен. Откройте публикацию заново.", status=409,
             code="repeat_plan_changed" if context.get("happywan_choices") else "validation_error",
         )
     if context.get("personalization_hash"):

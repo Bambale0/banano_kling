@@ -324,6 +324,7 @@ async def share_to_feed_scoped(
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
     allow_downstream: bool | None = None,
+    automatic_repeat_selection: bool = False,
     blurred: bool | None = None,
     publication_scope: str = "feed",
     adult_content: bool = False,
@@ -340,6 +341,7 @@ async def share_to_feed_scoped(
         repeat_reference_image_indices=repeat_reference_image_indices,
         repeat_reference_video_indices=repeat_reference_video_indices,
         **({"allow_downstream": allow_downstream} if allow_downstream is not None else {}),
+        **({"automatic_repeat_selection": True} if automatic_repeat_selection else {}),
         blurred=blurred,
         publication_scope=publication_scope,
         adult_content=adult_content,
@@ -371,6 +373,7 @@ async def share_to_profile(
     repeat_reference_image_indices: list[int] | None = None,
     repeat_reference_video_indices: list[int] | None = None,
     allow_downstream: bool | None = None,
+    automatic_repeat_selection: bool = False,
     blurred: bool | None = None,
     happywan_choice_fields: tuple[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any] | None:
@@ -419,6 +422,12 @@ async def share_to_profile(
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        if automatic_repeat_selection:
+            defaults = database.generation_default_repeat_reference_indices(
+                row, database.generation_publication_references(row),
+            )
+            repeat_reference_image_indices = defaults["images"]
+            repeat_reference_video_indices = defaults.get("videos")
         repeat_reference_selection = database._repeat_reference_selection_for_publication(
             row,
             repeat_reference_image_indices,
@@ -820,7 +829,7 @@ async def publish_only_to_profile_with_blur(callback: types.CallbackQuery):
         await callback.answer("Генерация не найдена", show_alert=True)
         return
     blurred = blur_value == "1"
-    card = await share_to_profile(task_id, user.id, blurred=blurred)
+    card = await share_to_profile(task_id, user.id, blurred=blurred, automatic_repeat_selection=True)
     if not card:
         await callback.answer("Не удалось добавить в профиль", show_alert=True)
         return

@@ -51,16 +51,16 @@ def parse_video_repeat_grant(raw: Any) -> dict[str, Any] | None:
     try:
         data = json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError) as exc:
-        raise VideoRepeatContractError("Разрешение на повтор повреждено. Попросите автора обновить публикацию.") from exc
+        raise VideoRepeatContractError("Повтор недоступен. Откройте публикацию заново.") from exc
     if isinstance(data, dict) and set(data) <= {"images"} and data.get("images", []) == []:
         return None
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
-        raise VideoRepeatContractError("Разрешение на повтор устарело. Попросите автора обновить публикацию.")
+        raise VideoRepeatContractError("Повтор недоступен. Откройте публикацию заново.")
     result: dict[str, Any] = {"version": 1}
     for kind in ("images", "videos"):
         values = data.get(kind)
         if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
-            raise VideoRepeatContractError("Разрешение на повтор повреждено. Попросите автора обновить публикацию.")
+            raise VideoRepeatContractError("Повтор недоступен. Откройте публикацию заново.")
         result[kind] = list(dict.fromkeys(value.strip() for value in values))
     return result
 
@@ -234,7 +234,7 @@ def build_video_repeat_plan(
     # Repeating it does not grant clients URLs or expose the server-side media.
     data = source_request(task)
     if any(data.get(key) for key in PROVIDER_ASSET_KEYS):
-        raise VideoRepeatContractError("Этот рецепт использует сохранённые аудио или персонажей провайдера, не входящие в разрешение на фото и видео.")
+        raise VideoRepeatContractError("Для этого повтора требуется другой сценарий.")
     model = str(task.get("model") or data.get("v_model") or "")
     if model == "seedance_2_5":
         identity = data.get("seedance25_identity_transfer", data.get("identityTransfer", False))

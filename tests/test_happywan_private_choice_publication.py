@@ -239,7 +239,7 @@ async def _exercise_publication(monkeypatch):
             await repeat.verify_repeat_in_transaction(verify, context)
     async with choices.db_backend.connect() as conn:
         conn.row_factory = choices.db_backend.Row
-        with pytest.raises(ValueError, match="отозвано"):
+        with pytest.raises(ValueError, match="Повтор недоступен"):
             await repeat.verify_repeat_in_transaction(conn, launch_context)
     assert await personalization.get_repeat_fields(source_id) == []
     assert await choices.published_path(*identity) is None
@@ -315,7 +315,7 @@ async def test_happywan_replaces_only_the_named_photo_and_rejects_stale_membersh
             object(),
         )
     fields[0]["image_choices"][0]["label"] = "Новый вариант"
-    with pytest.raises(ValueError, match="Разрешение изменилось"):
+    with pytest.raises(ValueError, match="Повтор недоступен"):
         await repeat.compile_repeat(actor, body, object())
 
 

@@ -508,13 +508,10 @@ function Wan3PrimeFormSession({ draftOnly = false, onDraftChange, expectedModel,
       </div>
       {recipe.scenario === 'edit' ? <p className="rounded-lg border border-cyan/20 bg-cyan/5 p-3 text-xs leading-relaxed">Загрузите видео для редактирования. Опишите, что изменить и что сохранить. Фото и дополнительные видео помогут передать нужные детали.</p> : null}
     </section>
-    {sourceId ? <section className={CARD} aria-label="Материалы для повтора">
+    {sourceId && (planLoading || repeatPlan?.slots.some(slot => slot.binding === 'upload')) ? <section className={CARD} aria-label="Материалы для повтора">
       <h3 className="text-sm font-semibold">Повтор публикации Wan</h3>
-      <p className="text-xs text-muted-foreground">Выберите готовые детали отдельно. Загрузите свои файлы только в свободные места; варианты автора не требуют повторной загрузки.</p>
-      {planLoading ? <p role="status">Проверяю разрешения…</p> : null}
-      {repeatPlan?.slots.map(slot => slot.binding === 'choice' ? null : slot.binding === 'fixed'
-        ? <p key={slot.key} className="rounded-lg border border-border p-3 text-xs">{repeatSlotTitle(slot)} · материал автора, подставится при запуске</p>
-        : <MediaField key={slot.key} {...mediaProps} title={repeatSlotTitle(slot)} label={`Загрузить ${repeatSlotTitle(slot)}`}
+      {planLoading ? <p role="status">Подготавливаем повтор…</p> : null}
+      {repeatPlan?.slots.map(slot => slot.binding !== 'upload' ? null : <MediaField key={slot.key} {...mediaProps} title={repeatSlotTitle(slot)} label={`Загрузить ${repeatSlotTitle(slot)}`}
             kind={slot.kind} limit={1} prefix={repeatSlotTitle(slot) + ' '} offset={1}
             values={recipe.repeat_replacements?.[slot.key] ? [recipe.repeat_replacements[slot.key]] : []}
             onChange={urls => setRecipe(old => { const replacements = { ...old.repeat_replacements }; if (urls[0]) replacements[slot.key] = urls[0]; else delete replacements[slot.key]; return { ...old, repeat_replacements: replacements } })} />)}
