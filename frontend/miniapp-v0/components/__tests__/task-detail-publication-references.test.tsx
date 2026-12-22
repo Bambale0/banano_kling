@@ -207,6 +207,34 @@ describe('TaskDetailPanel publication references', () => {
     })))
   })
 
+  it('HappyWan can hide all public refs and select only the video for repeat', async () => {
+    const context = mockedUseApp.getMockImplementation()!()
+    mockedUseApp.mockReturnValue({ ...context, taskDetail: {
+      ...context.taskDetail!, task_id: 'happywan-video-only', model: 'happywan',
+      publication_reference_images: ['https://example.test/portrait.jpg'],
+      publication_reference_image_indices: [2],
+      publication_reference_videos: ['https://example.test/motion.mp4'],
+      publication_reference_video_indices: [5],
+      default_repeat_reference_selection: { images: [2], videos: [5] },
+      selectable_repeat_reference_selection: { images: [2], videos: [5] },
+    } } as ReturnType<typeof useApp>)
+    render(<TaskDetailPanel />)
+    fireEvent.click(screen.getByRole('button', { name: /^Опубликовать$/ }))
+    expect(screen.queryByText('Референсы в публикации')).not.toBeInTheDocument()
+    const photo = screen.getByRole('button', { name: 'Фото 1 для повтора' })
+    const video = screen.getByRole('button', { name: 'Видео 1 для повтора' })
+    expect(photo).toHaveAttribute('aria-pressed', 'true')
+    expect(video).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(photo)
+    expect(photo).toHaveAttribute('aria-pressed', 'false')
+    expect(video).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getAllByRole('button', { name: /^Опубликовать$/ })[0])
+    await waitFor(() => expect(mockedPublish).toHaveBeenCalledWith('happywan-video-only', expect.objectContaining({
+      referencesVisible: false, promptVisible: false,
+      repeatReferenceImageIndices: [], repeatReferenceVideoIndices: [5],
+    })))
+  })
+
   it('lets a Seedance author inspect refs, then exclude their face from publication', async () => {
     render(<TaskDetailPanel />)
 

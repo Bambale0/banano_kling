@@ -21,6 +21,7 @@ const newest = Array.from({ length: 8 }, (_, i) => makeTask(20 - i))
 const original = { ...makeTask(12), is_public_feed: true, is_profile_visible: true, publication_scope: 'feed',
   publication_reference_images: ['https://example.test/own-photo.jpg'], publication_reference_image_indices: [2],
   publication_reference_videos: ['https://example.test/own-video.mp4'], publication_reference_video_indices: [5],
+  selectable_repeat_reference_selection: { images: [2], videos: [5] },
   feed_repeat_reference_selection: { images: [2], videos: [5] } }
 const bootstrap = { ok: true, telegram_id: 424242, first_name: 'Synthetic', last_name: 'Owner', telegram_username: 'e2e_owner', photo_url: '',
   referral_code: 'SYNTHETIC', profile_link: '', referral_link: '', channel_url: '', prompt_repeat_balance_rub: 0, prompt_repeat_total_rub: 0,
@@ -87,7 +88,10 @@ try {
     await older.click()
     await page.getByRole('button', { name: 'Настроить публикацию', exact: true }).click()
     await page.getByRole('heading', { name: 'Что показать в публикации' }).waitFor()
-    assert.equal(await page.getByRole('group', { name: 'Референсы для повторов' }).count(), 0)
+    const choices = page.getByRole('group', { name: 'Референсы для повтора' })
+    assert.equal(await choices.count(), 1)
+    assert.equal(await choices.getByRole('button', {name:'Фото 1 для повтора'}).getAttribute('aria-pressed'), String(expectedGrant.images.includes(2)))
+    assert.equal(await choices.getByRole('button', {name:'Видео 1 для повтора'}).getAttribute('aria-pressed'), String(expectedGrant.videos.includes(5)))
     assert.equal(await page.getByRole('checkbox', { name: /для повторов/ }).count(), 0)
     await page.getByRole('button', { name: 'Сохранить публикацию', exact: true }).click()
     await page.waitForFunction(() => document.body.textContent.includes('Настройки публикации сохранены') || document.body.textContent.includes('Опубликовано'))

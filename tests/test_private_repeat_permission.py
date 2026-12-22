@@ -365,6 +365,8 @@ async def test_new_owner_publication_suggests_safe_repeat_slots_without_mutation
     await database.share_to_feed("auto-grant-detail", author.id, repeat_reference_image_indices=[1])
     detail = await miniapp._fetch_task_detail(author.telegram_id, "auto-grant-detail")
     assert detail["default_repeat_reference_selection"] == {"images": [1]}
+    assert detail["selectable_repeat_reference_selection"] == {"images": [0, 1]}
+    assert detail["feed_repeat_reference_selection"] == {"images": [1]}
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["feed", "profile"])
@@ -398,7 +400,46 @@ def test_unsupported_video_and_inherited_private_recipe_get_no_new_default():
     refs = database.generation_publication_references(task)
     assert refs["image_indices"]
     assert database.generation_default_repeat_reference_indices(task, refs) == {"images": [], "videos": []}
+    assert database.generation_selectable_repeat_reference_indices(task, refs) == {"images": [], "videos": []}
     private = {"type": "image", "status": "completed", "source_feed_gen_id": 45, "request_data": {"private_repeat_reference_images": [own],
                "source_reference_images": [own]}}
     assert database.generation_publication_references(private)["images"] == []
     assert database.generation_default_repeat_reference_indices(private, database.generation_publication_references(private)) == {"images": []}
+    assert database.generation_selectable_repeat_reference_indices(private, database.generation_publication_references(private)) == {"images": []}
+
+
+@pytest.mark.asyncio
+async def test_happywan_owner_can_keep_only_video_without_showing_any_refs(monkeypatch):
+    author = await database.get_or_create_user(930121)
+    viewer = await database.get_or_create_user(930122)
+    photo = "https://example.test/owner-photo.png"
+    video = "https://example.test/owner-motion.mp4"
+    await database.add_generation_task(
+        author.id, author.telegram_id, "happywan-private-video-only", "video", "happywan",
+        model="happywan", prompt="Synthetic motion", duration=5,
+        request_data={
+            "v_model": "happywan", "scenario": "edit", "prompt": "Synthetic motion",
+            "reference_images": [photo], "reference_image_urls": [photo],
+            "reference_video_urls": [video], "reference_audio_urls": [],
+            "resolution": "720P", "duration": 5, "audio": False, "aspect_ratio": "9:16",
+        },
+    )
+    await database.complete_video_task("happywan-private-video-only", "https://example.test/result.mp4")
+    monkeypatch.setattr(miniapp, "DATABASE_PATH", database.DATABASE_PATH)
+    detail = await miniapp._fetch_task_detail(author.telegram_id, "happywan-private-video-only")
+    assert detail["selectable_repeat_reference_selection"] == {"images": [0], "videos": [0]}
+    card = await database.share_to_feed(
+        "happywan-private-video-only", author.id, references_visible=False,
+        repeat_reference_image_indices=[], repeat_reference_video_indices=[0],
+    )
+    payload = await database.get_generation_task_payload(card["id"])
+    assert database.generation_repeat_reference_selection_by_kind(payload) == {
+        "images": [], "videos": [video],
+    }
+    public = await database.get_feed_generation_card(card["id"], viewer_user_id=viewer.id)
+    assert photo not in json.dumps(public)
+    assert video not in json.dumps(public)
+    assert await miniapp._fetch_task_detail(viewer.telegram_id, "happywan-private-video-only") is None
+    detail = await miniapp._fetch_task_detail(author.telegram_id, "happywan-private-video-only")
+    assert detail["default_repeat_reference_selection"] == {"images": [], "videos": [0]}
+    assert detail["selectable_repeat_reference_selection"] == {"images": [0], "videos": [0]}
