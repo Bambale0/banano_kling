@@ -19,7 +19,7 @@ export async function testHappyWanPhotoChoice(browser, origin, base) {
     const ownerTask = { ...task, type:'video', status:'completed', model_label:'HappyWan', prompt_preview:'Synthetic owner result', prompt:'Synthetic owner result', cost:0,
       repeat_personalization_editor_enabled:true, repeat_image_choices_supported:true, repeat_user_fields:[authorField],
       publication_reference_images:['https://fixture.test/original-portrait.png','https://fixture.test/original-outfit.png'],
-      publication_reference_image_indices:[0,1] }
+      publication_reference_image_indices:[0,1], selectable_repeat_reference_selection:{images:[0,1],videos:[]} }
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a++sAAAAASUVORK5CYII=','base64')
     await page.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url()), path = url.pathname
@@ -96,7 +96,8 @@ export async function testHappyWanPhotoChoice(browser, origin, base) {
   await owner.getByRole('button',{name:'Фото 2',exact:true}).click()
   assert.equal(await owner.getByLabel('Фото для варианта Одежда').inputValue(),'1')
   assert.equal(await owner.getByText('Файлы для передачи не выбраны',{exact:true}).count(),0)
-  assert.equal(await owner.getByRole('group',{name:'Референсы для повторов'}).count(),0)
+  assert.equal(await owner.getByRole('group',{name:'Референсы для повтора'}).count(),1)
+  assert.equal(await owner.getByRole('button',{name:'Фото 2 для повтора'}).isDisabled(),true)
   assert.equal(await owner.getByRole('checkbox',{name:/для повторов/}).count(),0)
   assert.equal(uploads,2)
   assert.deepEqual(publications,[])

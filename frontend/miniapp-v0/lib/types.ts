@@ -213,6 +213,8 @@ export interface TaskDetail extends Task {
   publication_reference_videos?: string[]
   /** Owner-only defaults for an explicitly confirmed new publication. */
   default_repeat_reference_selection?: { images: number[]; videos?: number[] }
+  /** Eligible owner-only choices, independently of the saved selection. */
+  selectable_repeat_reference_selection?: { images: number[]; videos?: number[] }
   publication_reference_image_indices?: number[]
   publication_reference_video_indices?: number[]
   repeat_personalization_editor_enabled?: boolean

@@ -19,6 +19,8 @@ _PRIVATE_TASK_FIELDS = {
     "publication_reference_video_indices",
     "feed_reference_selection",
     "feed_repeat_reference_selection",
+    "default_repeat_reference_selection",
+    "selectable_repeat_reference_selection",
 }
 _PRIVATE_REQUEST_FIELDS = {
     "quote", "prepared_input", "client_request", "repeat_context",
