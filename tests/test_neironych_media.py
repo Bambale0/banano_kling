@@ -272,3 +272,112 @@ async def test_video_does_not_send_third_legacy_paid_request_after_media_failure
     with pytest.raises(RuntimeError, match="Media analysis unavailable"):
         await service.analyze_video(video_url="https://example.test/video.mp4", video_bytes=b"test")
     legacy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["photo", "video"])
+async def test_default_media_gpt62_responses_contract(monkeypatch, kind):
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "media-test")
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://gateway.test/")
+    monkeypatch.delenv("NEIRONYCH_MEDIA_MODEL", raising=False)
+    client = NeironychMedia()
+    calls = []
+
+    class Session:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            self.status = 503 if len(calls) == 1 else 200
+            return self
+
+        async def text(self):
+            return json.dumps({
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "summary": []},
+                    {"type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": "first"},
+                        {"type": "output_text", "text": "second"},
+                    ]},
+                ],
+            })
+
+    monkeypatch.setattr("aiohttp.ClientSession", Session)
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    frames = ["data:image/jpeg;base64,QQ==", "data:image/jpeg;base64,Qg=="]
+    if kind == "photo":
+        result = await client.analyze_image(image_url=frames[0], system_prompt="sys",
+                                           user_instruction="Return JSON")
+    else:
+        result = await client.analyze_video(frames=frames, duration=4, user_instruction="timeline")
+    assert result == "first\nsecond"
+    assert len(calls) == 2
+    assert calls[0][1]["headers"]["Idempotency-Key"] == calls[1][1]["headers"]["Idempotency-Key"]
+    for url, opts in calls:
+        assert url == "https://gateway.test/v1/responses"
+        assert opts["headers"]["Authorization"] == "Bearer media-test"
+        assert opts["allow_redirects"] is False
+        body = opts["json"]
+        assert body["model"] == "gpt-6.2-sol"
+        assert body["stream"] is False
+        assert body["reasoning"] == {"effort": "low"}
+        assert "max_output_tokens" in body and "max_tokens" not in body
+        assert "messages" not in body and "enable_thinking" not in body
+        content = body["input"][-1]["content"]
+        if kind == "photo":
+            assert body["input"][0] == {"role": "system", "content": "sys"}
+            assert body["text"] == {"format": {"type": "json_object"}}
+            assert content == [{"type": "input_text", "text": "Return JSON"},
+                               {"type": "input_image", "image_url": frames[0]}]
+        else:
+            assert "text" not in body
+            assert [b["type"] for b in content] == [
+                "input_text", "input_text", "input_image", "input_text", "input_image"]
+            assert [b["image_url"] for b in content[2::2]] == frames
+            assert "1.00" in content[1]["text"] and "3.00" in content[3]["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,output", [
+    ("incomplete", [{"type": "message", "role": "assistant", "content": [
+        {"type": "output_text", "text": "partial"}]}]),
+    ("completed", [{"type": "reasoning", "summary": []}]),
+    ("failed", []),
+])
+async def test_gpt62_rejects_nonfinal_or_empty_response(monkeypatch, status, output):
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "media-test")
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://gateway.test/")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_MODEL", "gpt-6.2-sol")
+
+    class Session:
+        def __init__(self, **kwargs):
+            self.status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        def post(self, url, **kwargs):
+            return self
+
+        async def text(self):
+            return json.dumps({"status": status, "output": output})
+
+    monkeypatch.setattr("aiohttp.ClientSession", Session)
+    with pytest.raises(RuntimeError, match="media"):
+        await NeironychMedia().analyze_image(image_url="https://example.test/a.jpg",
+                                            system_prompt="sys", user_instruction="photo")
