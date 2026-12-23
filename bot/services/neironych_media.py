@@ -1,4 +1,4 @@
-"""Photo and sampled video analysis via Neironych Chat Completions."""
+"""Photo and sampled video analysis via Neironych."""
 import asyncio
 import json
 import logging
@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 class NeironychMedia:
     def __init__(self):
         self.api_key = os.getenv("NEIRONYCH_API_KEY", "").strip()
-        self.model = os.getenv("NEIRONYCH_MEDIA_MODEL", "qwen3.8-max").strip()
+        self.model = os.getenv("NEIRONYCH_MEDIA_MODEL", "gpt-6.2-sol").strip()
         self.fallback_model = os.getenv("NEIRONYCH_MEDIA_FALLBACK_MODEL", "qwen4-max").strip()
         try:
-            self.url = _origin() + "/v1/chat/completions"
+            self.url = _origin() + ("/v1/responses" if self.model == "gpt-6.2-sol" else "/v1/chat/completions")
         except ValueError:
             self.url = ""
         self.enabled = bool(self.api_key and self.model and self.url)
@@ -55,7 +55,25 @@ class NeironychMedia:
         operation = uuid.uuid4().hex
         body = {"model": self.model, "messages": messages, "stream": False,
                 "max_tokens": max(256, config.QWEN38_PROMPT_MAX_TOKENS)}
-        if as_json:
+        if self.model == "gpt-6.2-sol":
+            inputs = []
+            for message in messages:
+                content = message["content"]
+                if isinstance(content, list):
+                    content = [
+                        {"type": "input_text", "text": part["text"]}
+                        if part["type"] == "text"
+                        else {"type": "input_image", "image_url": part["image_url"]["url"]}
+                        for part in content
+                    ]
+                inputs.append({"role": message["role"], "content": content})
+            body = {
+                "model": self.model, "input": inputs, "stream": False,
+                "max_output_tokens": body["max_tokens"], "reasoning": {"effort": "low"},
+            }
+            if as_json:
+                body["text"] = {"format": {"type": "json_object"}}
+        elif as_json:
             body["response_format"] = {"type": "json_object"}
         timeout = aiohttp.ClientTimeout(total=max(30, config.QWEN38_PROMPT_TIMEOUT_SECONDS))
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -113,6 +131,19 @@ class NeironychMedia:
                     if status == 200:
                         try:
                             data = json.loads(await response.text())
+                            if model == "gpt-6.2-sol":
+                                if data.get("status") != "completed":
+                                    raise RuntimeError("Incomplete media analysis")
+                                parts = [
+                                    part["text"].strip()
+                                    for item in data["output"] if item.get("type") == "message"
+                                    and item.get("role") == "assistant"
+                                    for part in item["content"] if part.get("type") == "output_text"
+                                    and isinstance(part.get("text"), str) and part["text"].strip()
+                                ]
+                                if not parts:
+                                    raise RuntimeError("Empty media response")
+                                return "\n".join(parts)
                             if data["choices"][0].get("finish_reason") == "length":
                                 raise RuntimeError("Incomplete media analysis")
                             return _extract_chat_text(data)

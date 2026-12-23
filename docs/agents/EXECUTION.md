@@ -1,3 +1,9 @@
+## 2026-12-23 - GPT 6.2 Sol media analysis routing
+
+- Baseline tanyapi f352409a. Qwen3.8 and Qwen4 both return upstream 502; GPT 6.2 Sol is active on the existing Neironych key, with documented Responses image support. GPT 6.1 remains disabled due to pending procurement accounting verification; operator chose 6.2.
+- Preserve existing media analysis entry points and charges, administrator route, direct text and voice, ordered image/frame content, bounded retries and idempotency. No migration or frontend change. New default is configurable with the existing NEIRONYCH_MEDIA_MODEL; use Responses for 6.2 Sol and preserve old Qwen chat/fallback path when explicitly configured.
+- Test public photo/video adapter seams with synthetic payloads and completed, incomplete and empty Responses, and keep existing no-double-charge regressions. Deploy via protected tanyapi CI; check exact runtime revision, health and natural telemetry. Two operator-approved test requests, max 2 RUB total: synthetic photo rejected before upstream at provider_capital (HTTP 503); ordered two-frame video returned HTTP 200, completed, red then blue (56 input / 9 output tokens). No new paid probes. Local: synthetic red-to-green seam, 74 focused pytest cases and Ruff passed.
+
 ## 2026-12-19 — Remove video prompt trial gates
 
 - Baseline 6a7fd766. Four failing cases for menu, long video, large video and document without declared size. Remove trial settings and checks, retain Telegram download errors before billing. Keep URL downloads bounded by shared media policy. Sample the full duration even above 480 seconds.
