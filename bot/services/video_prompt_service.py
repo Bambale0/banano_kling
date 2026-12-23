@@ -555,8 +555,6 @@ class VideoPromptService:
                 _parse_video_json_object(raw), provider=KieGemini31Service.MODEL
             )
 
-        qwen_error: Exception | None = None
-
         if neironych_media.enabled:
             trace_analysis_provider("qwen38")
             try:
@@ -586,21 +584,14 @@ class VideoPromptService:
                 TypeError,
                 OSError,
             ) as exc:
-                qwen_error = exc
-                trace_analysis_provider("gpt55", fallback_error=exc)
-                logger.warning(
-                    "Qwen 3.8 video analysis failed; falling back to KIE: %s",
-                    type(exc).__name__,
-                )
+                # The shared media adapter has already exhausted its bounded
+                # primary/fallback policy. Do not send a third potentially
+                # paid request when the last outcome may be unknown.
+                logger.warning("Media video analysis failed: %s", type(exc).__name__)
+                raise RuntimeError("Media analysis unavailable") from exc
 
         if not self.api_key:
-            if qwen_error is not None:
-                raise RuntimeError(
-                    f"Qwen 3.8 failed and KIE fallback is not configured: {qwen_error}"
-                ) from qwen_error
-            raise RuntimeError(
-                "OPENROUTER_API_KEY and KIE_AI_API_KEY are not configured"
-            )
+            raise RuntimeError("Media analysis is not configured")
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",

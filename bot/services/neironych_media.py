@@ -18,6 +18,7 @@ class NeironychMedia:
     def __init__(self):
         self.api_key = os.getenv("NEIRONYCH_API_KEY", "").strip()
         self.model = os.getenv("NEIRONYCH_MEDIA_MODEL", "qwen3.8-max").strip()
+        self.fallback_model = os.getenv("NEIRONYCH_MEDIA_FALLBACK_MODEL", "qwen4-max").strip()
         try:
             self.url = _origin() + "/v1/chat/completions"
         except ValueError:
@@ -52,38 +53,93 @@ class NeironychMedia:
         if not self.enabled:
             raise RuntimeError("Media analysis is not configured")
         operation = uuid.uuid4().hex
-        headers = {"Authorization": f"Bearer {self.api_key}", "Idempotency-Key": operation}
         body = {"model": self.model, "messages": messages, "stream": False,
                 "max_tokens": max(256, config.QWEN38_PROMPT_MAX_TOKENS)}
         if as_json:
             body["response_format"] = {"type": "json_object"}
         timeout = aiohttp.ClientTimeout(total=max(30, config.QWEN38_PROMPT_TIMEOUT_SECONDS))
-        attempts = min(3, max(1, config.QWEN38_PROMPT_MAX_ATTEMPTS))
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            for attempt in range(1, attempts + 1):
-                try:
-                    async with session.post(self.url, headers=headers, json=body,
-                                            allow_redirects=False) as response:
-                        status = response.status
-                        logger.info("neironych_media operation=%s model=%s kind=%s attempt=%s status=%s",
-                                    operation, self.model, "photo" if as_json else "video", attempt, status)
-                        if status == 200:
-                            try:
-                                data = json.loads(await response.text())
-                                if data["choices"][0].get("finish_reason") == "length":
-                                    raise RuntimeError("Incomplete media analysis")
-                                return _extract_chat_text(data)
-                            except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
-                                raise RuntimeError("Invalid media response") from exc
-                        retryable = status in (408, 409, 425, 429) or status >= 500
-                        if not retryable or attempt == attempts:
-                            raise RuntimeError(f"Media analysis HTTP {status}")
-                except (aiohttp.ClientError, TimeoutError) as exc:
-                    logger.warning("neironych_media operation=%s attempt=%s error=%s",
-                                   operation, attempt, type(exc).__name__)
-                    if attempt == attempts:
-                        raise RuntimeError("Media analysis unavailable") from exc
-                await asyncio.sleep(2 ** (attempt - 1))
+            return await self._send_model(
+                session, body, operation, as_json=as_json,
+                allow_fallback=(self.model == "qwen3.8-max" and self.fallback_model == "qwen4-max"),
+            )
+
+    async def _confirmed_terminal_failure(self, session, response, operation):
+        """Do not submit another billed model on a network or unknown outcome."""
+        try:
+            error = json.loads(await response.text())
+            if (not isinstance(error, dict) or not isinstance(error.get("error"), dict)
+                    or error["error"].get("type") != "provider_temporarily_unavailable"):
+                return False
+            request_id = error.get("request_id")
+            if not isinstance(request_id, str) or str(uuid.UUID(request_id)) != request_id:
+                return False
+            # This lookup accepts the primary idempotency key even when
+            # X-Client-Request-Id was absent. Only the matching terminal
+            # generation, closed without a charge, permits a new model key.
+            url = self.url.removesuffix("/v1/chat/completions")
+            url += "/api/v1/generations/by-client-request-id/" + operation
+            async with session.get(
+                url, headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=aiohttp.ClientTimeout(total=10), allow_redirects=False,
+            ) as lookup:
+                if lookup.status != 200:
+                    return False
+                data = json.loads(await lookup.text())
+            return (
+                isinstance(data, dict)
+                and data.get("id") == request_id
+                and data.get("idempotency_key") == operation
+                and data.get("model_slug") == self.model
+                and data.get("status") == "failed"
+                and "actual_charge_rub" in data and data["actual_charge_rub"] is None
+                and data.get("public_error_code") == "provider_temporarily_unavailable"
+            )
+        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError):
+            return False
+
+    async def _send_model(self, session, body, operation, *, as_json, allow_fallback):
+        headers = {"Authorization": f"Bearer {self.api_key}", "Idempotency-Key": operation}
+        model = body["model"]
+        attempts = min(3, max(1, config.QWEN38_PROMPT_MAX_ATTEMPTS))
+        for attempt in range(1, attempts + 1):
+            fallback_confirmed = False
+            try:
+                async with session.post(self.url, headers=headers, json=body,
+                                        allow_redirects=False) as response:
+                    status = response.status
+                    logger.info("neironych_media operation=%s model=%s kind=%s attempt=%s status=%s",
+                                operation, model, "photo" if as_json else "video", attempt, status)
+                    if status == 200:
+                        try:
+                            data = json.loads(await response.text())
+                            if data["choices"][0].get("finish_reason") == "length":
+                                raise RuntimeError("Incomplete media analysis")
+                            return _extract_chat_text(data)
+                        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                            raise RuntimeError("Invalid media response") from exc
+                    if status == 503 and allow_fallback:
+                        fallback_confirmed = await self._confirmed_terminal_failure(session, response, operation)
+                    retryable = status in (408, 409, 425, 429) or status >= 500
+                    if not fallback_confirmed and (not retryable or attempt == attempts):
+                        raise RuntimeError(f"Media analysis HTTP {status}")
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                logger.warning("neironych_media operation=%s attempt=%s error=%s",
+                               operation, attempt, type(exc).__name__)
+                if attempt == attempts:
+                    raise RuntimeError("Media analysis unavailable") from exc
+            if fallback_confirmed:
+                # The failed primary generation is immutable and unbilled.
+                # All retries of the replacement use one derived key; no
+                # third route is selected even if the replacement fails.
+                fallback_operation = uuid.uuid5(uuid.NAMESPACE_URL, operation + ":qwen4-max").hex
+                logger.info("neironych_media fallback operation=%s fallback_operation=%s model=%s",
+                            operation, fallback_operation, self.fallback_model)
+                return await self._send_model(
+                    session, {**body, "model": self.fallback_model, "enable_thinking": False},
+                    fallback_operation, as_json=as_json, allow_fallback=False,
+                )
+            await asyncio.sleep(2 ** (attempt - 1))
 
 
 neironych_media = NeironychMedia()

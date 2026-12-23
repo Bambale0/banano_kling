@@ -74,3 +74,201 @@ async def test_timeline_contains_only_timestamped_images(monkeypatch):
     with pytest.raises(ValueError):
         await client.analyze_video(frames=[], duration=4, user_instruction="timeline")
     send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["photo", "video"])
+async def test_qwen4_fallback_after_confirmed_uncharged_primary_failure(monkeypatch, kind):
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "media-test")
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://gateway.test/")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_MODEL", "qwen3.8-max")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_FALLBACK_MODEL", "qwen4-max")
+    client = NeironychMedia()
+    posts, lookups = [], []
+
+    class Response:
+        def __init__(self, status, data):
+            self.status, self.data = status, data
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def text(self):
+            return json.dumps(self.data)
+
+    class Session(Response):
+        def __init__(self, **kwargs):
+            pass
+
+        def post(self, url, **kwargs):
+            posts.append((url, kwargs))
+            if kwargs["json"]["model"] == "qwen3.8-max":
+                return Response(503, {
+                    "error": {"type": "provider_temporarily_unavailable"},
+                    "request_id": "fba736d2-5187-40bd-8f5e-2c78a928fad7",
+                })
+            return Response(200, {"choices": [{"message": {"content": "ok"}}]})
+
+        def get(self, url, **kwargs):
+            lookups.append((url, kwargs))
+            return Response(200, {
+                "id": "fba736d2-5187-40bd-8f5e-2c78a928fad7",
+                "idempotency_key": posts[0][1]["headers"]["Idempotency-Key"],
+                "model_slug": "qwen3.8-max", "status": "failed",
+                "actual_charge_rub": None,
+                "public_error_code": "provider_temporarily_unavailable",
+            })
+
+    monkeypatch.setattr("aiohttp.ClientSession", Session)
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    if kind == "photo":
+        result = await client.analyze_image(image_url="https://example.test/a.jpg",
+                                           system_prompt="sys", user_instruction="photo")
+    else:
+        result = await client.analyze_video(frames=["data:image/jpeg;base64,QQ==",
+                                                   "data:image/jpeg;base64,Qg=="],
+                                            duration=4, user_instruction="timeline")
+    assert result == "ok"
+    assert len(posts) == 2 and len(lookups) == 1
+    primary, fallback = [call[1] for call in posts]
+    assert primary["headers"]["Idempotency-Key"] != fallback["headers"]["Idempotency-Key"]
+    assert lookups[0][0] == ("https://gateway.test/api/v1/generations/by-client-request-id/"
+                            + primary["headers"]["Idempotency-Key"])
+    assert lookups[0][1]["headers"]["Authorization"] == "Bearer media-test"
+    assert lookups[0][1]["allow_redirects"] is False
+    assert fallback["json"] == {**primary["json"], "model": "qwen4-max", "enable_thinking": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    "missing", "unknown", "charged", "wrong_key", "wrong_model", "wrong_receipt", "wrong_code",
+])
+async def test_media_never_uses_fallback_when_primary_finality_is_unconfirmed(monkeypatch, state):
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "media-test")
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://gateway.test/")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_MODEL", "qwen3.8-max")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_FALLBACK_MODEL", "qwen4-max")
+    client = NeironychMedia()
+    posts, lookups = [], []
+
+    class Response:
+        def __init__(self, status, data):
+            self.status, self.data = status, data
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def text(self):
+            return json.dumps(self.data)
+
+    class Session(Response):
+        def __init__(self, **kwargs):
+            pass
+
+        def post(self, url, **kwargs):
+            posts.append(kwargs)
+            return Response(503, {
+                "error": {"type": "provider_temporarily_unavailable"},
+                "request_id": "fba736d2-5187-40bd-8f5e-2c78a928fad7",
+            })
+
+        def get(self, url, **kwargs):
+            lookups.append(url)
+            data = {
+                "id": "fba736d2-5187-40bd-8f5e-2c78a928fad7",
+                "idempotency_key": posts[0]["headers"]["Idempotency-Key"],
+                "model_slug": "qwen3.8-max", "status": "failed",
+                "actual_charge_rub": None,
+                "public_error_code": "provider_temporarily_unavailable",
+            }
+            changes = {
+                "unknown": {"status": "processing"},
+                "charged": {"actual_charge_rub": "0.02"},
+                "wrong_key": {"idempotency_key": "unrelated"},
+                "wrong_model": {"model_slug": "qwen4-max"},
+                "wrong_receipt": {"id": "another-request"},
+                "wrong_code": {"public_error_code": "insufficient_balance"},
+            }
+            return Response(404 if state == "missing" else 200, {**data, **changes.get(state, {})})
+
+    monkeypatch.setattr("aiohttp.ClientSession", Session)
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="503"):
+        await client.analyze_image(image_url="https://example.test/a.jpg",
+                                   system_prompt="sys", user_instruction="photo")
+    assert posts and lookups
+    assert all(p["json"]["model"] == "qwen3.8-max" for p in posts)
+    assert len({p["headers"]["Idempotency-Key"] for p in posts}) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [401, 402, "timeout", "bare503"])
+async def test_media_no_paid_fallback_when_no_matching_terminal_receipt(monkeypatch, failure):
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_API_KEY", "media-test")
+    monkeypatch.setenv("NEIRONYCH_API_BASE_URL", "https://gateway.test/")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_MODEL", "qwen3.8-max")
+    monkeypatch.setenv("NEIRONYCH_MEDIA_FALLBACK_MODEL", "qwen4-max")
+    client = NeironychMedia()
+    posts = []
+
+    class Session:
+        def __init__(self, **kwargs):
+            self.status = 503 if failure == "bare503" else failure
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        def post(self, url, **kwargs):
+            posts.append(kwargs)
+            if failure == "timeout":
+                raise TimeoutError()
+            return self
+
+        async def text(self):
+            return "{}"
+
+        def get(self, *_args, **_kwargs):
+            raise AssertionError("No matching primary failure receipt")
+
+    monkeypatch.setattr("aiohttp.ClientSession", Session)
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    with pytest.raises(RuntimeError):
+        await client.analyze_image(image_url="https://example.test/a.jpg",
+                                   system_prompt="sys", user_instruction="photo")
+    assert posts and len({p["headers"]["Idempotency-Key"] for p in posts}) == 1
+    assert {p["json"]["model"] for p in posts} == {"qwen3.8-max"}
+
+
+@pytest.mark.asyncio
+async def test_video_does_not_send_third_legacy_paid_request_after_media_failure(monkeypatch):
+    from bot.services import video_prompt_service as video_module
+    from bot.services.video_prompt_service import VideoPromptService
+
+    monkeypatch.setattr(video_module, "media_analysis_provider", AsyncMock(return_value="qwen38"))
+    monkeypatch.setattr(video_module.neironych_media, "enabled", True)
+    monkeypatch.setattr(video_module.neironych_media, "analyze_video", AsyncMock(side_effect=RuntimeError("503")))
+    monkeypatch.setattr(video_module, "_probe_video_duration_sync", lambda _: 2)
+    monkeypatch.setattr(video_module, "_extract_frame_data_urls_sync", lambda *_, **_k: [
+        "data:image/jpeg;base64,QQ==",
+    ])
+    service = VideoPromptService(api_key="test-key")
+    legacy = AsyncMock(side_effect=AssertionError("Must not call third paid route"))
+    monkeypatch.setattr(service, "_analyze_with_gpt55", legacy)
+    with pytest.raises(RuntimeError, match="Media analysis unavailable"):
+        await service.analyze_video(video_url="https://example.test/video.mp4", video_bytes=b"test")
+    legacy.assert_not_awaited()
