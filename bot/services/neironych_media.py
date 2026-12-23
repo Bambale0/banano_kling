@@ -1,17 +1,54 @@
 """Photo and sampled video analysis via Neironych."""
 import asyncio
+import base64
+import io
 import json
 import logging
+import math
 import os
 import uuid
 
 import aiohttp
+from PIL import Image, ImageDraw, ImageOps
 
 from bot.config import config
 from bot.services.happywan_neironych import _origin
 from bot.services.openrouter_qwen38_service import _extract_chat_text
 
 logger = logging.getLogger(__name__)
+
+
+def _video_contact_sheet(frames: list[str], duration: float) -> str:
+    """Preserve every sampled frame in one bounded, timestamped visual input.
+
+    GPT 6.2 accepts a single image reliably for long video sequences; sending
+    multiple independent images was rejected on real published videos.
+    """
+    count = len(frames)
+    cols = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / cols)
+    label_height = 24
+    tile_size = min(384, 1920 // cols, 1920 // rows - label_height)
+    if tile_size <= 0:
+        raise ValueError("Too many sampled frames for contact sheet")
+    with Image.new("RGB", (cols * tile_size, rows * (tile_size + label_height)), (18, 18, 18)) as sheet:
+        draw = ImageDraw.Draw(sheet)
+        for i, url in enumerate(frames):
+            prefix, sep, encoded = url.partition(",")
+            if not sep or not prefix.startswith("data:image/") or not prefix.endswith(";base64"):
+                raise ValueError("Expected locally sampled image frame")
+            with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as image:
+                tile = ImageOps.contain(image.convert("RGB"), (tile_size, tile_size))
+            x = (i % cols) * tile_size
+            y = (i // cols) * (tile_size + label_height)
+            sheet.paste(tile, (x + (tile_size - tile.width) // 2, y + (tile_size - tile.height) // 2))
+            label = str(i + 1)
+            if duration > 0:
+                label += f" | {(i + 0.5) * duration / count:.2f}s"
+            draw.text((x + 5, y + tile_size + 3), label, fill="white")
+        with io.BytesIO() as output:
+            sheet.save(output, format="JPEG", quality=82)
+            return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
 class NeironychMedia:
@@ -39,6 +76,16 @@ class NeironychMedia:
     async def analyze_video(self, *, frames, duration, user_instruction):
         if not frames:
             raise ValueError("video frames required")
+        if self.model == "gpt-6.2-sol" and len(frames) > 2:
+            sheet = await asyncio.to_thread(_video_contact_sheet, frames, duration)
+            content = [
+                {"type": "text", "text": user_instruction + (
+                    f"\nОдин контактный лист: {len(frames)} кадров слева направо, сверху вниз. "
+                    "Подписи показывают номер и примерное время. Не придумывай звук."
+                )},
+                {"type": "image_url", "image_url": {"url": sheet}},
+            ]
+            return await self._send([{"role": "user", "content": content}], as_json=False)
         content = [{"type": "text", "text": user_instruction +
                     "\nКадры в порядке съёмки, время приблизительное. Не придумывай звук."}]
         for i, url in enumerate(frames):

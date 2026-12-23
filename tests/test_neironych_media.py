@@ -381,3 +381,43 @@ async def test_gpt62_rejects_nonfinal_or_empty_response(monkeypatch, status, out
     with pytest.raises(RuntimeError, match="media"):
         await NeironychMedia().analyze_image(image_url="https://example.test/a.jpg",
                                             system_prompt="sys", user_instruction="photo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [24, 48])
+async def test_gpt62_long_video_uses_one_chronological_contact_sheet(monkeypatch, count):
+    import base64
+    import io
+    import math
+
+    from PIL import Image
+
+    from bot.services.neironych_media import NeironychMedia
+
+    monkeypatch.setenv("NEIRONYCH_MEDIA_MODEL", "gpt-6.2-sol")
+    client = NeironychMedia()
+    send = AsyncMock(return_value="timeline")
+    monkeypatch.setattr(client, "_send", send)
+    frames = []
+    colors = [(i * 43 % 256, i * 79 % 256, i * 113 % 256) for i in range(count)]
+    for color in colors:
+        image = Image.new("RGB", (64, 96), color)
+        out = io.BytesIO()
+        image.save(out, format="JPEG")
+        frames.append("data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode())
+    assert await client.analyze_video(frames=frames, duration=count, user_instruction="timeline") == "timeline"
+    content = send.await_args.args[0][0]["content"]
+    images = [item["image_url"]["url"] for item in content if item["type"] == "image_url"]
+    assert len(images) == 1
+    assert content[0]["text"].startswith("timeline")
+    assert str(count) in content[0]["text"]
+    assert send.await_args.kwargs["as_json"] is False
+    assert send.await_count == 1
+    with Image.open(io.BytesIO(base64.b64decode(images[0].split(",", 1)[1]))) as sheet:
+        cols = math.ceil(math.sqrt(count))
+        rows = math.ceil(count / cols)
+        assert max(sheet.size) <= 1920
+        for i, expected in enumerate(colors):
+            x = int((i % cols + 0.5) * sheet.width / cols)
+            y = int((i // cols + 0.45) * sheet.height / rows)
+            assert all(abs(a - b) <= 10 for a, b in zip(sheet.getpixel((x, y)), expected))
