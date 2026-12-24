@@ -57,6 +57,7 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [identityIndex, setIdentityIndex] = useState<number | null>(null)
+  const [captions, setCaptions] = useState<Record<number, string>>({})
   const [fixedImages, setFixedImages] = useState<Set<number>>(new Set())
   const [fixedVideos, setFixedVideos] = useState<Set<number>>(new Set())
   const [fixedAudios, setFixedAudios] = useState<Set<number>>(new Set())
@@ -80,6 +81,7 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
           nextSource.references.images[0]?.index ??
           null
         setSource(nextSource)
+        setCaptions({})
         setTitle(`Повтори образ · ${task.model_label}`.slice(0, 80))
         setDescription('Загрузите свои файлы в отмеченные слоты. Закреплённые детали применятся автоматически.')
         setIdentityIndex(suggestedIdentity)
@@ -141,6 +143,8 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
         title: title.trim(),
         description: description.trim(),
         identityImageIndex: identityIndex,
+        ...(Object.values(captions).some(label => label.trim()) ? { photoSlotLabels: Object.fromEntries(source.references.images.flatMap(item =>
+          (identityIndex === item.index || replaceableImages.has(item.index)) && captions[item.index]?.trim() ? [[`image:${item.index}`, captions[item.index].trim()]] : [])) } : {}),
         fixedImageIndices: ordered(fixedImages),
         fixedVideoIndices: ordered(fixedVideos),
         fixedAudioIndices: ordered(fixedAudios),
@@ -225,6 +229,11 @@ export function SeedanceTrendPublisher({ task }: SeedanceTrendPublisherProps) {
             <UserRound className="h-3.5 w-3.5" />
             {replaceable ? 'Скрыт, пользователь заменяет' : 'Скрыть и разрешить замену'}
           </button>
+          {(identity || replaceable) && <label className="block space-y-1 text-xs">Подпись фото для пользователя
+            <input aria-label={`Подпись фото: @Image${item.index}`} maxLength={80} placeholder="Например: Ваше лицо" value={captions[item.index] || ''}
+              disabled={saving} className="w-full rounded-lg border border-border bg-background p-2"
+              onChange={event => setCaptions(old => ({ ...old, [item.index]: event.target.value }))} />
+          </label>}
         </div>
       </div>
     )

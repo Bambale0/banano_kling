@@ -15,6 +15,7 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
   const [slots, setSlots] = useState<Array<Wan3PrimeRepeatSlot & { url: string }> | null>(null)
   const [happyWan, setHappyWan] = useState(false)
   const [replace, setReplace] = useState<string[]>([])
+  const [captions, setCaptions] = useState<Record<string, string>>({})
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -26,6 +27,7 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
     try {
       const data = await fetchWan3PrimeTrendRecipe(taskId)
       setSlots(data.slots)
+      setCaptions({})
       setHappyWan(data.recipe?.model === 'happywan' || data.recipe?.model === 'happywan_prime')
       const identity = data.slots.find(slot => slot.kind === 'image')
       setReplace(identity ? [identity.key] : [])
@@ -36,7 +38,9 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
     if (busy || !title.trim() || !slots) return
     setBusy(true); setError('')
     try {
-      const data = await publishWan3PrimeTrend({ task_id: taskId, title: title.trim(), description: description.trim(), replacement_keys: replace })
+      const referenceLabels = Object.fromEntries(slots.flatMap(slot => slot.kind === 'image' && replace.includes(slot.key) && captions[slot.key]?.trim() ? [[slot.key, captions[slot.key].trim()]] : []))
+      const data = await publishWan3PrimeTrend({ task_id: taskId, title: title.trim(), description: description.trim(), replacement_keys: replace,
+        ...(Object.keys(referenceLabels).length ? { reference_labels: referenceLabels } : {}) })
       setTrendId(data.trend_id)
     } catch (error) { setError(error instanceof Error ? error.message : 'Не удалось подтвердить публикацию. Повтор с теми же параметрами не создаст дубликат.') }
     finally { setBusy(false) }
@@ -46,10 +50,15 @@ export function Wan3TrendPublisher({ taskId }: { taskId: string }) {
       <p role="status" className="text-sm">Тренд #{trendId} опубликован в существующем разделе «Тренды». Все настройки модели сохранены.</p> : <>
       <p className="text-xs text-muted-foreground">Отметьте места, куда пользователь подставит свои файлы. Остальные материалы и промпт будут скрыты и подставлены сервером. Публикуя, вы разрешаете их использование в повторах.</p>
       {happyWan ? <p className="text-xs text-muted-foreground">Чтобы перенести варианты одежды или другие варианты фото, сначала сохраните их в публикации этой работы. Затем отметьте те же фото как заменяемые в тренде.</p> : null}
-      {slots.map(slot => <label key={slot.key} className="flex min-w-0 items-start gap-2 rounded-lg border border-border p-2 text-xs">
+      {slots.map(slot => <div key={slot.key} className="space-y-2 rounded-lg border border-border p-2 text-xs"><label className="flex min-w-0 items-start gap-2">
         <input type="checkbox" disabled={busy} checked={replace.includes(slot.key)} aria-label={`Пользователь заменяет ${slotLabel(slot)}`} onChange={event => setReplace(old => event.target.checked ? [...old, slot.key] : old.filter(key => key !== slot.key))} />
         <span className="min-w-0 break-all">{slotLabel(slot)}{slot.role === 'source_video' ? ' — исходное видео' : ''}<span className="block text-muted-foreground">{slot.url.split('/').pop()}</span></span>
-      </label>)}
+      </label>
+      {slot.kind === 'image' && replace.includes(slot.key) && <label className="block space-y-1">Подпись фото для пользователя
+        <Input aria-label={`Подпись фото: ${slotLabel(slot)}`} maxLength={80} placeholder="Например: Ваше лицо" value={captions[slot.key] || ''}
+          disabled={busy} onChange={event => setCaptions(old => ({ ...old, [slot.key]: event.target.value }))} />
+      </label>}
+      </div>)}
       <label className="block space-y-1 text-sm">Название<Input aria-label="Название Wan-тренда" value={title} maxLength={60} onChange={e => setTitle(e.target.value)} disabled={busy} /></label>
       <label className="block space-y-1 text-sm">Инструкция для пользователя<Textarea aria-label="Описание Wan-тренда" value={description} maxLength={200} onChange={e => setDescription(e.target.value)} disabled={busy} /></label>
       <Button type="button" className="w-full" disabled={busy || !title.trim()} onClick={() => { void publish() }}>{busy ? 'Публикую…' : 'Опубликовать Wan-тренд'}</Button>

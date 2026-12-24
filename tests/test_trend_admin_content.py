@@ -227,3 +227,53 @@ async def test_happywan_private_and_public_roll_back_together(happywan_editor, m
     assert (await call(op="update", revision=content["revision"], title="Must not change",
                        prompt_text="Walk with @Image1 in {{place}}"))[0] == 500
     assert (await call())[1]["content"] == content
+
+
+async def test_admin_can_rename_existing_seedance_photo_slots(editor):
+    import json
+
+    from bot import trend_preview_admin as api
+    from bot.trend_visibility import sanitize_prompt_for_public
+    call, read = editor
+    settings = {'kind': 'video', 'reference_count': 3, 'reference_labels': ['Лицо', 'Видео', 'Фото'],
+                'reference_slots': [{'media_type': 'image', 'position': 1, 'label': 'Лицо'},
+                                    {'media_type': 'video', 'position': 1, 'label': 'Видео'},
+                                    {'media_type': 'image', 'position': 2, 'label': 'Фото'}]}
+    async with api.db_backend.connect() as db:
+        await db.execute('UPDATE user_prompts SET generation_settings=? WHERE id=42', (json.dumps(settings),))
+        await db.commit()
+    content = (await call())[1]['content']
+    assert [s['key'] for s in content['photo_slots']] == ['image:1', 'image:2']
+    status, _ = await call(op='update', revision=content['revision'], title='Old title',
+                           photo_slot_labels={'image:1': 'Ваше лицо', 'image:2': 'Ваше лицо с макияжем'})
+    assert status == 200
+    saved = (await call())[1]['content']
+    assert [slot['label'] for slot in saved['photo_slots']] == ['Ваше лицо', 'Ваше лицо с макияжем']
+    public = sanitize_prompt_for_public(await read(42))['generation_settings']
+    assert [s['label'] for s in public['reference_slots']] == ['Ваше лицо', 'Видео', 'Ваше лицо с макияжем']
+    assert (await call(op='update', revision=content['revision'], title='Old title', photo_slot_labels={'image:1': 'Устаревшее'}))[0] == 409
+    assert (await call(op='update', revision=saved['revision'], title='Old title', photo_slot_labels={'video:1': 'Не фото'}))[0] == 400
+
+
+async def test_existing_wan_photo_caption_edit_does_not_change_recipe_or_fixed_inputs(happywan_editor):
+    import json
+
+    from bot import trend_preview_admin as api
+    call, _ = happywan_editor
+    slots = [{'key': 'image:0', 'kind': 'image', 'role': 'reference', 'field': 'reference_image_urls', 'index': 0, 'url': 'https://private.example/ref.png', 'binding': 'upload'},
+             {'key': 'image:1', 'kind': 'image', 'role': 'reference', 'field': 'reference_image_urls', 'index': 1, 'url': 'https://private.example/fixed.png', 'binding': 'fixed'}]
+    async with api.db_backend.connect() as db:
+        await db.execute('UPDATE wan3_prime_trend_recipes SET slots_json=? WHERE trend_id=42', (json.dumps(slots),))
+        await db.commit()
+    content = (await call())[1]['content']
+    assert content['photo_slots'] == [{'key': 'image:0', 'label': '', 'placeholder': 'Фото 1'}]
+    assert 'private.example' not in str(content)
+    assert (await call(op='update', revision=content['revision'], title='Old title', photo_slot_labels={'image:1': 'Fixed'}))[0] == 400
+    status, saved = await call(op='update', revision=content['revision'], title='Old title', photo_slot_labels={'image:0': 'Ваше лицо'})
+    assert status == 200 and saved['content']['revision'] != content['revision']
+    assert (await call())[1]['content']['photo_slots'][0]['label'] == 'Ваше лицо'
+    async with api.db_backend.connect() as db:
+        slots_raw, key = await (await db.execute('SELECT slots_json, publication_key FROM wan3_prime_trend_recipes WHERE trend_id=42')).fetchone()
+        assert key == 'same-key'
+        assert json.loads(slots_raw) == [{**slots[0], 'label': 'Ваше лицо'}, slots[1]]
+    assert (await call(op='update', revision=content['revision'], title='Old title', photo_slot_labels={'image:0': 'Old'}))[0] == 409

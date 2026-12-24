@@ -293,6 +293,7 @@ export interface TrendGenerationSettings {
   happywan_recipe?: true
   wan3_recipe?: WanTrendRecipe
   wan3_replacement_keys?: string[]
+  wan3_reference_labels?: Record<string, string>
   preview_type?: 'image' | 'video'
   reference_count?: number
   reference_labels?: string[]

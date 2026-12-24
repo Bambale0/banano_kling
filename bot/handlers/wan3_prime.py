@@ -1510,6 +1510,8 @@ __all__ = [
 
 
 def _repeat_slot_label(slot: dict[str, Any]) -> str:
+    if slot.get("label"):
+        return str(slot["label"])
     if slot["role"] == "first_frame":
         return "Первый кадр"
     if slot["role"] == "last_frame":

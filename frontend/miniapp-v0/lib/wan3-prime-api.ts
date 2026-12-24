@@ -899,6 +899,7 @@ export interface Wan3PrimeRepeatSlot {
   role: 'first_frame' | 'last_frame' | 'source_video' | 'reference'
   index: number
   binding: 'fixed' | 'upload' | 'choice'
+  label?: string
 }
 export type WanTrendRecipe = Wan3PrimeRecipe | HappyWanRecipe
 export interface Wan3PrimeRepeatPlan<T extends WanTrendRecipe = Wan3PrimeRecipe> {
@@ -920,6 +921,6 @@ export async function fetchWan3PrimeTrendPlan<T extends WanTrendRecipe = Wan3Pri
 export async function fetchWan3PrimeTrendRecipe(taskId: string): Promise<{ ok: true; recipe: Wan3PrimeRecipe | HappyWanRecipe; slots: Array<Wan3PrimeRepeatSlot & { url: string }> }> {
   return wan3PostJson('trends/recipe', { task_id: taskId })
 }
-export async function publishWan3PrimeTrend(payload: { task_id: string; title: string; description: string; replacement_keys: string[] }): Promise<{ ok: true; trend_id: number; replayed: boolean }> {
+export async function publishWan3PrimeTrend(payload: { task_id: string; title: string; description: string; replacement_keys: string[]; reference_labels?: Record<string, string> }): Promise<{ ok: true; trend_id: number; replayed: boolean }> {
   return wan3PostJson('trends/publish', payload)
 }

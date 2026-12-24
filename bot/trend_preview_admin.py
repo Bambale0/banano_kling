@@ -11,6 +11,12 @@ from aiohttp import web
 from bot import db as db_backend
 from bot.config import config
 from bot.database import get_prompt_by_id
+from bot.trend_photo_slot_captions import (
+    apply_typed_captions,
+    apply_wan_captions,
+    typed_targets,
+    wan_targets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,11 +138,11 @@ def setup_trend_preview_admin_routes(app: web.Application, miniapp_root: str) ->
     )
 
 
-def _content_revision(prompt: dict[str, Any], recipe_raw: str | None = None) -> str:
-    fields = [prompt.get("title"), prompt.get("prompt_text")]
+def _content_revision(prompt: dict[str, Any], recipe_raw: str | None = None, slots_raw: str | None = None) -> str:
+    fields = [prompt.get("title"), prompt.get("prompt_text"), prompt.get("generation_settings"), slots_raw]
     if recipe_raw is not None:
         fields.append(recipe_raw)
-    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def _has_happywan_recipe(prompt: dict[str, Any]) -> bool:
@@ -165,8 +171,36 @@ async def _load_editable_recipe(prompt: dict[str, Any]) -> tuple[str | None, dic
     return row[0], recipe
 
 
+async def _caption_snapshot(prompt: dict[str, Any]):
+    async with db_backend.connect() as db:
+        row = await (await db.execute("SELECT generation_settings FROM user_prompts WHERE id = ?", (prompt["id"],))).fetchone()
+        settings_raw = row[0] if row else None
+        slots_raw = None
+        if (prompt.get("generation_settings") or {}).get("wan3_recipe_version") == 1:
+            row = await (await db.execute("SELECT slots_json FROM wan3_prime_trend_recipes WHERE trend_id = ?", (prompt["id"],))).fetchone()
+            slots_raw = row[0] if row else None
+    try:
+        slots = json.loads(slots_raw) if slots_raw is not None else None
+        settings = json.loads(settings_raw) if settings_raw else {}
+    except ValueError as exc:
+        raise ValueError("Настройки тренда повреждены; не удалось открыть редактор.") from exc
+    if (slots is not None and (not isinstance(slots, list) or any(not isinstance(slot, dict) for slot in slots))) or not isinstance(settings, dict):
+        raise ValueError("Настройки тренда повреждены; не удалось открыть редактор.")
+    return settings_raw, settings, slots_raw, slots
+
+
+def _caption_targets(prompt, slots):
+    settings = prompt.get("generation_settings") or {}
+    if slots is not None:
+        return wan_targets(slots)
+    if settings.get("wan3_recipe_version") or settings.get("genjutsu_recipe_id"):
+        return []
+    return typed_targets(settings, allow_count_only=settings.get("kind") == "image")
+
+
 def _content_payload(
     prompt: dict[str, Any], recipe_raw: str | None = None, recipe: dict | None = None,
+    slots_raw: str | None = None, slots: list[dict] | None = None,
 ) -> dict[str, Any]:
     settings = prompt.get("generation_settings") or {}
     separate_recipe = bool(settings.get("genjutsu_recipe_id") or settings.get("wan3_recipe_version"))
@@ -175,7 +209,8 @@ def _content_payload(
         "prompt_text": recipe["prompt"] if recipe is not None else "" if separate_recipe else prompt["prompt_text"],
         "prompt_editable": recipe is not None or not separate_recipe,
         "prompt_max_length": _prompt_limit(prompt),
-        "revision": _content_revision(prompt, recipe_raw),
+        "photo_slots": _caption_targets(prompt, slots),
+        "revision": _content_revision(prompt, recipe_raw, slots_raw),
     }
 
 
@@ -191,9 +226,10 @@ def _prompt_limit(prompt: dict[str, Any]) -> int:
 
 def _audit_content(
     prompt: dict[str, Any], recipe_raw: str | None = None, recipe: dict | None = None,
+    slots_raw: str | None = None,
 ) -> dict[str, Any]:
     text = recipe["prompt"] if recipe is not None else str(prompt.get("prompt_text") or "")
-    return {"title": prompt.get("title"), "revision": _content_revision(prompt, recipe_raw),
+    return {"title": prompt.get("title"), "revision": _content_revision(prompt, recipe_raw, slots_raw),
             "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(), "prompt_length": len(text)}
 
 
@@ -245,7 +281,9 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
         if not _is_trend(prompt):
             return web.json_response({"ok": False, "error": "Тренд не найден"}, status=404)
         recipe_raw, recipe = await _load_editable_recipe(prompt)
-        content = _content_payload(prompt, recipe_raw, recipe)
+        settings_raw, settings, slots_raw, slots = await _caption_snapshot(prompt)
+        prompt = {**prompt, "generation_settings": settings}
+        content = _content_payload(prompt, recipe_raw, recipe, slots_raw, slots)
         operation = body.get("op", "get")
         if operation == "update":
             conflict = {"ok": False, "error": "Тренд уже изменён. Откройте редактор заново."}
@@ -268,7 +306,22 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
             updated_recipe = recipe
             updated_raw = recipe_raw
             public_text = text if recipe is None else prompt["prompt_text"]
-            updated_prompt = {**prompt, "title": title.strip(), "prompt_text": public_text}
+            updated_settings = settings
+            updated_settings_raw = settings_raw
+            updated_slots = slots
+            updated_slots_raw = slots_raw
+            if "photo_slot_labels" in body:
+                if slots is not None:
+                    updated_slots = apply_wan_captions(slots, body["photo_slot_labels"])
+                    if updated_slots != slots:
+                        updated_slots_raw = json.dumps(updated_slots, ensure_ascii=False, sort_keys=True)
+                else:
+                    if not content["photo_slots"] and body["photo_slot_labels"]:
+                        raise ValueError("У тренда нет заменяемых фото для подписи")
+                    updated_settings = apply_typed_captions(settings, body["photo_slot_labels"], allow_count_only=settings.get("kind") == "image")
+                    if updated_settings != settings:
+                        updated_settings_raw = json.dumps(updated_settings, ensure_ascii=False)
+            updated_prompt = {**prompt, "title": title.strip(), "prompt_text": public_text, "generation_settings": updated_settings}
             async with db_backend.connect() as db:
                 await audit.ensure_schema(db)
                 if recipe is not None:
@@ -286,21 +339,32 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                     if recipe_update.rowcount != 1:
                         await db.rollback()
                         return web.json_response(conflict, status=409)
+                if slots_raw is not None:
+                    slot_update = await db.execute(
+                        "UPDATE wan3_prime_trend_recipes SET slots_json = ?, "
+                        "updated_at = CASE WHEN slots_json <> ? THEN CURRENT_TIMESTAMP ELSE updated_at END "
+                        "WHERE trend_id = ? AND slots_json = ?",
+                        (updated_slots_raw, updated_slots_raw, prompt_id, slots_raw),
+                    )
+                    if slot_update.rowcount != 1:
+                        await db.rollback()
+                        return web.json_response(conflict, status=409)
                 cursor = await db.execute(
-                    "UPDATE user_prompts SET title = ?, prompt_text = ?, updated_at = CURRENT_TIMESTAMP "
-                    "WHERE id = ? AND title = ? AND prompt_text = ? AND COALESCE(model, '') = ?",
-                    (title.strip(), public_text, prompt_id, prompt["title"], prompt["prompt_text"], prompt.get("model") or ""),
+                    "UPDATE user_prompts SET title = ?, prompt_text = ?, generation_settings = ?, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND title = ? AND prompt_text = ? AND COALESCE(model, '') = ? "
+                    "AND COALESCE(generation_settings, '') = COALESCE(?, '')",
+                    (title.strip(), public_text, updated_settings_raw, prompt_id, prompt["title"], prompt["prompt_text"], prompt.get("model") or "", settings_raw),
                 )
                 if cursor.rowcount != 1:
                     await db.rollback()
                     return web.json_response(conflict, status=409)
                 await audit.append(db, actor_id=telegram_id, action="content_edit", trend_id=prompt_id,
-                                   before=_audit_content(prompt, recipe_raw, recipe),
-                                   after=_audit_content(updated_prompt, updated_raw, updated_recipe))
+                                   before=_audit_content(prompt, recipe_raw, recipe, slots_raw),
+                                   after=_audit_content(updated_prompt, updated_raw, updated_recipe, updated_slots_raw))
                 await db.commit()
-            logger.info("Trend content updated: prompt_id=%s admin=%s prompt_changed=%s",
-                        prompt_id, telegram_id, text != old_text)
-            content = _content_payload(updated_prompt, updated_raw, updated_recipe)
+            logger.info("Trend content updated: prompt_id=%s admin=%s prompt_changed=%s captions_changed=%s",
+                        prompt_id, telegram_id, text != old_text, slots != updated_slots or settings != updated_settings)
+            content = _content_payload(updated_prompt, updated_raw, updated_recipe, updated_slots_raw, updated_slots)
         elif operation != "get":
             raise ValueError("Неизвестная операция")
         return web.json_response({"ok": True, "content": content}, headers={"Cache-Control": "no-store"})

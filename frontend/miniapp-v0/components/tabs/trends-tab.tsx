@@ -223,6 +223,7 @@ export function TrendsTab() {
     kind: 'video', model, preview_type: previewKind,
     wan3_recipe: { ...validWanDraft.recipe, prompt: validWanDraft.recipe.prompt.trim() },
     wan3_replacement_keys: validWanDraft.replacementKeys,
+    ...(Object.keys(validWanDraft.referenceLabels).length ? { wan3_reference_labels: validWanDraft.referenceLabels } : {}),
     ...(happyWanOptionsAvailable && happyWanFields.length ? { happywan_repeat_fields: happyWanFields } : {}),
     ...(wanScalarFieldsAvailable && userFields.length ? { user_fields: userFields } : {}),
   } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields, wanScalarFieldsAvailable, userFields])
@@ -734,6 +735,9 @@ export function TrendsTab() {
             videoUrls: ownReferences.videos.map((item) => item.url),
             audioUrls: ownReferences.audios.map((item) => item.url),
             identityImageIndex: ownReferences.identityImageIndex,
+            photoSlotLabels: Object.fromEntries(ownReferences.images.flatMap((item, index) =>
+              (ownReferences.identityImageIndex === index + 1 || item.mode === 'replaceable') && item.caption?.trim()
+                ? [[`image:${index + 1}`, item.caption.trim()]] : [])),
             fixedImageIndices: referenceIndices(ownReferences.images, 'fixed', ownReferences.identityImageIndex),
             fixedVideoIndices: referenceIndices(ownReferences.videos, 'fixed'),
             fixedAudioIndices: referenceIndices(ownReferences.audios, 'fixed'),

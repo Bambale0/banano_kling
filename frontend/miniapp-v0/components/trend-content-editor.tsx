@@ -13,6 +13,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
   const [original, setOriginal] = useState<TrendContent | null>(null)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [captions, setCaptions] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -26,6 +27,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       setOriginal(content)
       setTitle(content.title)
       setPrompt(content.prompt_text)
+      setCaptions(Object.fromEntries((content.photo_slots || []).map(slot => [slot.key, slot.label])))
     }).catch((reason) => {
       if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить промпт')
     })
@@ -41,10 +43,12 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       const updated = await trendContent(trendId, {
         title, revision: original.revision,
         ...(original.prompt_editable ? { prompt_text: prompt } : {}),
+        ...(original.photo_slots?.length ? { photo_slot_labels: Object.fromEntries(original.photo_slots.flatMap(slot => captions[slot.key] !== slot.label ? [[slot.key, captions[slot.key] || '']] : [])) } : {}),
       })
       setOriginal(updated)
       setTitle(updated.title)
       setPrompt(updated.prompt_text)
+      setCaptions(Object.fromEntries((updated.photo_slots || []).map(slot => [slot.key, slot.label])))
       await onSaved(updated.title)
       setSaved(true)
     } catch (reason) {
@@ -66,10 +70,19 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       {original.prompt_editable ? <label className="block text-sm">Промпт тренда — виден только администраторам
         <Textarea aria-label="Промпт тренда" value={prompt} disabled={saving} rows={8} maxLength={original.prompt_max_length ?? 30000}
           onChange={(event) => { setPrompt(event.target.value); setSaved(false) }} />
-      </label> : <p className="text-xs text-muted-foreground">Для этого тренда здесь можно изменить только название.</p>}
+      </label> : <p className="text-xs text-muted-foreground">Для этого тренда промпт редактируется в исходном рецепте.</p>}
+      {original.photo_slots?.length ? <section className="space-y-2" aria-label="Подписи фото">
+        <p className="text-sm font-semibold">Подписи заменяемых фото</p>
+        <p className="text-xs text-muted-foreground">При повторе пользователь увидит эти названия вместо номеров фото.</p>
+        {original.photo_slots.map(slot => <label key={slot.key} className="block space-y-1 text-sm">{slot.placeholder}
+          <input aria-label={`Подпись фото: ${slot.placeholder}`} className="w-full rounded-lg border border-border bg-background p-2" maxLength={80}
+            placeholder={slot.placeholder} value={captions[slot.key] || ''} disabled={saving}
+            onChange={event => { setCaptions(old => ({ ...old, [slot.key]: event.target.value })); setSaved(false) }} />
+        </label>)}
+      </section> : null}
       <p className="text-xs text-muted-foreground">Изменения применяются к новым повторам. Сохраните ссылки на референсы и переменные шаблона.</p>
       <Button type="button" disabled={disabled || saving || !title.trim() || (original.prompt_editable && !prompt.trim())}
-        onClick={() => void save()}>{saving ? 'Сохраняю…' : original.prompt_editable ? 'Сохранить название и промпт' : 'Сохранить название'}</Button>
+        onClick={() => void save()}>{saving ? 'Сохраняю…' : original.photo_slots?.length ? 'Сохранить изменения' : original.prompt_editable ? 'Сохранить название и промпт' : 'Сохранить название'}</Button>
       {saved ? <p role="status" className="text-sm">Изменения сохранены</p> : null}
     </> : null}
   </div>

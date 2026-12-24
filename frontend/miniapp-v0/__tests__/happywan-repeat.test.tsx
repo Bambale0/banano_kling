@@ -59,6 +59,20 @@ test.each(['happywan', 'happywan_prime'] as const)('opening a published %s resto
   })
 })
 
+test.each(['happywan', 'happywan_prime'] as const)('shows author captions on exact uploaded photo positions in %s trend', async model => {
+  mock.fetchWan3PrimeTrendPlan.mockResolvedValue({ ok: true, trend_id: 43, repeat_plan_hash: 'labels-v1',
+    recipe: initialHappyWanRecipe(model), slots: [
+      { key: 'image:0', kind: 'image', role: 'reference', index: 0, binding: 'upload', label: 'Ваше лицо' },
+      { key: 'image:1', kind: 'image', role: 'reference', index: 1, binding: 'fixed' },
+      { key: 'image:2', kind: 'image', role: 'reference', index: 2, binding: 'upload', label: 'Ваше лицо с макияжем' },
+    ] })
+  render(<HappyWanForm model={model} trendId={43} credits={20} />)
+  expect(await screen.findByLabelText('Загрузить: Ваше лицо')).toBeVisible()
+  expect(screen.getByLabelText('Загрузить: Ваше лицо с макияжем')).toBeVisible()
+  expect(screen.queryByLabelText('Загрузить: Фото 2')).not.toBeInTheDocument()
+  expect(mock.generateHappyWan).not.toHaveBeenCalled()
+})
+
 test('incomplete older feed recipes fail closed instead of opening a new job', async () => {
   mock.fetchWan3PrimeRepeatPlan.mockRejectedValue(new api.Wan3PrimeApiError('Not found', '', 404))
   render(<HappyWanForm publicationSourceId={123} model="happywan" credits={20} />)
