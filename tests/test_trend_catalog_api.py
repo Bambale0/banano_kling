@@ -25,25 +25,75 @@ async def catalog_client():
         yield client
 
 
-async def make_trend():
+async def make_trend(*, kind="image", model="banana_pro"):
     user = await database.get_or_create_user(999999999)
     obj = await database.create_prompt(
         author_id=user.id,
         title="Свечи",
         description="День рождения",
         prompt_text="Private scene of a cake with 37 golden candles",
-        model="banana_pro",
-        category="photo",
+        model=model,
+        category="video" if kind == "video" else "photo",
         is_public=True,
-        tags=["trend"],
+        tags=["trend", "trend-video"] if kind == "video" else ["trend"],
         generation_settings={
-            "kind": "image",
+            "kind": kind,
             "user_fields": [
                 {"key": "Возраст", "label": "Возраст", "original_value": "37"}
             ],
         },
     )
     return await database.approve_prompt(obj["id"])
+
+
+@pytest.mark.asyncio
+async def test_published_trend_is_first_in_selected_folder(catalog_client):
+    from bot import trend_catalog
+
+    admin = signed_init_data(999999999)
+    viewer = signed_init_data(8311002)
+    folder = await trend_catalog.create_category("Видео", "🎬")
+    other = await trend_catalog.create_category("Другая папка", "✨")
+    a, b = await make_trend(), await make_trend()
+    await trend_catalog.set_trend_categories(a["id"], [folder["id"], other["id"]])
+    await trend_catalog.set_trend_categories(b["id"], [folder["id"]])
+    current = next(cat for cat in await trend_catalog.list_catalog(is_admin=True) if cat["id"] == folder["id"])
+    await trend_catalog.replace_category_items(
+        folder["id"], [a["id"], b["id"]], revision=current["revision"],
+    )
+    # The creation flow first saves the trend, then invokes this admin endpoint
+    # to place it into the selected folder and refreshes the showcase.
+    new = await make_trend(kind="video", model="happywan_prime")
+    payload = {
+        "init_data": admin, "op": "set_trend_categories",
+        "trend_id": new["id"], "category_ids": [folder["id"]],
+    }
+    # Placement/replay must never alter the source prompt or generation recipe.
+    before = await database.get_prompt_by_id(new["id"])
+    other_before = next(cat for cat in await trend_catalog.list_catalog(is_admin=True) if cat["id"] == other["id"])
+    revision = None
+    for _ in range(2):
+        assigned = await catalog_client.post(
+            "/mini-app/api/admin/trends/categories", json=payload,
+        )
+        assert assigned.status == 200, await assigned.text()
+        refreshed = next(cat for cat in await trend_catalog.list_catalog(is_admin=True) if cat["id"] == folder["id"])
+        if revision is not None:
+            assert refreshed["revision"] == revision
+        revision = refreshed["revision"]
+    after = await database.get_prompt_by_id(new["id"])
+    assert after == before
+    other_after = next(cat for cat in await trend_catalog.list_catalog(is_admin=True) if cat["id"] == other["id"])
+    assert other_after == other_before
+    response = await catalog_client.post(
+        "/mini-app/api/trends/catalog", json={"init_data": viewer},
+    )
+    assert response.status == 200
+    categories = {cat["id"]: cat for cat in (await response.json())["categories"]}
+    assert [card["id"] for card in categories[folder["id"]]["items"]] == [
+        new["id"], a["id"], b["id"],
+    ]
+    assert [card["id"] for card in categories[other["id"]]["items"]] == [a["id"]]
 
 
 @pytest.mark.asyncio

@@ -542,3 +542,37 @@ async def test_concurrent_opposite_catalog_orders_are_revision_conflicts_not_dea
     )
     assert len(categories) == 2
     assert all(item["revision"] == 2 for item in categories)
+
+async def test_concurrent_trend_publications_prepend_under_folder_locks(creator_db):
+    """Two publishers take shared category locks in stable ID order."""
+    from bot import trend_catalog
+
+    owner = (await creator_db.rows(
+        "SELECT id FROM users WHERE telegram_id = ?", (ADMIN,),
+    ))[0]["id"]
+    async with creator_db.connect() as connection:
+        ids = []
+        for title in ("Old trend", "First publication", "Second publication"):
+            cursor = await connection.execute(
+                "INSERT INTO user_prompts (author_id, title, prompt_text, tags, "
+                "is_public, status) VALUES (?, ?, ?, ?, TRUE, 'approved') RETURNING id",
+                (owner, title, "Synthetic catalog fixture", '["trend","trend-video"]'),
+            )
+            ids.append(int((await cursor.fetchone())[0]))
+        await connection.commit()
+    old, first, second = ids
+    a = await trend_catalog.create_category("Первая папка", "1️⃣", actor_id=ADMIN)
+    b = await trend_catalog.create_category("Вторая папка", "2️⃣", actor_id=ADMIN)
+    await trend_catalog.set_trend_categories(old, [a["id"], b["id"]], actor_id=ADMIN)
+    await asyncio.wait_for(asyncio.gather(
+        trend_catalog.set_trend_categories(first, [a["id"], b["id"]], actor_id=ADMIN),
+        trend_catalog.set_trend_categories(second, [b["id"], a["id"]], actor_id=ADMIN),
+    ), timeout=10)
+    for folder in (a, b):
+        rows = await creator_db.rows(
+            "SELECT prompt_id, sort_order FROM trend_category_items "
+            "WHERE category_id = ? ORDER BY sort_order ASC", (folder["id"],),
+        )
+        assert [row["sort_order"] for row in rows] == [-2, -1, 0]
+        assert {row["prompt_id"] for row in rows[:2]} == {first, second}
+        assert rows[2]["prompt_id"] == old

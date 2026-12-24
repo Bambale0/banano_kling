@@ -574,7 +574,7 @@ async def replace_category_items(
 async def set_trend_categories(
     trend_id: int, category_ids: list[int], *, actor_id: int = 0
 ) -> None:
-    """Atomically replace one existing trend's folder memberships, preserving item order."""
+    """Replace memberships, prepending only to newly assigned folders."""
     key, wanted = _positive_id(trend_id), _unique_ids(category_ids)
     async with db_backend.connect(database.DATABASE_PATH) as db:
         db.row_factory = db_backend.Row
@@ -608,30 +608,31 @@ async def set_trend_categories(
             )
         ).fetchall()
         current = {int(row[0]) for row in existing}
-        for cat_id in sorted(current - set(wanted)):
+        removed, added = current - set(wanted), set(wanted) - current
+        # Lock every affected category in the same order used by manual moves.
+        # This serializes publishers with each other and revision-guarded edits.
+        for cat_id in sorted(removed | added):
+            await db.execute(
+                "UPDATE trend_categories SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (cat_id,),
+            )
+        for cat_id in sorted(removed):
             await db.execute(
                 "DELETE FROM trend_category_items WHERE category_id = ? AND prompt_id = ?",
                 (cat_id, key),
             )
-            await db.execute(
-                "UPDATE trend_categories SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (cat_id,),
-            )
-        for cat_id in sorted(set(wanted) - current):
-            # Lock category row first: concurrent publishers cannot reuse its next position.
-            await db.execute(
-                "UPDATE trend_categories SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (cat_id,),
-            )
-            next_position = await (
+        for cat_id in sorted(added):
+            # A smaller position appears first; existing ranks, badges and
+            # manually arranged order stay unchanged. Empty folders start at 0.
+            first_position = await (
                 await db.execute(
-                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM trend_category_items WHERE category_id = ?",
+                    "SELECT COALESCE(MIN(sort_order), 1) - 1 FROM trend_category_items WHERE category_id = ?",
                     (cat_id,),
                 )
             ).fetchone()
             await db.execute(
                 "INSERT INTO trend_category_items (category_id, prompt_id, sort_order) VALUES (?, ?, ?)",
-                (cat_id, key, int(next_position[0])),
+                (cat_id, key, int(first_position[0])),
             )
         await audit.append(
             db,

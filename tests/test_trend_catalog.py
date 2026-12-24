@@ -54,7 +54,7 @@ async def test_create_assign_reorder_and_reuse_same_trend_without_cloning():
     await trend_catalog.set_trend_categories(c["id"], [birthday["id"]])
     catalog = await trend_catalog.list_catalog(is_admin=False, per_category=10)
     assert [item["id"] for item in catalog] == [birthday["id"], reels["id"]]
-    assert [item["id"] for item in catalog[0]["items"]] == [a["id"], b["id"], c["id"]]
+    assert [item["id"] for item in catalog[0]["items"]] == [c["id"], b["id"], a["id"]]
     assert catalog[1]["items"][0]["id"] == a["id"]
 
     update = await trend_catalog.replace_category_items(
@@ -243,6 +243,26 @@ async def test_concurrent_membership_replacement_keeps_one_complete_requested_se
         assert assigned in ({first["id"]}, {second["id"]}), (
             "Do not union two replacements"
         )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_publications_reserve_distinct_first_positions():
+    old, first, second = [await make_trend(i, kind="video") for i in range(3)]
+    folder = await trend_catalog.create_category("Видео", "🎬")
+    await trend_catalog.set_trend_categories(old["id"], [folder["id"]])
+    await asyncio.gather(
+        trend_catalog.set_trend_categories(first["id"], [folder["id"]]),
+        trend_catalog.set_trend_categories(second["id"], [folder["id"]]),
+    )
+    async with db_backend.connect(database.DATABASE_PATH) as db:
+        cursor = await db.execute(
+            "SELECT prompt_id, sort_order FROM trend_category_items "
+            "WHERE category_id = ? ORDER BY sort_order ASC", (folder["id"],),
+        )
+        rows = await cursor.fetchall()
+    assert [int(row[1]) for row in rows] == [-2, -1, 0]
+    assert {int(row[0]) for row in rows[:2]} == {first["id"], second["id"]}
+    assert int(rows[2][0]) == old["id"]
 
 
 @pytest.mark.asyncio
