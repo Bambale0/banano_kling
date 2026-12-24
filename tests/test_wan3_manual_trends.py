@@ -343,3 +343,17 @@ async def test_manual_wan_scalar_fields_are_private_required_and_rendered(monkey
     async with database.db_backend.connect() as conn:
         conn.row_factory = database.db_backend.Row
         await repeat.verify_repeat_in_transaction(conn, context)
+
+
+@pytest.mark.asyncio
+async def test_manual_trend_custom_photo_caption_is_public_without_changing_binding(monkeypatch, tmp_path):
+    actor, kwargs = await setup_publication(monkeypatch, tmp_path)
+    kwargs['settings']['wan3_reference_labels'] = {'image:0': 'Ваше лицо с макияжем'}
+    created = await publish_manual_trend(actor, **kwargs)
+    public = public_plan(await get_trend_plan(actor, created['trend_id']))
+    assert public['slots'][0]['label'] == 'Ваше лицо с макияжем'
+    assert 'label' not in public['slots'][1]
+    assert [(s['key'], s['binding']) for s in public['slots']] == [('image:0', 'upload'), ('image:1', 'fixed')]
+    assert 'owned.test' not in str(public)
+    from bot.handlers.wan3_prime import _repeat_slot_label
+    assert _repeat_slot_label(public['slots'][0]) == 'Ваше лицо с макияжем'

@@ -88,14 +88,15 @@ try {
           assert.deepEqual(body.fixed_audio_indices, [])
           assert.deepEqual(body.replaceable_audio_indices, [])
           assert.equal(body.identity_image_index, 1)
+          assert.deepEqual(body.photo_slot_labels, { 'image:1': 'Ваше лицо с макияжем' })
           assert.deepEqual(body.fixed_image_indices, singlePhoto ? [] : [2])
           assert.deepEqual(body.replaceable_video_indices, singlePhoto ? [] : [1])
           assert.deepEqual(body.fixed_video_indices, [])
           published = { id: 77, title: body.title, description: '', prompt_text: '', prompt_hidden: true, category: 'video', model: null,
             tags: ['trend', 'trend-video'], author_id: 1, status: 'approved', likes: 0, uses_count: 0, preview_url: body.preview_url, repeat_cost: 20,
             generation_settings: { kind: 'video', ratio: '16:9', ...(singlePhoto ? {} : { automatic_hidden_references: true }),
-              reference_count: singlePhoto ? 1 : 2, reference_labels: singlePhoto ? ['ВАШЕ ЛИЦО'] : ['ВАШЕ ЛИЦО', 'ВАШЕ ВИДЕО · @Video1'],
-              reference_slots: [{ media_type: 'image', position: 1, label: 'ВАШЕ ЛИЦО' }, ...(singlePhoto ? [] : [{ media_type: 'video', position: 1, label: 'ВАШЕ ВИДЕО · @Video1' }])] } }
+              reference_count: singlePhoto ? 1 : 2, reference_labels: singlePhoto ? ['Ваше лицо с макияжем'] : ['Ваше лицо с макияжем', 'ВАШЕ ВИДЕО · @Video1'],
+              reference_slots: [{ media_type: 'image', position: 1, label: 'Ваше лицо с макияжем' }, ...(singlePhoto ? [] : [{ media_type: 'video', position: 1, label: 'ВАШЕ ВИДЕО · @Video1' }])] } }
           response = { ok: true, prompt: published }
         } else if (/generate|repeat|remix|trends\/run|prompts\/submit/.test(url.pathname)) {
           forbidden.push(url.pathname); response = { ok: false, error: 'Unexpected mutating request' }
@@ -129,6 +130,8 @@ try {
       await form.getByLabel('Видео-референсы тренда', { exact: true }).setInputFiles({ name: 'motion.mp4', mimeType: 'video/mp4', buffer: video })
       await form.getByLabel('Режим @Video1', { exact: true }).selectOption('replaceable')
     }
+    await form.getByLabel('Подпись фото: @Image1', { exact: true }).fill('Ваше лицо с макияжем')
+    assert.equal(await form.getByLabel('Подпись фото: @Image2', { exact: true }).count(), 0)
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)
     assert.equal(overflow, false, 'Page horizontally overflows at ' + width)
     const referenceControl = form.getByLabel(singlePhoto ? 'Фото для замены лица' : 'Режим @Video1')
@@ -145,6 +148,7 @@ try {
     await page.getByRole('button', { name: /Повторить · 20/ }).click()
     await page.getByText('Заполните заменяемые слоты', { exact: true }).waitFor()
     const dialog = page.getByRole('dialog')
+    await dialog.getByText('Ваше лицо с макияжем', { exact: true }).waitFor()
     assert.equal(await dialog.locator('input[type=file]').count(), singlePhoto ? 1 : 2)
     assert.equal(await dialog.locator('img[src*="style.png"],video[src*="motion.mp4"]').count(), 0)
     await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click()

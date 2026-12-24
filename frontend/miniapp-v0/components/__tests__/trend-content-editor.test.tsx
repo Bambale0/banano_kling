@@ -47,3 +47,19 @@ test('a locked editor describes and saves only title', async () => {
   fireEvent.click(button)
   await waitFor(() => expect(api).toHaveBeenLastCalledWith(42, { title: locked.title, revision: locked.revision }))
 })
+
+test('renames an actual upload slot and reopens its stored caption', async () => {
+  const withPhotos = { ...content, photo_slots: [{ key: 'image:0', placeholder: 'Фото 1', label: '' },
+    { key: 'image:2', placeholder: 'Фото 3', label: 'Ваше лицо' }] }
+  api.mockResolvedValueOnce(withPhotos)
+  render(<TrendContentEditor trendId={42} disabled={false} onSaved={jest.fn().mockResolvedValue(undefined)} />)
+  const third = await screen.findByLabelText('Подпись фото: Фото 3')
+  expect(third).toHaveValue('Ваше лицо')
+  expect(screen.queryByLabelText('Подпись фото: Фото 2')).not.toBeInTheDocument()
+  fireEvent.change(third, { target: { value: 'Ваше лицо с макияжем' } })
+  api.mockResolvedValueOnce({ ...withPhotos, revision: 'v2', photo_slots: [withPhotos.photo_slots[0], { ...withPhotos.photo_slots[1], label: 'Ваше лицо с макияжем' }] })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить изменения' }))
+  await waitFor(() => expect(api).toHaveBeenLastCalledWith(42, { title: content.title, prompt_text: content.prompt_text, revision: 'v1', photo_slot_labels: { 'image:2': 'Ваше лицо с макияжем' } }))
+  expect(await screen.findByText('Изменения сохранены')).toBeInTheDocument()
+  expect(screen.getByLabelText('Подпись фото: Фото 3')).toHaveValue('Ваше лицо с макияжем')
+})

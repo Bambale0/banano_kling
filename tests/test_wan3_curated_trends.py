@@ -37,15 +37,16 @@ async def test_curated_wan_edit_preserves_all_media_and_uses_same_lifecycle(monk
     source = await lifecycle.launch(admin, recipe, quote, 'original-trend')
     await database.complete_video_task(source['task_id'], 'https://owned.test/preview.mp4')
     created = await trends.publish_trend(admin, task_id=source['task_id'], title='Full editor trend',
-        description='Replace the subject', replacement_keys=['image:0'])
+        description='Replace the subject', replacement_keys=['image:0'], reference_labels={'image:0': 'Ваше лицо'})
     repeated_publish = await trends.publish_trend(admin, task_id=source['task_id'], title='Full editor trend',
-        description='Replace the subject', replacement_keys=['image:0'])
+        description='Replace the subject', replacement_keys=['image:0'], reference_labels={'image:0': 'Ваше лицо'})
     assert created['trend_id'] == repeated_publish['trend_id']
     prompt = await database.get_prompt_by_id(created['trend_id'], approved_public_only=True)
     assert prompt['model'] == 'wan_3_prime'
     assert prompt['generation_settings']['wan3_recipe_version'] == 1
     viewer = await user_actor(100, telegram_id=7222)
     plan = public_plan(await trends.get_trend_plan(viewer, created['trend_id']))
+    assert plan['slots'][0]['label'] == 'Ваше лицо'
     assert 'PRIVATE AUTHOR' not in str(plan)
     assert 'source.mp4' not in str(plan)
     request = {**plan['recipe'], 'trend_id': created['trend_id'], 'repeat_plan_hash': plan['repeat_plan_hash'],

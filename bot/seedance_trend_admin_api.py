@@ -382,8 +382,10 @@ async def miniapp_admin_publish_seedance_trend(request: web.Request) -> web.Resp
         assets = await _persist_recipe_assets(recipe)
         settings = await _generation_settings(task, request_data, recipe, assets)
         from bot.services.seedance_trend_choices import attach_image_choices
+        from bot.trend_photo_slot_captions import apply_seedance_source_captions
 
         attach_image_choices(settings, recipe, body.get("image_choice_fields"))
+        apply_seedance_source_captions(settings, recipe, body.get("photo_slot_labels"))
         source_preview_url = str(task.get("result_url") or "").strip()
         if not source_preview_url:
             raise ValueError("Не найден результат для превью тренда")
@@ -741,8 +743,10 @@ async def miniapp_admin_publish_seedance_upload_trend(
             task, request_data, recipe, provisional_assets
         )
         from bot.services.seedance_trend_choices import attach_image_choices
+        from bot.trend_photo_slot_captions import apply_seedance_source_captions
 
         attach_image_choices(settings, recipe, body.get("image_choice_fields"))
+        apply_seedance_source_captions(settings, recipe, body.get("photo_slot_labels"))
         settings.update(user_fields)
         settings["preview_type"] = preview_type
         fingerprint = hashlib.sha256(

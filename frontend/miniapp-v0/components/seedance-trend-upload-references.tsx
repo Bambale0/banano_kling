@@ -13,6 +13,7 @@ export interface SeedanceUploadReference {
   url: string
   name: string
   mode: SeedanceReferenceMode
+  caption?: string
 }
 export interface SeedanceUploadReferences {
   images: SeedanceUploadReference[]
@@ -172,6 +173,11 @@ export function SeedanceTrendUploadReferences({ value, onChange, onUploadingChan
                     </p>
                     </div>
                   )}
+                  {kind === 'image' && (identity || item.mode === 'replaceable') && <label className="block space-y-1 text-xs">Подпись фото для пользователя
+                    <input aria-label={`Подпись фото: @${token}${index}`} maxLength={80} placeholder="Например: Ваше лицо" value={item.caption || ''}
+                      disabled={busy} className="w-full rounded-lg border border-border bg-background p-2"
+                      onChange={event => onChange({ ...value, [key]: value[key].map((current, position) => position === offset ? { ...current, caption: event.target.value } : current) })} />
+                  </label>}
                 </div>
               )
             })}

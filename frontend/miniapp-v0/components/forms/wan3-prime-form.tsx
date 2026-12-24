@@ -37,6 +37,7 @@ function emptyRecipe(scenario: Wan3PrimeScenario = 'text', model: Wan3PrimeRecip
     reference_image_urls: [], reference_video_urls: [], reference_audio_urls: [], reference_file_urls: [], reference_link_urls: [] }
 }
 function repeatSlotTitle(slot: Wan3PrimeRepeatSlot): string {
+  if (slot.label?.trim()) return slot.label.trim()
   if (slot.role === 'first_frame') return 'Первый кадр'
   if (slot.role === 'last_frame') return 'Последний кадр'
   const prefix = { image: 'Фото ', video: 'Видео ', audio: 'Аудио ', file: 'Документ ', link: 'Страница ' }[slot.kind]

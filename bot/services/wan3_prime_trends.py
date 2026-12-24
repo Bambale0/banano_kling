@@ -15,6 +15,7 @@ from bot import database
 from bot import db as db_backend
 from bot.services.wan3_prime_media import Wan3PrimeValidationError
 from bot.services.wan3_prime_schema import execute_wan_ddl
+from bot.trend_photo_slot_captions import apply_wan_captions
 
 
 def _json(value: Any) -> str:
@@ -76,7 +77,7 @@ async def publication_recipe(actor, task_id: str) -> dict[str, Any]:
     return {'source': source, 'recipe': recipe, 'slots': source_slots(recipe)}
 
 
-async def publish_trend(actor, *, task_id: str, title: str, description: str, replacement_keys: list[str]) -> dict[str, Any]:
+async def publish_trend(actor, *, task_id: str, title: str, description: str, replacement_keys: list[str], reference_labels: dict | None = None) -> dict[str, Any]:
     from bot.services.wan3_prime_storage_policy import lock_storage
 
     original = await publication_recipe(actor, task_id)
@@ -91,6 +92,10 @@ async def publish_trend(actor, *, task_id: str, title: str, description: str, re
     if not keys <= {slot['key'] for slot in original['slots']}:
         raise Wan3PrimeValidationError('Unknown recipe slot')
     slots = [{**slot, 'binding': 'upload' if slot['key'] in keys else 'fixed'} for slot in original['slots']]
+    try:
+        slots = apply_wan_captions(slots, reference_labels)
+    except ValueError as exc:
+        raise Wan3PrimeValidationError(str(exc)) from exc
     recipe = original['recipe']
     revision = {'owner': actor.user_id, 'source': task_id, 'recipe': recipe, 'slots': slots,
                 'title': title.strip(), 'description': description.strip()}
@@ -207,10 +212,11 @@ def _apply_trend_photo_options(plan, fields):
     if sum(slot['binding'] == 'choice' for slot in slots) != sum(bool(field.get('image_choices')) for field in fields):
         raise Wan3PrimeValidationError('Отметьте фото с вариантами как заменяемые в тренде', status=409)
     digest = hashlib.sha256(_json(fields).encode()).hexdigest()
+    captions = {slot['choice_key']: slot['label'] for slot in slots if slot.get('choice_key') and slot.get('label')}
     return {**plan, 'slots': slots, 'source_hash': plan['hash'], 'personalization_hash': digest,
             'hash': hashlib.sha256(f"{plan['hash']}:{digest}".encode()).hexdigest(),
             'personalization_fields': [
-                {**field, 'allow_custom_image': True} if field.get('image_choices') else field
+                {**field, 'allow_custom_image': True, 'label': captions.get(field['key'], field['label'])} if field.get('image_choices') else field
                 for field in fields
             ]}
 
@@ -335,6 +341,10 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
         raw_fields = [*(raw_photo_options or []), *raw_scalar_fields]
         keys = set(replacement_keys)
         slots = [{**slot, 'binding': 'upload' if slot['key'] in keys else 'fixed'} for slot in source_slots(recipe)]
+        try:
+            slots = apply_wan_captions(slots, settings.get('wan3_reference_labels'))
+        except ValueError as exc:
+            raise Wan3PrimeValidationError(str(exc)) from exc
         revision = {'manual_version': 1, 'owner': actor.user_id, 'recipe': recipe, 'slots': slots,
                     'title': title.strip(), 'description': description.strip(), 'preview_url': preview_url,
                     'preview_type': preview_type}

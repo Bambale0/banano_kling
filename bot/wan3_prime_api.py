@@ -571,7 +571,8 @@ async def _trend_publish_route(request: web.Request) -> web.Response:
         body = await _json_body(request)
         actor = await _actor_from_request(request, body)
         result = await publish_trend(actor, task_id=str(body.get("task_id") or ""), title=body.get("title"),
-                                     description=body.get("description", ""), replacement_keys=body.get("replacement_keys"))
+                                     description=body.get("description", ""), replacement_keys=body.get("replacement_keys"),
+                                     reference_labels=body.get("reference_labels"))
         return _json_ok(result)
     except Wan3PrimeValidationError as exc:
         return _json_error(str(exc), status=exc.status, code="validation_error")

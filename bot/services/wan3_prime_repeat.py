@@ -139,7 +139,8 @@ def public_plan(plan: dict[str, Any]) -> dict[str, Any]:
             "recipe": {"model": recipe["model"], "scenario": recipe["scenario"], "prompt": "",
                        **{key: recipe[key] for key in output_fields if key in recipe}},
             "slots": [{**{key: slot[key] for key in ("key", "kind", "role", "index", "binding")},
-                       **({"choice_key": slot["choice_key"]} if slot["binding"] == "choice" else {})}
+                       **({"choice_key": slot["choice_key"]} if slot["binding"] == "choice" else {}),
+                       **({"label": slot["label"]} if slot.get("label") and slot["binding"] in {"upload", "choice"} else {})}
                       for slot in plan["slots"]]}
 
 

@@ -88,6 +88,7 @@ try {
           assert.equal(settings.wan3_recipe.model,model)
           assert.deepEqual(settings.wan3_recipe.reference_image_urls,[media+'portrait.png', media+'original.png'])
           assert.deepEqual(settings.wan3_replacement_keys,['image:1'])
+          assert.deepEqual(settings.wan3_reference_labels,{'image:1':'Ваше лицо с макияжем'})
           const [field]=settings.happywan_repeat_fields
           assert.equal(field.image_slot_index,1); assert.equal(field.allow_custom_image,true)
           assert.deepEqual(field.image_choices.map(option => [option.label,option.image_url]),[['Пальто',draft]])
@@ -113,6 +114,8 @@ try {
     await form.getByLabel('Добавить фото',{exact:true}).setInputFiles(['portrait.png','original.png'].map(file))
     await form.getByLabel('При повторе: Image1',{exact:true}).selectOption('fixed')
     await form.getByLabel('При повторе: Image2',{exact:true}).waitFor()
+    assert.equal(await form.getByLabel('Подпись фото: Image1',{exact:true}).count(),0)
+    await form.getByLabel('Подпись фото: Image2',{exact:true}).fill('Ваше лицо с макияжем')
     const options=form.getByRole('region',{name:'Варианты фото HappyWan'})
     await options.getByRole('button',{name:'Добавить параметр'}).click()
     assert.equal(await options.getByLabel('Какое фото заменить?').inputValue(),'1')

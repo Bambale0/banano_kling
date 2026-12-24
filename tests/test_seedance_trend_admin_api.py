@@ -230,6 +230,7 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
                 "description": "Upload your face",
                 "identity_image_index": 1,
                 "fixed_image_indices": [2],
+                "photo_slot_labels": {"image:1": "Ваше лицо"},
                 "fixed_video_indices": [1],
                 "fixed_audio_indices": [],
                 "preview_url": "http://127.0.0.1/private-admin-override.mp4",
@@ -255,6 +256,7 @@ async def test_publish_seedance_trend_persists_recipe_and_returns_only_public_me
     )
     kwargs = create.await_args.kwargs
     assert kwargs["source_generation_id"] == 501
+    assert kwargs["generation_settings"]["reference_slots"] == [{"media_type": "image", "position": 1, "label": "Ваше лицо"}]
     assert kwargs["trend_reference_assets"] == persisted_assets
     assert kwargs["model"] == "seedance_2"
     assert kwargs["prompt_text"].startswith(

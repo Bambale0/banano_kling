@@ -52,11 +52,12 @@ export interface TrendContent {
   prompt_editable: boolean
   prompt_max_length?: number
   revision: string
+  photo_slots?: { key: string; label: string; placeholder: string }[]
 }
 
 export async function trendContent(
   promptId: number,
-  update?: Pick<TrendContent, 'title' | 'revision'> & { prompt_text?: string },
+  update?: Pick<TrendContent, 'title' | 'revision'> & { prompt_text?: string; photo_slot_labels?: Record<string, string> },
 ): Promise<TrendContent> {
   const initData = getInitData()
   if (!initData) throw new Error('Откройте Mini App из Telegram')
