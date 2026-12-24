@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from test_wan_manual_publication import ManualPublicationTests
 
+from bot.trend_photo_slot_captions import apply_wan_captions
+
 
 class ValidationError(ValueError):
     def __init__(self, message, *, status=400):
@@ -117,7 +119,8 @@ class ManualTransactionTests(unittest.IsolatedAsyncioTestCase):
         namespace = {'Any': object, 'hashlib': hashlib, '_json': lambda value: json.dumps(value, sort_keys=True),
                      'Wan3PrimeValidationError': ValidationError, 'init_trend_schema': AsyncMock(),
                      'database': types.SimpleNamespace(DATABASE_PATH='synthetic'),
-                     'db_backend': types.SimpleNamespace(connect=connect, Row=sqlite3.Row)}
+                     'db_backend': types.SimpleNamespace(connect=connect, Row=sqlite3.Row),
+                     'apply_wan_captions': apply_wan_captions}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'trusted-publication', 'exec'), namespace)  # noqa: S102
         self.publish = namespace['publish_manual_trend']
         self.kwargs = {'model': 'wan_3', 'prompt': self.recipe['prompt'], 'settings': self.settings,
@@ -140,6 +143,21 @@ class ManualTransactionTests(unittest.IsolatedAsyncioTestCase):
         await self.publish(self.actor, **self.kwargs)
         self.assertEqual(self.db.execute('SELECT status FROM user_prompts').fetchone()[0], 'deactivated')
         self.assertEqual(self.poster.await_count, 1)
+
+    async def test_caption_persists_on_exact_slot_and_replays_without_exposing_private_media(self):
+        self.kwargs['settings'] = {**self.settings, 'wan3_reference_labels': {'image:0': 'Ваше лицо'}}
+        first = await self.publish(self.actor, **self.kwargs)
+        replay = await self.publish(self.actor, **self.kwargs)
+        self.assertEqual(first['trend_id'], replay['trend_id'])
+        self.assertTrue(replay['replayed'])
+        slots = json.loads(self.db.execute('SELECT slots_json FROM wan3_prime_trend_recipes').fetchone()[0])
+        self.assertEqual([(slot['key'], slot['binding']) for slot in slots], [('image:0', 'upload'), ('image:1', 'fixed')])
+        self.assertEqual(slots[0]['label'], 'Ваше лицо')
+        self.assertNotIn('label', slots[1])
+        catalog_row = dict(self.db.execute('SELECT * FROM user_prompts').fetchone())
+        self.assertNotIn('owned.test/a.jpg', str(catalog_row))
+        self.assertNotIn('owned.test/b.jpg', str(catalog_row))
+        self.poster.assert_awaited_once()
 
     async def test_failure_in_second_insert_rolls_back_first(self):
         self.db.execute("CREATE TRIGGER reject_recipe BEFORE INSERT ON wan3_prime_trend_recipes BEGIN SELECT RAISE(ABORT,'synthetic failure'); END")
