@@ -357,3 +357,75 @@ async def test_manual_trend_custom_photo_caption_is_public_without_changing_bind
     assert 'owned.test' not in str(public)
     from bot.handlers.wan3_prime import _repeat_slot_label
     assert _repeat_slot_label(public['slots'][0]) == 'Ваше лицо с макияжем'
+
+
+@pytest.mark.asyncio
+async def test_published_happywan_trend_result_keeps_only_original_fixed_slots(monkeypatch, tmp_path):
+    from bot.services import happywan_preview
+    from bot.services.wan3_prime_repeat import (
+        get_repeat_plan,
+        verify_repeat_in_transaction,
+    )
+
+    author, kwargs = await setup_publication(monkeypatch, tmp_path, 'happywan')
+    monkeypatch.setattr(happywan_preview, 'is_public_enabled', lambda *_: True)
+    created = await publish_manual_trend(author, **kwargs)
+    trend_id = created['trend_id']
+    user = await database.get_or_create_user(818181)
+    viewer = await database.get_or_create_user(919191)
+    first_face = 'https://viewer.test/first.png'
+    next_face = 'https://viewer.test/next.png'
+    fixed = kwargs['settings']['wan3_recipe']['reference_image_urls'][1]
+    raw = {**kwargs['settings']['wan3_recipe'], 'trend_id': trend_id, 'action_type': 'trend',
+           'private_recipe': True, 'reference_image_urls': [first_face, fixed]}
+    await database.add_generation_task(user.id, user.telegram_id, 'trend-result', 'video', 'happywan',
+        model='happywan', prompt=raw['prompt'], duration=5, cost=10, request_data=raw)
+    await database.complete_video_task('trend-result', 'https://owned.test/result.mp4')
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE generation_tasks SET action_type='trend' WHERE task_id='trend-result'")
+        await db.execute('INSERT INTO trend_generation_runs(task_id,trend_id,user_id) VALUES (?,?,?)', ('trend-result', trend_id, user.id))
+        await db.commit()
+    card = await database.share_to_feed('trend-result', user.id, references_visible=False,
+                                        repeat_reference_image_indices=[], repeat_reference_video_indices=[])
+    actor = Wan3PrimeActor(viewer.id, viewer.telegram_id, is_admin=False)
+    plan = public_plan(await get_repeat_plan(actor, card['id']))
+    assert [s['binding'] for s in plan['slots']] == ['upload', 'fixed']
+    assert plan['source_feed_gen_id'] == card['id'] and 'trend_id' not in plan
+    assert first_face not in str(plan) and fixed not in str(plan)
+    submitted = {**plan['recipe'], 'source_feed_gen_id': card['id'], 'repeat_plan_hash': plan['repeat_plan_hash'],
+                 'repeat_replacements': {'image:0': next_face}}
+    compiled, _, context, _ = await compile_repeat(actor, submitted, wan3_prime_probe)
+    assert compiled['reference_image_urls'] == [next_face, fixed]
+    assert context['owner_id'] == user.id and 'trend_id' not in context
+    with pytest.raises(Wan3PrimeValidationError):
+        await compile_repeat(actor, {**submitted, 'repeat_replacements': {'image:0': next_face, 'image:1': first_face}}, wan3_prime_probe)
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        db.row_factory = database.db_backend.Row
+        await verify_repeat_in_transaction(db, context)
+    # Descendants retain the same canonical source without pinning their own uploads.
+    derived = {**raw, 'action_type': 'repeat', 'reference_image_urls': [next_face, fixed], 'canonical_fixed_video_slots': True}
+    await database.add_generation_task(viewer.id, viewer.telegram_id, 'trend-descendant', 'video', 'happywan',
+        model='happywan', prompt=raw['prompt'], duration=5, cost=10, request_data=derived)
+    await database.complete_video_task('trend-descendant', 'https://owned.test/descendant.mp4')
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        await db.execute("UPDATE generation_tasks SET action_type='repeat',source_feed_gen_id=? WHERE task_id='trend-descendant'", (card['id'],))
+        await db.commit()
+    child = await database.share_to_feed('trend-descendant', viewer.id, references_visible=False,
+                                         repeat_reference_image_indices=[], repeat_reference_video_indices=[])
+    child_plan = public_plan(await get_repeat_plan(actor, child['id']))
+    assert [s['binding'] for s in child_plan['slots']] == ['upload', 'fixed']
+    assert child_plan['source_feed_gen_id'] == child['id']
+    downstream, _, child_context, _ = await compile_repeat(actor, {
+        **submitted, 'source_feed_gen_id': child['id'], 'repeat_plan_hash': child_plan['repeat_plan_hash'],
+        'repeat_replacements': {'image:0': 'https://viewer.test/third.png'},
+    }, wan3_prime_probe)
+    assert downstream['reference_image_urls'] == ['https://viewer.test/third.png', fixed]
+    assert child_context['owner_id'] == user.id
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        db.row_factory = database.db_backend.Row
+        await verify_repeat_in_transaction(db, child_context)
+    await database.deactivate_prompt(trend_id, author_id=author.user_id)
+    async with database.db_backend.connect(database.DATABASE_PATH) as db:
+        db.row_factory = database.db_backend.Row
+        with pytest.raises(Wan3PrimeValidationError):
+            await verify_repeat_in_transaction(db, context)
