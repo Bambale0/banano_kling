@@ -102,8 +102,7 @@ def document_pages(path: Path) -> int | None:
 
 def convert_voice_to_mp3(source: Path, destination: Path) -> None:
     """Convert only supported-duration audio inside a bounded child process."""
-    from bot.services.wan3_prime_media import MAX_REFERENCE_MEDIA_SECONDS
-    from bot.services.wan3_prime_storage import _kind_limit
+    from bot.services.wan3_prime_storage import MAX_AUDIO_UPLOAD_SECONDS, _kind_limit
     from bot.services.wan3_prime_storage_policy import positive_setting
 
     worker = Path(__file__).with_name('wan3_prime_audio_worker.py').resolve()
@@ -111,9 +110,9 @@ def convert_voice_to_mp3(source: Path, destination: Path) -> None:
     try:
         subprocess.run(
             [sys.executable, '-I', str(worker), str(source.resolve()), str(destination.resolve()),
-             str(MAX_REFERENCE_MEDIA_SECONDS), str(_kind_limit('audio')), str(memory)],
+             str(MAX_AUDIO_UPLOAD_SECONDS), str(_kind_limit('audio')), str(memory)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=True,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         destination.unlink(missing_ok=True)
-        raise Wan3PrimeValidationError('Could not safely convert audio; use a 1-15 second WAV or MP3 file') from exc
+        raise Wan3PrimeValidationError(f'Could not safely convert audio; use a 1-{MAX_AUDIO_UPLOAD_SECONDS} second WAV or MP3 file') from exc

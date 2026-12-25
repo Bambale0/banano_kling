@@ -22,6 +22,7 @@ from PIL import Image
 from bot import database
 from bot import db as db_backend
 from bot.genjutsu.media import PublicResolver
+from bot.services.happywan_billing import MAX_SECONDS as HAPPYWAN_MAX_SECONDS
 from bot.services.wan3_prime_media import (
     AUDIO_EXTENSIONS,
     DOCUMENT_EXTENSIONS,
@@ -32,6 +33,10 @@ from bot.services.wan3_prime_media import (
     assert_public_url,
     canonical_child_path,
 )
+
+# Shared audio storage serves both HappyWan and legacy Wan; quote validation
+# remains model-specific. Video admission is unchanged.
+MAX_AUDIO_UPLOAD_SECONDS = int(HAPPYWAN_MAX_SECONDS)
 
 CHUNK_SIZE = 7 * 1024 * 1024
 TREND_PREVIEW_KIND = "trend_video_preview"
@@ -512,7 +517,9 @@ class Wan3PrimeStorage:
             ext = (info.extension or Path(filename).suffix).lower()
             if ext not in _allowed_ext(kind):
                 raise Wan3PrimeValidationError("Stored media extension is not allowed", diagnostic_reason="stored_extension")
-            if kind in {"audio", "video"}:
+            if kind == "audio":
+                _check_duration(info, kind=kind, maximum_seconds=MAX_AUDIO_UPLOAD_SECONDS)
+            elif kind == "video":
                 _check_duration(info, kind=kind)
             if kind == "video":
                 _check_dimensions(info, min_px=240, max_px=4096)

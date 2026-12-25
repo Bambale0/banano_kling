@@ -267,7 +267,7 @@ export function HappyWanForm({ model, defaults, modelSelector, onQueued, credits
     {mediaMode ? <>
       <MediaField {...mediaProps} title="Фото" label="Добавить фото" prefix="Image" kind="image" limit={50} values={recipe.reference_image_urls} onChange={values => patch({ reference_image_urls: values })} hint="Указывайте Image1, Image2 в промпте." />
       <MediaField {...mediaProps} title={sourceMode ? 'Исходное видео' : 'Видео'} label="Добавить видео" prefix="Video" kind="video" limit={sourceMode ? 1 : 10} values={recipe.reference_video_urls} onChange={values => patch({ reference_video_urls: values })} hint="До 15 секунд на файл, суммарно до 45 секунд." />
-      <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. До 15 секунд на файл." />
+      <MediaField {...mediaProps} title="Аудио" label="Добавить аудио" prefix="Audio" kind="audio" limit={10} values={recipe.reference_audio_urls} onChange={values => patch({ reference_audio_urls: values })} hint="Необязательно. 2–45 секунд на файл, до 45 секунд суммарно." />
     </> : null}
     {!repeat && recipe.scenario === 'frames' ? <>
       <MediaField {...mediaProps} title="Начальный кадр" label="Загрузить первый кадр" prefix="Кадр " kind="image" limit={1} values={recipe.first_frame_url ? [recipe.first_frame_url] : []} onChange={values => patch({ first_frame_url: values[0] || null })} />

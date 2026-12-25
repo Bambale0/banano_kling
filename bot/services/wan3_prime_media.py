@@ -324,12 +324,12 @@ def _check_size(info: MediaInfo, *, max_bytes: int) -> None:
         raise Wan3PrimeValidationError(f"{info.kind} file is too large")
 
 
-def _check_duration(info: MediaInfo, *, kind: str) -> float:
+def _check_duration(info: MediaInfo, *, kind: str, maximum_seconds: int = MAX_REFERENCE_MEDIA_SECONDS) -> float:
     if info.duration_seconds is None:
         raise Wan3PrimeValidationError(f"{kind} duration must be measured server-side before launch", diagnostic_reason="duration_missing")
     duration = float(info.duration_seconds)
-    if not math.isfinite(duration) or not 1 <= duration <= MAX_REFERENCE_MEDIA_SECONDS:
-        raise Wan3PrimeValidationError(f"{kind} duration must be 1-15 seconds", diagnostic_reason="duration_range")
+    if not math.isfinite(duration) or not 1 <= duration <= maximum_seconds:
+        raise Wan3PrimeValidationError(f"{kind} duration must be 1-{maximum_seconds} seconds", diagnostic_reason="duration_range")
     return duration
 
 
