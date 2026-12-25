@@ -1,0 +1,7 @@
+
+## 2026-12-25 — HappyWan audio-reference admission
+
+- Baseline tanyapi 47603020064ed5e251b27eece06bf389f3ea24de, healthy production. Four Telegram audio downloads failed at persist with HTTP400 duration_range. Shared file storage and voice converter enforce the old 15-second Wan limit before HappyWan's independently validated 45-second quote; Mini App hint is also stale.
+- Official HappyWan contract: 2–45 seconds per audio clip, 45 seconds total, 10 clips; 15 MB/file. Shared storage accepts reusable audio across models, while each generation quote retains its own real duration/total checks. No change to ownership, quota, video limits, billing, provider routing or schema. No paid calls.
+- Steps: reproduce real chunk and Telegram uploads with synthetic silent WAV; extend only shared audio admission and conversion; update HappyWan hint; verify legacy quote and HappyWan aggregate caps; protected tanyapi CI and deployment smoke.
+- Red: 20/45-second chunk upload and Telegram 20-second upload reproduced duration_range; bounded voice converter also reproduced rejection. Green: all six new test cases pass (two real uploads followed by HappyWan owned-media compiler, Telegram storage, conversion, >45 rejection, legacy limits); 61 focused regression cases passed, Ruff clean. Existing non-audio duration and model quote guards remain unchanged. The new test is named test_wan3_* so protected Wan CI runs it. Mini App copy is now aligned with the actual audio contract.

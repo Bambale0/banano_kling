@@ -104,10 +104,10 @@ class HappyWanRecipe(Wan3PrimeRecipe):
 
 
 async def validate_preview_recipe(body, *, probe, price_config):
-    """Compile only owned media. The shared uploader currently caps clips at 15s.
+    """Compile owned media using HappyWan-specific duration and aggregate limits.
 
-    The provider accepts longer clips, but that storage limit is preserved
-    during the closed preview; no unrelated WAN3 limits are relaxed here.
+    Shared audio admission permits up to 45 seconds. Legacy Wan quote validation
+    keeps its independent 15-second bounds; shared video admission is unchanged.
     """
     key = model_key(body.get("model"))
     settings = read_model_config(price_config, key)
