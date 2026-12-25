@@ -13,6 +13,7 @@ from typing import Any
 
 from bot.canonical_repeat_recipe import (
     CanonicalRepeatError,
+    resolve_canonical_repeat_recipe,
     resolve_video_chain_source,
 )
 from bot.services.wan3_models import wan3_model_spec
@@ -152,6 +153,61 @@ def ensure_repeat_model_available(actor, model):
         raise Wan3PrimeValidationError("Модель временно недоступна", status=403)
 
 
+async def _verified_origin_trend(db, root: dict[str, Any]) -> int | None:
+    """Only a persisted curated run, not a client-supplied trend id, grants slots."""
+    from bot.services.happywan_preview import is_happywan_model
+
+    data = _json_object(root.get("request_data"))
+    trend_id = data.get("trend_id")
+    if (root.get("action_type") != "trend" or not root.get("task_id")
+            or not is_happywan_model(root.get("model"))
+            or type(trend_id) is not int or trend_id <= 0):
+        return None
+    row = await (await db.execute(
+        "SELECT run.trend_id, recipe.slots_json FROM trend_generation_runs run "
+        "JOIN wan3_prime_trend_recipes recipe ON recipe.trend_id = run.trend_id "
+        "WHERE run.task_id = ? AND run.user_id = ?",
+        (root["task_id"], root["user_id"]),
+    )).fetchone()
+    if not row or row["trend_id"] != trend_id:
+        return None
+    slots = json.loads(row["slots_json"])
+    # Ordinary all-replaceable results keep their existing publication contract.
+    return trend_id if any(slot["binding"] == "fixed" for slot in slots) else None
+
+
+def _bind_curated_publication(source_id, root, trend):
+    """Keep the approved recipe, but never turn a viewer upload into a fixed asset."""
+    from bot.services.media_input_utils import reference_source_identity
+
+    actual = source_recipe(root)
+    actual_slots = {slot["key"]: slot for slot in source_slots(actual)}
+    if (actual["model"] != trend["recipe"]["model"] or actual["scenario"] != trend["recipe"]["scenario"]
+            or set(actual_slots) != {slot["key"] for slot in trend["slots"]}):
+        raise Wan3PrimeValidationError("Параметры тренда изменились. Откройте повтор заново", status=409)
+    for slot in trend["slots"]:
+        previous = actual_slots[slot["key"]]
+        if (previous["kind"], previous["field"], previous["index"]) != (slot["kind"], slot["field"], slot["index"]):
+            raise Wan3PrimeValidationError("Параметры тренда изменились. Откройте повтор заново", status=409)
+        if slot["binding"] == "fixed" and reference_source_identity(previous["url"]) != reference_source_identity(slot["url"]):
+            raise Wan3PrimeValidationError("Закреплённые референсы тренда изменились. Откройте повтор заново", status=409)
+    base_hash = trend.get("source_hash", trend["hash"])
+    root_hash = build_repeat_plan(root)["hash"]
+    recipe = deepcopy(trend["recipe"])
+    if not trend.get("personalization_fields"):
+        recipe["prompt"] = actual["prompt"]
+    for key in (*OUTPUT_FIELDS, "output_format", "return_last_frame"):
+        if key in actual:
+            recipe[key] = actual[key]
+    result = {**trend, "recipe": recipe, "source_id": source_id, "canonical_recipe_id": root["id"],
+              "origin_trend_id": trend["trend_id"], "source_hash": base_hash, "publication_hash": root_hash,
+              "media_owner_id": trend["owner_id"], "media_owner_telegram_id": trend["owner_telegram_id"],
+              "owner_id": root["user_id"], "owner_telegram_id": root["telegram_id"]}
+    result.pop("trend_id")
+    result["hash"] = hashlib.sha256(f"{source_id}:{root_hash}:{trend['hash']}".encode()).hexdigest()
+    return result
+
+
 async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
     from bot import database
 
@@ -163,7 +219,22 @@ async def get_repeat_plan(actor, source_id: int) -> dict[str, Any]:
         raise Wan3PrimeValidationError("Публикация больше недоступна", status=404)
     if not (source.get("is_public_feed") or source.get("is_profile_visible")):
         raise Wan3PrimeValidationError("Публикация больше недоступна", status=404)
+    from bot.services.happywan_preview import is_happywan_model
+
     try:
+        root = (await resolve_canonical_repeat_recipe(source, database.get_generation_task_payload)
+                if is_happywan_model(source.get("model")) else {})
+        if (root.get("action_type") == "trend" and root.get("task_id")
+                and _json_object(root.get("request_data")).get("trend_id")):
+            from bot import db as db_backend
+            from bot.services.wan3_prime_trends import get_trend_plan
+
+            async with db_backend.connect(database.DATABASE_PATH) as db:
+                db.row_factory = db_backend.Row
+                origin = await _verified_origin_trend(db, dict(root))
+            if origin is not None:
+                trend = await get_trend_plan(actor, origin)
+                return _bind_curated_publication(source_id, dict(root), trend)
         recipe_source = await resolve_video_chain_source(source, database.get_generation_task_payload)
     except CanonicalRepeatError as exc:
         raise Wan3PrimeValidationError(str(exc), status=409, code="repeat_plan_changed") from exc
@@ -213,7 +284,8 @@ class ConsentedMediaProbe:
     """A capability for exact consented URLs, never blanket cross-user access."""
     def __init__(self, probe, actor, plan, selected_images=()):
         self.viewer = probe.for_actor(actor) if hasattr(probe, "for_actor") else probe
-        owner = SimpleNamespace(user_id=plan["owner_id"], telegram_id=plan["owner_telegram_id"])
+        owner = SimpleNamespace(user_id=plan.get("media_owner_id", plan["owner_id"]),
+                                telegram_id=plan.get("media_owner_telegram_id", plan["owner_telegram_id"]))
         self.owner = probe.for_actor(owner) if hasattr(probe, "for_actor") else probe
         self.allowed = {(slot["kind"], slot["url"]) for slot in plan["slots"] if slot["binding"] == "fixed"}
         self.selected_images = frozenset(selected_images)
@@ -324,7 +396,7 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
     if not isinstance(edits, str):
         raise Wan3PrimeValidationError("Изменения должны быть текстом")
     original = str(compiled.get("prompt") or "")
-    if plan.get("trend_id") and fields and "repeat_user_values" not in public_input:
+    if (plan.get("trend_id") or plan.get("origin_trend_id")) and fields and "repeat_user_values" not in public_input:
         raise Wan3PrimeValidationError("Заполните параметры повтора тренда", status=409)
     if "repeat_user_values" in public_input:
         from bot.repeat_personalization import (
@@ -373,6 +445,9 @@ async def compile_repeat(actor, body: dict[str, Any], probe):
         context["happywan_choices"] = True
     if plan.get("trend_id"):
         context["trend_id"] = plan["trend_id"]
+    if plan.get("origin_trend_id"):
+        context["origin_trend_id"] = plan["origin_trend_id"]
+        context["publication_hash"] = plan["publication_hash"]
     return compiled, ConsentedMediaProbe(probe, actor, plan, selected_images), context, public_input
 
 
@@ -393,6 +468,20 @@ async def verify_repeat_in_transaction(db, context: dict[str, Any]) -> None:
         return dict(row) if row else None
 
     row = await load_task(context["source_id"])
+    if context.get("origin_trend_id"):
+        from bot.services.wan3_prime_trends import verify_trend_in_transaction
+
+        try:
+            root = await resolve_canonical_repeat_recipe(row or {}, load_task)
+            if (root["id"] != context.get("canonical_recipe_id")
+                    or build_repeat_plan(dict(root))["hash"] != context["publication_hash"]
+                    or await _verified_origin_trend(db, dict(root)) != context["origin_trend_id"]):
+                raise CanonicalRepeatError("Исходный тренд изменился")
+        except CanonicalRepeatError as exc:
+            raise Wan3PrimeValidationError("Повтор недоступен. Откройте публикацию заново.", status=409,
+                                           code="repeat_plan_changed") from exc
+        await verify_trend_in_transaction(db, {**context, "trend_id": context["origin_trend_id"]})
+        return
     if row and context.get("canonical_recipe_id") is not None:
         try:
             row = await resolve_video_chain_source(row, load_task)
