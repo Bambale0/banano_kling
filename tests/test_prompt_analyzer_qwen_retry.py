@@ -9,7 +9,7 @@ from bot.services import prompt_analyzer_v2_service as module
 @pytest.mark.asyncio
 @pytest.mark.parametrize("image_url", ["", "https://example.test/photo.jpg"])
 async def test_qwen_retries_empty_prompt_and_returns_valid_result(monkeypatch, image_url):
-    client = module.neironych_media if image_url else module.openrouter_qwen38_service
+    client = module.neironych_media if image_url else module.neironych_text
     monkeypatch.setattr(client, "enabled", True)
     monkeypatch.setattr(client, "model", "qwen-test")
     analyze = AsyncMock(side_effect=[
@@ -32,7 +32,7 @@ async def test_qwen_retries_empty_prompt_and_returns_valid_result(monkeypatch, i
 
 @pytest.mark.asyncio
 async def test_qwen_invalid_twice_fails_without_fabricating_prompt(monkeypatch):
-    client = module.openrouter_qwen38_service
+    client = module.neironych_text
     monkeypatch.setattr(client, "enabled", True)
     monkeypatch.setattr(client, "model", "qwen-test")
     analyze = AsyncMock(return_value='{"prompt_ru":"","prompt_en":"Image"}')
@@ -46,7 +46,7 @@ async def test_qwen_invalid_twice_fails_without_fabricating_prompt(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_qwen_transport_error_not_retried(monkeypatch):
-    client = module.openrouter_qwen38_service
+    client = module.neironych_text
     monkeypatch.setattr(client, "enabled", True)
     monkeypatch.setattr(client, "model", "qwen-test")
     analyze = AsyncMock(side_effect=TimeoutError("upstream timeout"))

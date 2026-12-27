@@ -7,10 +7,10 @@ from bot.services.ai_assistant_service import AIAssistantService
 
 
 @pytest.mark.asyncio
-async def test_text_assistant_uses_openrouter_qwen38(monkeypatch):
-    qwen = assistant_module.openrouter_qwen38_service
+async def test_text_assistant_uses_neironych_qwen4(monkeypatch):
+    qwen = assistant_module.neironych_text
     monkeypatch.setattr(qwen, "enabled", True)
-    monkeypatch.setattr(qwen, "model", "qwen/qwen3.8-max-0902")
+    monkeypatch.setattr(qwen, "model", "qwen4-max")
     analyze = AsyncMock(return_value="Готовый ответ")
     monkeypatch.setattr(qwen, "analyze_text", analyze)
 
@@ -32,12 +32,11 @@ async def test_text_assistant_uses_openrouter_qwen38(monkeypatch):
     assert "prices" in kwargs["user_instruction"]
     assert "Какую модель выбрать?" in kwargs["user_instruction"]
     assert kwargs["json_response"] is False
-    assert kwargs["reasoning_effort"] == "medium"
 
 
 @pytest.mark.asyncio
 async def test_text_assistant_returns_none_when_qwen_unavailable(monkeypatch):
-    qwen = assistant_module.openrouter_qwen38_service
+    qwen = assistant_module.neironych_text
     monkeypatch.setattr(qwen, "enabled", False)
 
     result = await AIAssistantService().get_assistant_response("hello")
