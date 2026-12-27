@@ -24,7 +24,7 @@ from bot.services.kie_gemini31_service import (
     trace_media_analysis,
 )
 from bot.services.neironych_media import neironych_media
-from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
+from bot.services.neironych_text import neironych_text
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +201,7 @@ class PromptAnalyzerV2Service:
         image_url: str,
         user_instruction: str,
     ) -> Dict[str, Any]:
-        client = neironych_media if image_url else openrouter_qwen38_service
+        client = neironych_media if image_url else neironych_text
         if not client.enabled:
             raise RuntimeError("Prompt analysis is not configured")
         provider = client.model

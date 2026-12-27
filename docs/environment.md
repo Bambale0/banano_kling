@@ -477,6 +477,8 @@ completed generation whose Telegram file delivery fails.
 
 ### Runtime recovery and assistant audio
 
+The text assistant and the pure-text prompt analyzer when the Qwen route is selected use the dedicated Neironych chat transport. Set `NEIRONYCH_TEXT_MODEL` (default `qwen4-max`), independent of `NEIRONYCH_MEDIA_MODEL`. Credentials and HTTPS origin come from `NEIRONYCH_API_KEY` and `NEIRONYCH_API_BASE_URL`. Existing Qwen timeout/token/attempt settings apply. Only response-based transient retries reuse the original idempotency key and payload; ambiguous transport failures, authentication/payment failures and alternate paid models are not replayed. Audio and image/video routes are unchanged.
+
 - `REDIS_RECOVERY_INTERVAL_SECONDS` (default `5`): interval between FSM/cache reconnection attempts. Temporary FSM changes are replayed on recovery; `update_data` preserves existing Redis fields and explicit `set_data`/clear replaces them. Temporary memory is process-local and cannot survive a process restart during a Redis outage.
 - `TELEGRAM_TRANSIENT_MAX_ATTEMPTS` (default `3`, bounded to 1–5): reference read retries and explicit Telegram flood rejections. Ambiguous send network failures are never replayed.
 - `TELEGRAM_RETRY_AFTER_MAX_SECONDS` (default `30`): maximum flood delay retried inline. Longer delays remain reported failures.

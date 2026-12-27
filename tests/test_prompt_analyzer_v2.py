@@ -139,22 +139,22 @@ async def test_photo_prompt_v2_uses_qwen38_for_image_analysis(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_photo_prompt_v2_uses_qwen38_for_text_analysis(monkeypatch):
+async def test_photo_prompt_v2_uses_neironych_qwen4_for_text_analysis(monkeypatch):
     from bot import database
     await database.set_bot_setting("media_analysis_provider", "qwen38")
     service = PromptAnalyzerV2Service(api_key="legacy-test-key")
     qwen = AsyncMock()
     qwen.enabled = True
-    qwen.model = "qwen/qwen3.8-max-0902"
+    qwen.model = "qwen4-max"
     qwen.analyze_text.return_value = (
         '{"prompt_ru":"Русский текстовый промпт","prompt_en":"English text prompt"}'
     )
     monkeypatch.setattr(
-        "bot.services.prompt_analyzer_v2_service.openrouter_qwen38_service",
+        "bot.services.prompt_analyzer_v2_service.neironych_text",
         qwen,
     )
 
     result = await service.analyze_prompt(text="Неоновый город ночью")
 
-    assert result["provider"] == "qwen/qwen3.8-max-0902"
+    assert result["provider"] == "qwen4-max"
     qwen.analyze_text.assert_awaited_once()

@@ -1,3 +1,9 @@
+## 2026-12-27 - Text-only assistant and prompt analysis migration
+
+- Baseline tanyapi e3323c9. Production logs confirmed six OpenRouter HTTP402 failures over two hours (five assistant, one text analysis). Igor approved both text-only routes on Neironych Qwen4 Max; authenticated read-only catalog confirmed qwen4-max (HTTP200). No paid probes.
+- Text adapter uses existing dedicated key/origin and independently configurable NEIRONYCH_TEXT_MODEL (qwen4-max); Chat Completions, JSON only when requested, thinking disabled, bounded identical-key response retries, no ambiguous transport replay or paid-model fallback. Pure-text Qwen analysis retains its bilingual validation, other providers/admin selection, audio, image and video are unchanged. No schema, price, balance, UI or credentials changes.
+- Regression tests cover both service seams and mocked transport contract, 503 same-key retry, 402/unknown timeout no replay, invalid result, no OpenRouter credential fallback. Windows checkout has no working Python; exact PR/production CI and post-deploy natural request telemetry are required. No manual deployment.
+
 ## 2026-12-23 - GPT 6.2 Sol media analysis routing
 
 - Baseline tanyapi f352409a. Qwen3.8 and Qwen4 both return upstream 502; GPT 6.2 Sol is active on the existing Neironych key, with documented Responses image support. GPT 6.1 remains disabled due to pending procurement accounting verification; operator chose 6.2.

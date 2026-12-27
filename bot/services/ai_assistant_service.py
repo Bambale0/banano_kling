@@ -11,7 +11,7 @@ import aiohttp
 
 from bot.config import config
 from bot.quality_pricing import SEEDREAM_5_PRO_QUALITY_COSTS
-from bot.services.openrouter_qwen38_service import openrouter_qwen38_service
+from bot.services.neironych_text import neironych_text
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +113,9 @@ class AIAssistantService:
         user_message: str,
         context: dict = None,
     ) -> Optional[str]:
-        """Получить текстовый ответ AI-ассистента через OpenRouter Qwen 3.8."""
-        if not openrouter_qwen38_service.enabled:
-            logger.error("OpenRouter Qwen 3.8 is not configured for AI Assistant")
+        """Получить текстовый ответ AI-ассистента через Neironych text."""
+        if not neironych_text.enabled:
+            logger.error("Neironych text is not configured for AI Assistant")
             return None
 
         user_message = str(user_message or "").strip()
@@ -138,19 +138,18 @@ class AIAssistantService:
 Вопрос пользователя: {user_message}"""
 
         try:
-            response_text = await openrouter_qwen38_service.analyze_text(
+            response_text = await neironych_text.analyze_text(
                 user_instruction=full_message,
                 system_prompt=system_prompt,
                 json_response=False,
-                reasoning_effort="medium",
             )
             logger.info(
                 "AI Assistant text response received via %s",
-                openrouter_qwen38_service.model,
+                neironych_text.model,
             )
             return str(response_text or "").strip() or None
         except Exception:
-            logger.exception("OpenRouter Qwen 3.8 AI Assistant call failed")
+            logger.exception("Neironych text AI Assistant call failed")
             return None
 
     async def get_assistant_response_with_audio(
