@@ -230,8 +230,9 @@ async def _profile_card(
     from bot.trend_task_privacy import recipe_privacy_rows
 
     row = (await recipe_privacy_rows([row]))[0]
-    card = database._generation_row_to_card(
-        row,
+    card = await asyncio.to_thread(
+        database._generation_row_to_card,
+        dict(row),
         viewer_user_id=viewer_user_id,
         include_unavailable=True,
     )
@@ -300,17 +301,11 @@ async def get_user_profile_generations(
     from bot.trend_task_privacy import recipe_privacy_rows
 
     rows = await recipe_privacy_rows(rows)
-    cards: list[dict[str, Any]] = []
-    for row in rows:
-        card = database._generation_row_to_card(
-            row,
-            viewer_user_id=user_id,
-            include_unavailable=include_unavailable,
-        )
-        card = _with_publication_scope(card, row)
-        if card:
-            cards.append(card)
-    return cards
+    cards = await database._serialize_feed_cards_nonblocking(
+        rows, viewer_user_id=user_id, include_unavailable=include_unavailable
+    )
+    rows_by_id = {row["id"]: row for row in rows}
+    return [_with_publication_scope(card, rows_by_id[card["id"]]) for card in cards]
 
 
 async def share_to_feed_scoped(
