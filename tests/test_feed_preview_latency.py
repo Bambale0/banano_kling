@@ -113,6 +113,7 @@ def test_feed_card_does_not_download_originals_or_references(monkeypatch, viewer
 async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatch, lookup):
     """Slow object-store HEAD/thumbnail work must not block other updates."""
     from contextlib import asynccontextmanager
+
     from bot import trend_task_privacy
 
     rows = [{"id": 1}, {"id": 2}, {"id": 3}]
