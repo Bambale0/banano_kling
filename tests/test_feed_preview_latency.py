@@ -132,7 +132,7 @@ async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatc
             return Cursor()
 
     @asynccontextmanager
-    async def connect(*_args):
+    async def connect(*_args, **_kwargs):
         yield Connection()
 
     async def privacy(values):
