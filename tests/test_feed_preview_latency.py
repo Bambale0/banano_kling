@@ -109,14 +109,15 @@ def test_feed_card_does_not_download_originals_or_references(monkeypatch, viewer
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lookup", ["profile_list", "feed_card", "profile_card"])
+@pytest.mark.parametrize("lookup", ["profile_list", "feed_card", "profile_card", "compat_list", "compat_card"])
 async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatch, lookup):
     """Slow object-store HEAD/thumbnail work must not block other updates."""
     from contextlib import asynccontextmanager
 
     from bot import trend_task_privacy
+    from bot.handlers import publication_scope_compat
 
-    rows = [{"id": 1}, {"id": 2}, {"id": 3}]
+    rows = [{"id": 1, "is_public_feed": 1}, {"id": 2}, {"id": 3, "is_profile_visible": 1}]
     event_loop_thread = threading.get_ident()
     calls = []
 
@@ -138,6 +139,9 @@ async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatc
     async def privacy(values):
         return values
 
+    async def schema_ready():
+        return None
+
     def slow_card(row, *, viewer_user_id, include_unavailable):
         assert threading.get_ident() != event_loop_thread
         assert viewer_user_id == 42
@@ -146,15 +150,28 @@ async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatc
         return {"id": row["id"]} if row["id"] != 2 else None
 
     monkeypatch.setattr(database.db_backend, "connect", connect)
+    monkeypatch.setattr(publication_scope_compat, "_ensure_publication_scope_schema", schema_ready)
     monkeypatch.setattr(trend_task_privacy, "recipe_privacy_rows", privacy)
     monkeypatch.setattr(database, "_generation_row_to_card", slow_card)
-    if lookup == "profile_list":
-        result = await database.get_user_feed_generations(42, include_unavailable=True)
-        assert result == [{"id": 1}, {"id": 3}]
+    if lookup in ("profile_list", "compat_list"):
+        get_list = (database.get_user_feed_generations if lookup == "profile_list"
+                    else publication_scope_compat.get_user_profile_generations)
+        result = await get_list(42, include_unavailable=True)
+        assert [card["id"] for card in result] == [1, 3]
+        if lookup == "compat_list":
+            assert [card["publication_scope"] for card in result] == ["feed", "profile"]
         assert sorted(calls) == [1, 2, 3]
+    elif lookup == "compat_card":
+        async def fetch_row(*_args, **_kwargs):
+            return rows[0]
+
+        monkeypatch.setattr(publication_scope_compat, "_fetch_generation_with_author", fetch_row)
+        result = await publication_scope_compat._profile_card(1, viewer_user_id=42)
+        assert result["id"] == 1 and result["publication_scope"] == "feed"
+        assert calls == [1]
     else:
         get_card = (database.get_feed_generation_card if lookup == "feed_card"
                     else database.get_profile_generation_card)
         result = await get_card(1, viewer_user_id=42, include_unavailable=True)
-        assert result == {"id": 1}
+        assert result["id"] == 1
         assert calls == [1]
