@@ -8553,12 +8553,11 @@ async def get_user_feed_generations(
     from .trend_task_privacy import recipe_privacy_rows
 
     rows = await recipe_privacy_rows(rows)
-    cards = [
-        card
-        for row in rows
-        if (card := _generation_row_to_card(row, viewer_user_id=user_id, include_unavailable=include_unavailable))
-    ]
-    return cards
+    return await _serialize_feed_cards_nonblocking(
+        rows,
+        viewer_user_id=user_id,
+        include_unavailable=include_unavailable,
+    )
 
 
 async def get_user_feed_summary(user_id: int) -> dict[str, int]:
@@ -8649,7 +8648,10 @@ async def get_feed_generation_card(
     from .trend_task_privacy import recipe_privacy_rows
 
     row = (await recipe_privacy_rows([row]))[0]
-    return _generation_row_to_card(row, viewer_user_id=viewer_user_id, include_unavailable=include_unavailable)
+    cards = await _serialize_feed_cards_nonblocking(
+        [row], viewer_user_id=viewer_user_id, include_unavailable=include_unavailable
+    )
+    return cards[0] if cards else None
 
 
 async def get_profile_generation_card(
@@ -8702,11 +8704,10 @@ async def get_profile_generation_card(
     from .trend_task_privacy import recipe_privacy_rows
 
     row = (await recipe_privacy_rows([row]))[0]
-    return _generation_row_to_card(
-        row,
-        viewer_user_id=viewer_user_id,
-        include_unavailable=include_unavailable,
+    cards = await _serialize_feed_cards_nonblocking(
+        [row], viewer_user_id=viewer_user_id, include_unavailable=include_unavailable
     )
+    return cards[0] if cards else None
 
 
 async def get_public_feed_generation(gen_id: int | str) -> Optional[dict[str, Any]]:

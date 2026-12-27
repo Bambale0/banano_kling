@@ -106,3 +106,54 @@ def test_feed_card_does_not_download_originals_or_references(monkeypatch, viewer
     assert card["reference_images"] == ([ref] if viewer_id == 42 else [])
     assert not downloads
     assert result in probes and ref in probes and missing in probes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["profile_list", "feed_card", "profile_card"])
+async def test_profile_and_repeat_card_resolution_runs_off_event_loop(monkeypatch, lookup):
+    """Slow object-store HEAD/thumbnail work must not block other updates."""
+    from contextlib import asynccontextmanager
+    from bot import trend_task_privacy
+
+    rows = [{"id": 1}, {"id": 2}, {"id": 3}]
+    event_loop_thread = threading.get_ident()
+    calls = []
+
+    class Cursor:
+        async def fetchall(self):
+            return rows
+
+        async def fetchone(self):
+            return rows[0]
+
+    class Connection:
+        async def execute(self, *_args):
+            return Cursor()
+
+    @asynccontextmanager
+    async def connect(*_args):
+        yield Connection()
+
+    async def privacy(values):
+        return values
+
+    def slow_card(row, *, viewer_user_id, include_unavailable):
+        assert threading.get_ident() != event_loop_thread
+        assert viewer_user_id == 42
+        assert include_unavailable is True
+        calls.append(row["id"])
+        return {"id": row["id"]} if row["id"] != 2 else None
+
+    monkeypatch.setattr(database.db_backend, "connect", connect)
+    monkeypatch.setattr(trend_task_privacy, "recipe_privacy_rows", privacy)
+    monkeypatch.setattr(database, "_generation_row_to_card", slow_card)
+    if lookup == "profile_list":
+        result = await database.get_user_feed_generations(42, include_unavailable=True)
+        assert result == [{"id": 1}, {"id": 3}]
+        assert sorted(calls) == [1, 2, 3]
+    else:
+        get_card = (database.get_feed_generation_card if lookup == "feed_card"
+                    else database.get_profile_generation_card)
+        result = await get_card(1, viewer_user_id=42, include_unavailable=True)
+        assert result == {"id": 1}
+        assert calls == [1]
