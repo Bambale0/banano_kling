@@ -203,29 +203,55 @@ def _curated_settings(prompt: dict, settings: dict, recipe: dict, meta: dict) ->
     return result, updated
 
 
-async def validate_curated_model_change(prompt: dict, original: dict, updated: dict) -> None:
-    """Verify a cross-engine transfer using only the already pinned owned files."""
+async def validate_curated_model_change(prompt: dict, original: dict, updated: dict, *, expected_slots_raw: str | None) -> None:
+    """Verify fixed media and the archived shape of expired replaceable slots.
+
+    This is an editor-only dry run; repeat compilation validates the actual
+    viewer uploads/choices and fixed bytes again before generation.
+    """
     if (original["model"] in WAN3_MODELS) == (updated["model"] in WAN3_MODELS):
         return
+    import json
+    from dataclasses import replace
     from pathlib import Path
 
     from bot import db as db_backend
     from bot.services.happywan_preview import validate_preview_recipe
     from bot.services.preset_manager import preset_manager
-    from bot.services.wan3_prime_media import validate_wan3_recipe
+    from bot.services.wan3_prime_media import MediaInfo, validate_wan3_recipe
     from bot.services.wan3_prime_probe_cache import verified_metadata
     from bot.services.wan3_prime_repeat import source_slots
     from bot.services.wan3_prime_storage import UPLOAD_ROOT, _sha256_file
 
-    if source_slots(original) != source_slots(updated):
+    original_slots = source_slots(original)
+    if original_slots != source_slots(updated):
         raise ValueError("Новая модель изменяет привязки референсов")
     async with db_backend.connect() as db:
         db.row_factory = db_backend.Row
         owner = await (await db.execute(
-            "SELECT owner_id, owner_telegram_id FROM wan3_prime_trend_recipes WHERE trend_id = ?", (prompt["id"],),
+            "SELECT owner_id, owner_telegram_id, slots_json FROM wan3_prime_trend_recipes WHERE trend_id = ?", (prompt["id"],),
         )).fetchone()
-        if not owner:
-            raise ValueError("Исходный рецепт недоступен")
+        if not owner or expected_slots_raw is None or owner["slots_json"] != expected_slots_raw:
+            raise ValueError("Исходные привязки изменились. Откройте редактор заново.")
+
+        # Only the authoritative, complete persisted slot plan can establish
+        # that a file is replaced at repeat time. A duplicate URL also used
+        # by a fixed slot must still be verified as fixed.
+        try:
+            stored_slots = json.loads(owner["slots_json"])
+            if not isinstance(stored_slots, list) or any(not isinstance(slot, dict) for slot in stored_slots):
+                raise ValueError("Исходные привязки повреждены")
+            by_key = {slot["key"]: slot for slot in stored_slots}
+            if (len(by_key) != len(stored_slots)
+                    or set(by_key) != {slot["key"] for slot in original_slots}
+                    or any(by_key[slot["key"]].get("binding") not in {"fixed", "upload"}
+                           or any(by_key[slot["key"]].get(key) != value for key, value in slot.items())
+                           for slot in original_slots)):
+                raise ValueError("Исходные привязки повреждены")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("Исходные привязки недоступны") from exc
+        replaceable = {(slot["kind"], slot["url"]) for slot in stored_slots if slot["binding"] == "upload"}
+        replaceable -= {(slot["kind"], slot["url"]) for slot in stored_slots if slot["binding"] == "fixed"}
 
         class PinnedProbe:
             async def probe_url(self, url, *, kind):
@@ -236,9 +262,24 @@ async def validate_curated_model_change(prompt: dict, original: dict, updated: d
                 if not row or row["kind"] != kind:
                     raise ValueError("Не найден исходный референс")
                 path = Path(row["local_path"]).resolve()
-                if UPLOAD_ROOT.resolve() not in path.parents or not path.is_file():
+                if UPLOAD_ROOT.resolve() not in path.parents:
                     raise ValueError("Исходный референс недоступен")
-                return await verified_metadata(row, path, _sha256_file)
+                if path.is_file():
+                    return await verified_metadata(row, path, _sha256_file)
+                if (kind, url) not in replaceable:
+                    raise ValueError("Исходный референс недоступен")
+                # The original bytes will never enter a repeat: they are
+                # replaced by viewer uploads/catalog choices. Use the already
+                # server-owned upload metadata only for target compatibility,
+                # not as evidence of a readable file or generation admission.
+                try:
+                    info = MediaInfo(**json.loads(row["media_info"]))
+                    if (info.kind != kind or not row["sha256"]
+                            or type(info.size_bytes) is not int or info.size_bytes <= 0):
+                        raise ValueError("Исходные метаданные повреждены")
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("Исходные метаданные повреждены") from exc
+                return replace(info, path=str(path), url=url, sha256=row["sha256"])
 
         try:
             if updated["model"] in HAPPYWAN_MODELS:

@@ -352,7 +352,9 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                 updated_settings["model_edit_version"] = version + 1
                 updated_settings_raw = json.dumps(updated_settings, ensure_ascii=False)
                 if recipe is not None and updated_recipe is not None:
-                    await validate_curated_model_change(prompt, recipe, {**updated_recipe, "prompt": text})
+                    await validate_curated_model_change(
+                        prompt, recipe, {**updated_recipe, "prompt": text}, expected_slots_raw=slots_raw,
+                    )
                 _validate_content_prompt({**prompt, "model": model, "generation_settings": updated_settings,
                                           "prompt_text": old_text}, text)
             updated_prompt = {**prompt, "title": title.strip(), "prompt_text": public_text, "model": model,

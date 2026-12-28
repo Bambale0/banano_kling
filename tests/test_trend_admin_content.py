@@ -349,6 +349,7 @@ async def test_switch_happywan_to_wan_validates_pinned_media_atomically(happywan
     from bot import trend_preview_admin as api
     from bot.services import wan3_prime_probe_cache, wan3_prime_storage
     from bot.services.wan3_prime_media import MediaInfo
+    from bot.services.wan3_prime_repeat import source_slots
 
     call, read = happywan_editor
     source = "https://private.example/reference.png"
@@ -370,7 +371,8 @@ async def test_switch_happywan_to_wan_validates_pinned_media_atomically(happywan
     async with api.db_backend.connect() as db:
         await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_id INTEGER DEFAULT 7")
         await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_telegram_id INTEGER DEFAULT 123")
-        await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json=? WHERE trend_id=42", (json.dumps(recipe),))
+        slots = [{**slot, "binding": "fixed"} for slot in source_slots(recipe)]
+        await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json=?, slots_json=? WHERE trend_id=42", (json.dumps(recipe), json.dumps(slots)))
         await db.execute("CREATE TABLE wan3_prime_media (public_url TEXT, user_id INTEGER, telegram_id INTEGER, kind TEXT, local_path TEXT)")
         await db.execute("INSERT INTO wan3_prime_media VALUES (?,7,123,'image',?)", (source, str(local_file)))
         await db.commit()
@@ -387,8 +389,71 @@ async def test_switch_happywan_to_wan_validates_pinned_media_atomically(happywan
         result = await (await db.execute("SELECT recipe_json, slots_json FROM wan3_prime_trend_recipes")).fetchone()
         stored = json.loads(result[0])
         assert stored["reference_image_urls"] == [source] and stored["model"] == "wan_3"
-        assert json.loads(result[1]) == [{"key": "Image1", "binding": "upload"}]
+        assert json.loads(result[1]) == slots
 
+
+@pytest.mark.parametrize("failure,expected", [(None, 200), ("fixed_missing", 400), ("shared_fixed", 400), ("wrong_owner", 400), ("bad_metadata", 400)])
+async def test_switch_expired_replaceable_images_with_fixed_video(happywan_editor, monkeypatch, tmp_path, failure, expected):
+    import hashlib
+    import json
+    from dataclasses import asdict
+
+    from bot import trend_model_edit
+    from bot import trend_preview_admin as api
+    from bot.services import wan3_prime_storage
+    from bot.services.wan3_prime_media import MediaInfo
+    from bot.services.wan3_prime_repeat import source_slots
+
+    call, read = happywan_editor
+    images = ["https://private.example/expired1.jpg", "https://private.example/expired2.jpg"]
+    if failure == "shared_fixed":
+        images[1] = images[0]
+    video = "https://private.example/fixed.mp4"
+    recipe = {"model": "happywan", "scenario": "reference", "prompt": "Run with @Image1 and @Image2 and @Video1",
+              "aspect_ratio": "9:16", "duration": 10, "resolution": "720P", "audio": True, "nsfw_checker": True,
+              "reference_image_urls": images, "reference_video_urls": [video], "output_format": "mp4",
+              "return_last_frame": False, "_manual_photo_options": [{"key": "photo", "image_choices": [{"image_url": "unchanged"}]}]}
+    slots = [{**slot, "binding": "upload" if slot["kind"] == "image" else "fixed"} for slot in source_slots(recipe)]
+    if failure == "shared_fixed":
+        slots[1]["binding"] = "fixed"
+    monkeypatch.setattr(trend_model_edit, "_catalog", lambda _: [
+        {"id": "happywan", "label": "HappyWan"},
+        {"id": "wan_3", "label": "Wan 3.0", "ratios": ["9:16"], "max_image_references": 10,
+         "max_video_references": 5, "max_audio_references": 5},
+    ])
+    monkeypatch.setattr(wan3_prime_storage, "UPLOAD_ROOT", tmp_path)
+    data = b"synthetic"
+    digest = hashlib.sha256(data).hexdigest()
+    fixed = tmp_path / "fixed.mp4"
+    if failure != "fixed_missing":
+        fixed.write_bytes(data)
+    async with api.db_backend.connect() as db:
+        await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_id INTEGER DEFAULT 7")
+        await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_telegram_id INTEGER DEFAULT 123")
+        await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json=?, slots_json=? WHERE trend_id=42",
+                         (json.dumps(recipe), json.dumps(slots)))
+        await db.execute("CREATE TABLE wan3_prime_media (public_url TEXT, user_id INTEGER, telegram_id INTEGER, "
+                         "kind TEXT, local_path TEXT, sha256 TEXT, media_info TEXT)")
+        for url in dict.fromkeys([*images, video]):
+            kind = "video" if url == video else "image"
+            local = tmp_path / url.rsplit("/", 1)[-1]
+            info = MediaInfo(kind=kind, extension=local.suffix, size_bytes=len(data), width=720, height=1280,
+                             duration_seconds=9.967 if kind == "video" else None, sha256=digest)
+            metadata = "invalid" if failure == "bad_metadata" and kind == "image" else json.dumps(asdict(info))
+            owner = 8 if failure == "wrong_owner" and kind == "image" else 7
+            await db.execute("INSERT INTO wan3_prime_media VALUES (?,?,123,?,?,?,?)",
+                             (url, owner, kind, str(local), digest, metadata))
+        await db.commit()
+    content = (await call())[1]["content"]
+    status, saved = await call(op="update", revision=content["revision"], title="Old title", model="wan_3")
+    assert status == expected, saved
+    assert (await read(42))["model"] == ("wan_3" if expected == 200 else "happywan")
+    async with api.db_backend.connect() as db:
+        row = await (await db.execute("SELECT recipe_json,slots_json,publication_key FROM wan3_prime_trend_recipes")).fetchone()
+        stored = json.loads(row[0])
+        assert stored["reference_image_urls"] == images and stored["reference_video_urls"] == [video]
+        assert stored["_manual_photo_options"] == recipe["_manual_photo_options"]
+        assert json.loads(row[1]) == slots and row[2] == "same-key"
 
 def test_seedance_switch_accounts_for_fixed_and_replaceable_refs(monkeypatch):
     from bot import trend_model_edit
