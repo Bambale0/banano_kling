@@ -238,8 +238,8 @@ async def test_happywan_trend_persists_owned_media_and_public_repeat_load_is_rea
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('model', ['happywan', 'happywan_prime'])
-async def test_manual_happywan_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path, model):
+@pytest.mark.parametrize('model', ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime'])
+async def test_manual_curated_catalog_replaces_only_second_photo_and_revokes(monkeypatch, tmp_path, model):
     import io
 
     from bot.services import happywan_repeat_choices as choices

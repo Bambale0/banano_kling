@@ -63,7 +63,7 @@ test.each(['wan_3', 'wan_3_prime'] as const)('rendered manual editor publishes f
   expect(within(select).getByRole('option', { name: 'Wan 3.0 Video', exact: true })).toHaveValue('wan_3')
   expect(within(select).getByRole('option', { name: 'Wan 3.0 Video Prime' })).toHaveValue('wan_3_prime')
   expect(select).toHaveValue(model)
-  expect(screen.queryByRole('button', { name: '+ Имя' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '+ Имя' })).toBeEnabled()
   expect(screen.queryByPlaceholderText('Скрытый prompt, который подставится при повторе')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Редактирование видео' }))
   fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: ' Use Image1, Video1, Video2 and Audio1. ' } })
@@ -381,4 +381,27 @@ test('manual HappyWan keeps an uploaded clothing option attached to Photo 2', as
     happywan_repeat_fields: [{ label: 'Одежда', image_slot_index: 1, image_choices: [{ image_url: draft }] }],
   })
   expect(wanMock.generateHappyWan).not.toHaveBeenCalled()
+})
+
+test.each(['wan_3', 'wan_3_prime'] as const)('manual %s keeps an uploaded clothing option attached to Photo 2', async model => {
+  await openWan(model)
+  fireEvent.click(screen.getByRole('button', { name: 'По референсам' }))
+  fireEvent.change(screen.getByLabelText('Инструкции Wan'), { target: { value: 'Keep Image1 and replace Image2' } })
+  await upload('Загрузить фото-референсы', 'actor.png')
+  await upload('Загрузить фото-референсы', 'clothes.png')
+  expect(await screen.findByLabelText('При повторе: Image2')).toHaveValue('replaceable')
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить параметр' }))
+  fireEvent.change(screen.getByLabelText('Какое фото заменить?'), { target: { value: '1' } })
+  const draft = 'happywan-choice-draft:11111111111111111111111111111111'
+  apiMock.uploadFile.mockResolvedValueOnce({ url: draft } as any)
+  fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [file('coat.png')] } })
+  await screen.findByAltText('coat')
+  expect(apiMock.uploadFile).toHaveBeenLastCalledWith('happywan_repeat_choice_image', expect.any(File))
+  fireEvent.click(screen.getByRole('button', { name: 'Опубликовать тренд' }))
+  expect(apiMock.submitPrompt.mock.calls[0][0].generationSettings).toMatchObject({
+    wan3_replacement_keys: ['image:0', 'image:1'],
+    happywan_repeat_fields: [{ label: 'Одежда', image_slot_index: 1, image_choices: [{ image_url: draft }] }],
+  })
+  expect(wanMock.quoteWan3Prime).not.toHaveBeenCalled()
+  expect(wanMock.generateWan3Prime).not.toHaveBeenCalled()
 })

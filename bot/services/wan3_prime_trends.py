@@ -328,9 +328,8 @@ async def publish_manual_trend(actor, *, model: str, prompt: str, settings: dict
             await wan3_service_for_model(model).prepare_request(**validated.raw_provider_args())
         recipe = {'model': model, **validated.raw_provider_args()}
         raw_photo_options = settings.get('happywan_repeat_fields')
-        if raw_photo_options is not None and (model not in {'happywan', 'happywan_prime'}
-                or recipe['scenario'] not in {'reference', 'edit'}):
-            raise Wan3PrimeValidationError('Варианты фото доступны для HappyWan в режиме референсов или редактирования.')
+        if raw_photo_options is not None and recipe['scenario'] not in {'reference', 'edit'}:
+            raise Wan3PrimeValidationError('Варианты фото доступны в режиме референсов или редактирования.')
         # The manual input contract has already validated scalar field shape.
         raw_scalar_fields = settings.get('user_fields') or []
         if raw_photo_options is not None and (

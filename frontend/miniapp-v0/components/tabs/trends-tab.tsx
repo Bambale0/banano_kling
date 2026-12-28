@@ -196,8 +196,8 @@ export function TrendsTab() {
 
   const [seedanceChoices, setSeedanceChoices] = useState<TrendUserField[]>([])
   const [seedanceChoiceBusy, setSeedanceChoiceBusy] = useState<Set<string>>(new Set())
-  const [happyWanFields, setHappyWanFields] = useState<TrendUserField[]>([])
-  const [busyHappyWanFields, setBusyHappyWanFields] = useState<Set<string>>(new Set())
+  const [wanPhotoFields, setWanPhotoFields] = useState<TrendUserField[]>([])
+  const [busyWanPhotoFields, setBusyWanPhotoFields] = useState<Set<string>>(new Set())
   const [wanDraft, setWanDraft] = useState<Wan3TrendDraft | null>(null)
   const curatedVideoModel = model === 'wan_3' || model === 'wan_3_prime' || isHappyWanModel(model) ? model : null
   const isWanUpload = trendKind === 'video' && curatedVideoModel !== null
@@ -208,25 +208,28 @@ export function TrendsTab() {
   const captureWanDraft = useCallback((draft: Wan3TrendDraft) => setWanDraft(draft), [])
   const validWanDraft = isWanUpload && wanDraft?.recipe.model === model ? wanDraft : null
   const wanScalarFieldsAvailable = isWanUpload
-  const happyWanOptionsAvailable = isWanUpload && isHappyWanModel(model)
+  const wanPhotoOptionsAvailable = isWanUpload
     && (validWanDraft?.recipe.scenario === 'reference' || validWanDraft?.recipe.scenario === 'edit')
-  const scalarFieldLimit = Math.max(0, 6 - (happyWanOptionsAvailable ? happyWanFields.length : 0))
+  const scalarFieldLimit = Math.max(0, 6 - (wanPhotoOptionsAvailable ? wanPhotoFields.length : 0))
   useEffect(() => {
-    if (!happyWanOptionsAvailable) setBusyHappyWanFields(old => old.size ? new Set() : old)
-  }, [happyWanOptionsAvailable])
-  const happyWanPhotoSlots = happyWanOptionsAvailable
+    if (!wanPhotoOptionsAvailable) {
+      setWanPhotoFields(old => old.length ? [] : old)
+      setBusyWanPhotoFields(old => old.size ? new Set() : old)
+    }
+  }, [wanPhotoOptionsAvailable])
+  const wanPhotoSlots = wanPhotoOptionsAvailable
     ? (validWanDraft?.recipe.reference_image_urls || []).flatMap((_, index) =>
       validWanDraft?.replacementKeys.includes(`image:${index}`) ? [index] : [])
     : []
-  const happyWanFieldsInvalid = happyWanOptionsAvailable && !trendPhotoChoicesValid(happyWanFields, happyWanPhotoSlots)
+  const wanPhotoFieldsInvalid = wanPhotoOptionsAvailable && !trendPhotoChoicesValid(wanPhotoFields, wanPhotoSlots)
   const wanGenerationSettings = useMemo<TrendGenerationSettings | null>(() => validWanDraft ? {
     kind: 'video', model, preview_type: previewKind,
     wan3_recipe: { ...validWanDraft.recipe, prompt: validWanDraft.recipe.prompt.trim() },
     wan3_replacement_keys: validWanDraft.replacementKeys,
     ...(Object.keys(validWanDraft.referenceLabels).length ? { wan3_reference_labels: validWanDraft.referenceLabels } : {}),
-    ...(happyWanOptionsAvailable && happyWanFields.length ? { happywan_repeat_fields: happyWanFields } : {}),
+    ...(wanPhotoOptionsAvailable && wanPhotoFields.length ? { happywan_repeat_fields: wanPhotoFields } : {}),
     ...(wanScalarFieldsAvailable && userFields.length ? { user_fields: userFields } : {}),
-  } : null, [validWanDraft, model, previewKind, happyWanOptionsAvailable, happyWanFields, wanScalarFieldsAvailable, userFields])
+  } : null, [validWanDraft, model, previewKind, wanPhotoOptionsAvailable, wanPhotoFields, wanScalarFieldsAvailable, userFields])
   const wanSettingsIssue = useMemo(() => wanGenerationSettings && new Blob([JSON.stringify(wanGenerationSettings)]).size > 64_000
     ? 'Рецепт Wan превышает 64 000 байт. Сократите инструкцию или число материалов; текст не обрезается.' : null, [wanGenerationSettings])
   const wanPublicationIssue = wanMetadataIssue || wanSettingsIssue
@@ -398,11 +401,12 @@ export function TrendsTab() {
   useEffect(() => {
     setOwnReferences(emptySeedanceUploadReferences())
     setUploadingOwnReferences(false)
+    setUserFields([])
     setWanDraft(null)
-    setHappyWanFields([])
+    setWanPhotoFields([])
     setSeedanceChoices([])
     setSeedanceChoiceBusy(new Set())
-    setBusyHappyWanFields(new Set())
+    setBusyWanPhotoFields(new Set())
   }, [model, trendKind])
 
   const clearPreview = () => {
@@ -603,7 +607,7 @@ export function TrendsTab() {
   }
 
   const handleCreate = async () => {
-    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyHappyWanFields.size > 0 || seedanceChoiceBusy.size > 0) return
+    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyWanPhotoFields.size > 0 || seedanceChoiceBusy.size > 0) return
     if (isSeedanceUpload && !trendPhotoChoicesValid(seedanceChoices, seedanceChoiceSlots)) {
       setError('Проверьте заменяемые фото и заполните варианты одежды.')
       return
@@ -613,7 +617,7 @@ export function TrendsTab() {
       setError(wanPublicationIssue || validWanDraft?.issue || 'Заполните рецепт Wan перед публикацией')
       return
     }
-    if (happyWanFieldsInvalid) {
+    if (wanPhotoFieldsInvalid) {
       setError('Укажите название, выберите разное заменяемое фото для каждой группы и добавьте варианты.')
       return
     }
@@ -1175,10 +1179,10 @@ export function TrendsTab() {
           ) : isWanUpload ? (
             <>
               <Wan3TrendDraftEditor key={model} model={curatedVideoModel!} disabled={submitting} onChange={captureWanDraft} />
-              {happyWanOptionsAvailable && <TrendPhotoChoiceEditor
-                modelLabel="HappyWan" slotLabelOffset={1} privatePreview keyPrefix="photo_option_"
-                slots={happyWanPhotoSlots} fields={happyWanFields} maxFields={Math.max(0, 6 - userFields.length)} disabled={submitting}
-                onChange={setHappyWanFields} onBusyChange={(key, busy) => setBusyHappyWanFields(old => {
+              {wanPhotoOptionsAvailable && <TrendPhotoChoiceEditor
+                modelLabel={isHappyWanModel(model) ? 'HappyWan' : model === 'wan_3_prime' ? 'Wan 3.0 Prime' : 'Wan 3.0'} slotLabelOffset={1} privatePreview keyPrefix="photo_option_"
+                slots={wanPhotoSlots} fields={wanPhotoFields} maxFields={Math.max(0, 6 - userFields.length)} disabled={submitting}
+                onChange={setWanPhotoFields} onBusyChange={(key, busy) => setBusyWanPhotoFields(old => {
                   const next = new Set(old)
                   if (busy) next.add(key); else next.delete(key)
                   return next
@@ -1468,7 +1472,7 @@ export function TrendsTab() {
           <Button
             type="button"
             className="w-full bg-gold text-primary-foreground hover:bg-gold/90"
-            disabled={submitting || uploadingPreview || uploadingOwnReferences || seedanceChoiceBusy.size > 0 || busyHappyWanFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
+            disabled={submitting || uploadingPreview || uploadingOwnReferences || seedanceChoiceBusy.size > 0 || busyWanPhotoFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
             onClick={() => void handleCreate()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}

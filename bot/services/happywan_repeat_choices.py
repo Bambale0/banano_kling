@@ -287,7 +287,7 @@ async def _published_trend_paths(identities: set[tuple[int, str]]) -> dict[tuple
             "JOIN wan3_prime_trend_recipes t ON t.trend_id = a.trend_id "
             "JOIN user_prompts p ON p.id = t.trend_id "
             "WHERE p.status = 'approved' AND p.is_public "
-            "AND p.model IN ('happywan', 'happywan_prime') AND (" + predicate + ")",
+            "AND p.model IN ('wan_3', 'wan_3_prime', 'happywan', 'happywan_prime') AND (" + predicate + ")",
             parameters,
         )).fetchall()
     result = {}
