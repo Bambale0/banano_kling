@@ -35,6 +35,7 @@ def supports_native_vk_video_trend(trend: Mapping[str, Any]) -> bool:
         and type(count) is int and count == 1
         and not settings.get("reference_contract")
         and not settings.get("genjutsu_recipe_id")
+        and not settings.get("generic_photo_choices_version")
         and not settings.get("seedance25_video_editing")
     )
 

@@ -174,7 +174,7 @@ async def prepare_author_choices(raw_fields, *, source_id: int, actor_telegram_i
                     "SET created_at = CASE WHEN published_once = 0 THEN CURRENT_TIMESTAMP ELSE created_at END "
                     "WHERE asset_path = ? AND owner_telegram_id = ? "
                     "AND (published_once = 1 OR created_at >= ?) "
-                    "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
+                    "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path) AND NOT EXISTS (SELECT 1 FROM generic_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
                     (asset, actor_telegram_id, _draft_cutoff(), source_id),
                 )
                 if cursor.rowcount != 1 or not (_ROOT / f"{asset}.jpg").is_file():
@@ -214,7 +214,7 @@ async def write_choices_in_publication(db, source, grant, *, actor_telegram_id: 
         cursor = await db.execute(
             "UPDATE generation_repeat_choice_uploads SET published_generation_id = ?, published_once = 1 "
             "WHERE asset_path = ? AND owner_telegram_id = ? AND (published_once = 1 OR created_at >= ?) "
-            "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
+            "AND (published_generation_id = ? OR (published_generation_id IS NULL AND NOT EXISTS (SELECT 1 FROM happywan_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path) AND NOT EXISTS (SELECT 1 FROM generic_trend_choice_uploads t WHERE t.asset_path = generation_repeat_choice_uploads.asset_path)))",
             (source_id, asset, actor_telegram_id, _draft_cutoff(), source_id),
         )
         if cursor.rowcount != 1:
@@ -254,7 +254,7 @@ def manual_trend_fields(raw_fields, *, prompt: str, trend_id: int):
     return normalize_repeat_fields(pending, prompt=prompt, allow_happywan_choices=True)
 
 
-async def attach_trend_choices(db, *, trend_id: int, owner_telegram_id: int, fields):
+async def attach_trend_choices(db, *, trend_id: int, owner_telegram_id: int, fields, generic: bool = False):
     assets = {choice_identity(option["image_url"]) for field in fields for option in field.get("image_choices") or ()}
     if any(not item or item[0] != -trend_id for item in assets):
         raise ValueError("Фотография варианта недоступна")
@@ -270,7 +270,8 @@ async def attach_trend_choices(db, *, trend_id: int, owner_telegram_id: int, fie
         if updated.rowcount != 1:
             raise ValueError("Загрузите свежие фотографии вариантов из своего аккаунта")
         await db.execute(
-            "INSERT INTO happywan_trend_choice_uploads (asset_path, trend_id) VALUES (?, ?)",
+            ("INSERT INTO generic_trend_choice_uploads (asset_path, trend_id) VALUES (?, ?)" if generic
+             else "INSERT INTO happywan_trend_choice_uploads (asset_path, trend_id) VALUES (?, ?)"),
             (asset, trend_id),
         )
 
@@ -290,6 +291,12 @@ async def _published_trend_paths(identities: set[tuple[int, str]]) -> dict[tuple
             "AND p.model IN ('wan_3', 'wan_3_prime', 'happywan', 'happywan_prime') AND (" + predicate + ")",
             parameters,
         )).fetchall()
+        generic_rows = await (await db.execute(
+            "SELECT p.id, a.asset_path, p.generation_settings FROM generic_trend_choice_uploads a "
+            "JOIN user_prompts p ON p.id = a.trend_id "
+            "WHERE p.status = 'approved' AND p.is_public AND (" + predicate.replace("t.trend_id", "p.id") + ")",
+            parameters,
+        )).fetchall()
     result = {}
     for row in rows:
         identity = (-int(row[0]), str(row[1]))
@@ -298,6 +305,18 @@ async def _published_trend_paths(identities: set[tuple[int, str]]) -> dict[tuple
         path = _ROOT / f"{identity[1]}.jpg"
         if path.is_file() and any(
             item.get("image_url") == expected for field in fields for item in field.get("image_choices") or ()
+        ):
+            result[identity] = path
+    for row in generic_rows:
+        identity = (-int(row[0]), str(row[1]))
+        settings = json.loads(row[2])
+        if settings.get("generic_photo_choices_version") != 1:
+            continue
+        expected = choice_url(*identity)
+        path = _ROOT / f"{identity[1]}.jpg"
+        if path.is_file() and any(
+            item.get("image_url") == expected for slot in settings.get("reference_slots") or []
+            for item in slot.get("image_choices") or ()
         ):
             result[identity] = path
     return result

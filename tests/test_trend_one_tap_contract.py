@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import sqlite3
 from pathlib import Path
 
@@ -75,7 +76,28 @@ def test_backend_loads_trusted_trend_settings_by_id() -> None:
     assert 'body.get("trend_id")' in backend
     assert 'body.get("reference_urls")' in backend
     assert "get_prompt_by_id(" in backend
-    assert "trusted_trend_run(prompt, parsed.reference_urls, parsed.user_values)" in backend
+    calls = [
+        node
+        for node in ast.walk(ast.parse(backend))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "trusted_trend_run"
+    ]
+    assert len(calls) == 2
+    for call in calls:
+        assert [ast.unparse(arg) for arg in call.args] == [
+            "prompt",
+            "parsed.reference_urls",
+            "parsed.user_values",
+        ]
+    generic_call = next(
+        call for call in calls if not any(kw.arg == "template_assets" for kw in call.keywords)
+    )
+    reference_inputs = next(kw.value for kw in generic_call.keywords if kw.arg == "reference_inputs")
+    assert ast.unparse(reference_inputs) == (
+        "parsed.reference_inputs if generic_choices.active(settings) else ()"
+    )
+    assert "await _verify_generic_trend_selection(trend, telegram_id)" in backend
     assert 'settings.get("model")' in backend
     assert 'trend.get("prompt_text")' in backend
     assert "setup_trend_routes(app, miniapp_root)" in routes

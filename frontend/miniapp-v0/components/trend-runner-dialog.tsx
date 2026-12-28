@@ -536,7 +536,7 @@ export function TrendRunnerDialog({
                   })
                 }}
                 className={'rounded-xl border p-2 text-xs ' + (uploaded?.url === option.image_url ? 'border-gold' : 'border-border')}>
-                <img src={normalizeMiniAppMediaUrl(option.image_url)} alt="" className="aspect-square w-full rounded-lg object-cover" />
+                <img src={normalizeMiniAppMediaUrl(option.image_url)} alt="" className="aspect-square w-full rounded-lg object-contain" />
                 <span>{option.label}</span>
               </button>
             ))}

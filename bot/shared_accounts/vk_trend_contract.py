@@ -24,4 +24,5 @@ def supports_native_vk_image_trend(trend: Mapping[str, Any]) -> bool:
         and str(settings.get('count') or 1) == '1'
         and not settings.get('reference_contract')
         and not settings.get('genjutsu_recipe_id')
+        and not settings.get('generic_photo_choices_version')
     )
