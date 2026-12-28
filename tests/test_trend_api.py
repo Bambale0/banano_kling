@@ -1305,3 +1305,28 @@ def test_seedance_catalog_choice_is_bound_to_exact_slot_and_preserves_provider_o
     bad = [dict(inputs[0], url=choice_url), dict(inputs[1], url=face)]
     with pytest.raises(ValueError):
         catalog_choice_urls(run.settings, bad)
+
+
+@pytest.mark.asyncio
+async def test_stale_model_card_cannot_start_new_paid_repeat(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot import miniapp, trend_api
+    from bot.trend_visibility import public_trend_settings
+
+    prompt = _trend()
+    prompt["generation_settings"]["model_edit_version"] = 2
+    assert public_trend_settings(prompt)["model_edit_version"] == 2
+    monkeypatch.setattr(miniapp, "_get_user_context", AsyncMock(return_value=(123, {"user": SimpleNamespace(id=9)})))
+    monkeypatch.setattr(trend_api, "get_prompt_by_id", AsyncMock(return_value=prompt))
+    launch = AsyncMock()
+    monkeypatch.setattr(trend_api, "_run_image_trend", launch)
+    for version in (None, 1, True):
+        body = {"trend_id": 42, "reference_urls": ["https://example.test/photo.png"], "init_data": "signed"}
+        if version is not None:
+            body["model_edit_version"] = version
+        response = await trend_api.miniapp_run_trend(SimpleNamespace(app={}, json=AsyncMock(return_value=body)))
+        assert response.status == 409 and json.loads(response.body)["code"] == "trend_model_changed"
+    launch.assert_not_awaited()

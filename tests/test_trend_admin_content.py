@@ -277,3 +277,132 @@ async def test_existing_wan_photo_caption_edit_does_not_change_recipe_or_fixed_i
         assert key == 'same-key'
         assert json.loads(slots_raw) == [{**slots[0], 'label': 'Ваше лицо'}, slots[1]]
     assert (await call(op='update', revision=content['revision'], title='Old title', photo_slot_labels={'image:0': 'Old'}))[0] == 409
+
+
+async def test_admin_can_switch_ordinary_image_model_and_preserve_photo_slots(editor, monkeypatch):
+    import json
+
+    from bot import miniapp
+    from bot import trend_preview_admin as api
+    call, read = editor
+    models = (
+        {"id": "banana_pro", "label": "Nano Banana Pro", "ratios": ["1:1"], "qualities": ["2K"], "max_references": 8},
+        {"id": "banana_2", "label": "Nano Banana 2", "ratios": ["1:1"], "qualities": ["2K"], "max_references": 8},
+        {"id": "one_photo", "label": "One photo", "ratios": ["1:1"], "qualities": ["2K"], "max_references": 1},
+    )
+    monkeypatch.setattr(miniapp, "available_image_models", lambda **_: models)
+    settings = {"kind": "image", "model": "banana_pro", "ratio": "1:1", "quality": "2K",
+                "count": 1, "reference_count": 2, "reference_labels": ["Лицо", "Одежда"]}
+    async with api.db_backend.connect() as db:
+        await db.execute("UPDATE user_prompts SET model=?, prompt_text=?, generation_settings=? WHERE id=42",
+                         ("banana_pro", "Use two photos", json.dumps(settings)))
+        await db.commit()
+    content = (await call())[1]["content"]
+    assert content["model"] == "banana_pro"
+    assert [option["id"] for option in content["model_options"]] == ["banana_2"]
+    assert (await call(op="update", revision=content["revision"], title="Old title", model="one_photo"))[0] == 400
+    assert (await read(42))["model"] == "banana_pro"
+    status, saved = await call(op="update", revision=content["revision"], title="Old title", model="banana_2")
+    assert status == 200 and saved["content"]["model"] == "banana_2"
+    row = await read(42)
+    assert row["model"] == "banana_2" and row["generation_settings"] == {**settings, "model": "banana_2", "model_edit_version": 1}
+    assert row["preview_url"] == "/uploads/preview.mp4" and row["uses_count"] == 9
+    assert (await call(op="update", revision=content["revision"], title="Old title", model="banana_pro"))[0] == 409
+
+
+async def test_admin_can_switch_wan_pair_without_exposing_or_losing_private_recipe(happywan_editor, monkeypatch):
+    import json
+
+    from bot import trend_model_edit
+    from bot import trend_preview_admin as api
+    call, read = happywan_editor
+    recipe = {"model": "wan_3", "scenario": "reference", "prompt": "Run with @Image1",
+              "aspect_ratio": "9:16", "duration": 8, "resolution": "720P",
+              "reference_image_urls": ["https://private.example/reference.png"]}
+    monkeypatch.setattr(trend_model_edit, "_catalog", lambda _: [
+        {"id": "wan_3", "label": "Wan 3.0"}, {"id": "wan_3_prime", "label": "Wan 3.0 Prime"},
+        {"id": "happywan", "label": "HappyWan"},
+    ])
+    async with api.db_backend.connect() as db:
+        await db.execute("UPDATE user_prompts SET model=?, generation_settings=? WHERE id=42",
+                         ("wan_3", '{"kind":"video","model":"wan_3","wan3_recipe_version":1}'))
+        await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json=? WHERE trend_id=42", (json.dumps(recipe),))
+        await db.commit()
+    content = (await call())[1]["content"]
+    assert content["prompt_text"] == "" and not content["prompt_editable"]
+    assert [option["id"] for option in content["model_options"]] == ["wan_3_prime"]
+    assert "private.example" not in str(content)
+    status, saved = await call(op="update", revision=content["revision"], title="Old title", model="wan_3_prime")
+    assert status == 200 and saved["content"]["model"] == "wan_3_prime"
+    assert (await read(42))["generation_settings"]["model"] == "wan_3_prime"
+    async with api.db_backend.connect() as db:
+        row = await (await db.execute("SELECT recipe_json,slots_json,publication_key FROM wan3_prime_trend_recipes")).fetchone()
+        assert json.loads(row[0]) == {**recipe, "model": "wan_3_prime"}
+        assert json.loads(row[1]) == [{"key": "Image1", "binding": "upload"}]
+        assert row[2] == "same-key"
+
+
+async def test_switch_happywan_to_wan_validates_pinned_media_atomically(happywan_editor, monkeypatch, tmp_path):
+    import json
+
+    from bot import trend_model_edit
+    from bot import trend_preview_admin as api
+    from bot.services import wan3_prime_probe_cache, wan3_prime_storage
+    from bot.services.wan3_prime_media import MediaInfo
+
+    call, read = happywan_editor
+    source = "https://private.example/reference.png"
+    recipe = {"model": "happywan", "scenario": "reference", "prompt": "Run with @Image1",
+              "aspect_ratio": "9:16", "duration": 8, "resolution": "720P", "audio": True, "nsfw_checker": True,
+              "reference_image_urls": [source], "output_format": "mp4", "return_last_frame": False}
+    monkeypatch.setattr(trend_model_edit, "_catalog", lambda _: [
+        {"id": "happywan", "label": "HappyWan"},
+        {"id": "wan_3", "label": "Wan 3.0", "ratios": ["9:16"], "max_image_references": 10,
+         "max_video_references": 5, "max_audio_references": 5},
+    ])
+    monkeypatch.setattr(wan3_prime_storage, "UPLOAD_ROOT", tmp_path)
+    local_file = tmp_path / "synthetic.png"
+    local_file.write_bytes(b"synthetic test")
+    media = MediaInfo(kind="image", extension=".png", size_bytes=14, width=512, height=512,
+                      url=source, path=str(local_file), sha256="synthetic")
+    probe = AsyncMock(side_effect=ValueError("test invalid metadata"))
+    monkeypatch.setattr(wan3_prime_probe_cache, "verified_metadata", probe)
+    async with api.db_backend.connect() as db:
+        await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_id INTEGER DEFAULT 7")
+        await db.execute("ALTER TABLE wan3_prime_trend_recipes ADD COLUMN owner_telegram_id INTEGER DEFAULT 123")
+        await db.execute("UPDATE wan3_prime_trend_recipes SET recipe_json=? WHERE trend_id=42", (json.dumps(recipe),))
+        await db.execute("CREATE TABLE wan3_prime_media (public_url TEXT, user_id INTEGER, telegram_id INTEGER, kind TEXT, local_path TEXT)")
+        await db.execute("INSERT INTO wan3_prime_media VALUES (?,7,123,'image',?)", (source, str(local_file)))
+        await db.commit()
+    content = (await call())[1]["content"]
+    assert [option["id"] for option in content["model_options"]] == ["wan_3"]
+    assert (await call(op="update", revision=content["revision"], title="Old title", model="wan_3"))[0] == 400
+    assert (await read(42))["model"] == "happywan"
+    probe.side_effect = None
+    probe.return_value = media
+    status, saved = await call(op="update", revision=content["revision"], title="Old title", model="wan_3")
+    assert status == 200 and saved["content"]["model"] == "wan_3"
+    assert (await read(42))["generation_settings"]["model"] == "wan_3"
+    async with api.db_backend.connect() as db:
+        result = await (await db.execute("SELECT recipe_json, slots_json FROM wan3_prime_trend_recipes")).fetchone()
+        stored = json.loads(result[0])
+        assert stored["reference_image_urls"] == [source] and stored["model"] == "wan_3"
+        assert json.loads(result[1]) == [{"key": "Image1", "binding": "upload"}]
+
+
+def test_seedance_switch_accounts_for_fixed_and_replaceable_refs(monkeypatch):
+    from bot import trend_model_edit
+    from bot.seedance_trend_recipe import REFERENCE_CONTRACT
+
+    monkeypatch.setattr(trend_model_edit, "_catalog", lambda _: [
+        {"id": "seedance_2_5", "label": "Seedance 2.5", "durations": [5], "ratios": ["1:1"]},
+        {"id": "seedance_2", "label": "Seedance 2", "durations": [5], "ratios": ["1:1"]},
+    ])
+    settings = {"kind": "video", "model": "seedance_2_5", "ratio": "1:1", "duration": 5,
+                "reference_contract": REFERENCE_CONTRACT, "reference_slots": [{"media_type": "image", "position": 1}],
+                "fixed_image_reference_count": 99}
+    prompt = {"model": "seedance_2_5", "generation_settings": settings}
+    assert trend_model_edit.model_choices(prompt, None)[1] == {}
+    settings["fixed_image_reference_count"] = 1
+    updated, _, _ = trend_model_edit.model_choices(prompt, None)[1]["seedance_2"]
+    assert updated["fixed_image_reference_count"] == 1 and updated["reference_slots"] == settings["reference_slots"]

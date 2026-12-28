@@ -286,6 +286,7 @@ export interface TrendGenerationSettings {
   generic_photo_choice_fields?: TrendUserField[]
   generic_photo_reference_count?: number
   generic_photo_choices_version?: 1
+  model_edit_version?: number
   kind: 'image' | 'video'
   // Manual WAN recipes supply their own input roles and aspect ratio.
   user_input?: 'photo'
