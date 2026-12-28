@@ -297,7 +297,7 @@ describe('trend video quote confirmation', () => {
     await runTrend(71, ['https://example.test/me.jpg'], {}, 'stable-request-id', [], 'approved-quote', 3)
     const payload = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))
     expect(payload.pricing_quote_hash).toBe('approved-quote')
-    expect(payload.model_edit_version).toBe(3)
+    expect(payload.trend_model_version).toBe(3)
     expect(payload.client_request_id).toBe('stable-request-id')
     expect(payload).not.toHaveProperty('cost')
   })

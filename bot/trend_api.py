@@ -1434,7 +1434,7 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
         settings = raw_settings if isinstance(raw_settings, Mapping) else {}
         model_version = settings.get("model_edit_version")
         if type(model_version) is int and model_version > 0 and (
-                type(body.get("model_edit_version")) is not int or body["model_edit_version"] != model_version):
+                type(body.get("trend_model_version")) is not int or body["trend_model_version"] != model_version):
             # Return a prior idempotent result above, but never start a fresh
             # generation from an older card that may show a different price.
             response = web.json_response({

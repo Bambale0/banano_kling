@@ -251,7 +251,7 @@ export async function quoteTrendVideo(
     }))
   }
   if (Object.keys(userValues).length) payload.user_values = userValues
-  if (modelEditVersion !== undefined) payload.model_edit_version = modelEditVersion
+  if (modelEditVersion !== undefined) payload.trend_model_version = modelEditVersion
   payload.pricing_quote_only = true
   const response = await fetch(`${getApiBasePath()}/trends/run`, {
     method: 'POST',
@@ -283,7 +283,7 @@ export async function runTrend(
   }
   payload.client_request_id = clientRequestId
   if (pricingQuoteHash) payload.pricing_quote_hash = pricingQuoteHash
-  if (modelEditVersion !== undefined) payload.model_edit_version = modelEditVersion
+  if (modelEditVersion !== undefined) payload.trend_model_version = modelEditVersion
   if (Object.keys(userValues).length) payload.user_values = userValues
 
   let response: Response

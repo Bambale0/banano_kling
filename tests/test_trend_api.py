@@ -1326,7 +1326,7 @@ async def test_stale_model_card_cannot_start_new_paid_repeat(monkeypatch):
     for version in (None, 1, True):
         body = {"trend_id": 42, "reference_urls": ["https://example.test/photo.png"], "init_data": "signed"}
         if version is not None:
-            body["model_edit_version"] = version
+            body["trend_model_version"] = version
         response = await trend_api.miniapp_run_trend(SimpleNamespace(app={}, json=AsyncMock(return_value=body)))
         assert response.status == 409 and json.loads(response.body)["code"] == "trend_model_changed"
     launch.assert_not_awaited()

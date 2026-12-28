@@ -34,3 +34,10 @@ runner/visibility, private Seedance recipes, Wan and generic photo choices);
 105 backend tests rerun after final catalog exclusion; 42 frontend tests across
 six suites passed, including model selection and launch marker. Ruff and
 git diff --check passed. Production deployment remains gated by CI.
+
+CI follow-up: first full safe suite passed 7,141 tests and failed one
+static contract check because the new revision wire key began with
+the reserved model-selection prefix. Renamed it to trend_model_version,
+keeping the persisted/public model_edit_version and unchanged server-side
+generation authority. The unchanged contract test and 105 related tests
+now pass; 16 related frontend tests, Ruff and git diff --check pass.
