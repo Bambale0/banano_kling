@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import web
-from bot.config import config
-from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 from PIL import Image
 
 from bot import database, miniapp, trend_api
+from bot.config import config
 from bot.services import generic_trend_photo_choices as generic
 from bot.services import happywan_repeat_choices as choices
 from bot.services import media_input_utils
+from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 from bot.trend_visibility import sanitize_prompt_for_public
 
 
