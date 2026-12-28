@@ -54,6 +54,10 @@ async def init_trend_schema() -> None:
             asset_path TEXT PRIMARY KEY, trend_id BIGINT NOT NULL
                 REFERENCES wan3_prime_trend_recipes(trend_id) ON DELETE CASCADE
         )""")
+        await execute_wan_ddl(db, """CREATE TABLE IF NOT EXISTS generic_trend_choice_uploads (
+            asset_path TEXT PRIMARY KEY, trend_id BIGINT NOT NULL
+                REFERENCES user_prompts(id) ON DELETE CASCADE
+        )""")
         # Existing success-counter contract joins this durable relation to the
         # final generation state, rather than counting callbacks or attempts.
         await execute_wan_ddl(db, '''CREATE TABLE IF NOT EXISTS trend_generation_runs (

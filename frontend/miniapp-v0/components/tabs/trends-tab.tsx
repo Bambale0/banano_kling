@@ -198,6 +198,9 @@ export function TrendsTab() {
   const [seedanceChoiceBusy, setSeedanceChoiceBusy] = useState<Set<string>>(new Set())
   const [wanPhotoFields, setWanPhotoFields] = useState<TrendUserField[]>([])
   const [busyWanPhotoFields, setBusyWanPhotoFields] = useState<Set<string>>(new Set())
+  const [genericPhotoFields, setGenericPhotoFields] = useState<TrendUserField[]>([])
+  const [genericPhotoReferenceCount, setGenericPhotoReferenceCount] = useState(1)
+  const [busyGenericPhotoFields, setBusyGenericPhotoFields] = useState<Set<string>>(new Set())
   const [wanDraft, setWanDraft] = useState<Wan3TrendDraft | null>(null)
   const curatedVideoModel = model === 'wan_3' || model === 'wan_3_prime' || isHappyWanModel(model) ? model : null
   const isWanUpload = trendKind === 'video' && curatedVideoModel !== null
@@ -210,7 +213,7 @@ export function TrendsTab() {
   const wanScalarFieldsAvailable = isWanUpload
   const wanPhotoOptionsAvailable = isWanUpload
     && (validWanDraft?.recipe.scenario === 'reference' || validWanDraft?.recipe.scenario === 'edit')
-  const scalarFieldLimit = Math.max(0, 6 - (wanPhotoOptionsAvailable ? wanPhotoFields.length : 0))
+  const scalarFieldLimit = Math.max(0, 6 - (wanPhotoOptionsAvailable ? wanPhotoFields.length : genericPhotoFields.length))
   useEffect(() => {
     if (!wanPhotoOptionsAvailable) {
       setWanPhotoFields(old => old.length ? [] : old)
@@ -281,6 +284,16 @@ export function TrendsTab() {
     : state.imageModels
   const selectedTrendImageModel = state.imageModels.find((item) => item.id === model)
   const selectedTrendVideoModel = state.videoModels.find((item) => item.id === model)
+  const genericPhotoMax = !isWanUpload && !isSeedanceUpload && model !== 'genjutsu'
+    ? Math.min(12, trendKind === 'image' ? selectedTrendImageModel?.max_references || 0
+      : selectedTrendVideoModel?.supports.includes('imgtxt') ? Math.max(1, (selectedTrendVideoModel.max_image_references || 0) + 1) : 0)
+    : 0
+  const genericPhotoSlots = Array.from({ length: Math.min(genericPhotoReferenceCount, genericPhotoMax) }, (_, index) => index)
+  const resetGenericPhotoChoices = useCallback(() => {
+    setGenericPhotoFields([])
+    setGenericPhotoReferenceCount(1)
+    setBusyGenericPhotoFields(new Set())
+  }, [])
   const selectedGenjutsuRecipe = genjutsuRecipes.find((item) => item.id === genjutsuRecipeId)
   const trendImageQualities = useMemo(
     () => (
@@ -401,13 +414,14 @@ export function TrendsTab() {
   useEffect(() => {
     setOwnReferences(emptySeedanceUploadReferences())
     setUploadingOwnReferences(false)
+    resetGenericPhotoChoices()
     setUserFields([])
     setWanDraft(null)
     setWanPhotoFields([])
     setSeedanceChoices([])
     setSeedanceChoiceBusy(new Set())
     setBusyWanPhotoFields(new Set())
-  }, [model, trendKind])
+  }, [model, trendKind, resetGenericPhotoChoices])
 
   const clearPreview = () => {
     previewUploadAttemptRef.current += 1
@@ -444,6 +458,7 @@ export function TrendsTab() {
     setTitle('')
     setDescription('')
     setPromptText('')
+    resetGenericPhotoChoices()
     setUserFields([])
     setCustomFieldName('')
     setModel(state.imageModels[0]?.id || 'banana_pro')
@@ -607,9 +622,14 @@ export function TrendsTab() {
   }
 
   const handleCreate = async () => {
-    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyWanPhotoFields.size > 0 || seedanceChoiceBusy.size > 0) return
+    if (!isAdmin || submittingRef.current || uploadingPreview || uploadingOwnReferences || validWanDraft?.busy || busyWanPhotoFields.size > 0 || seedanceChoiceBusy.size > 0 || busyGenericPhotoFields.size > 0) return
     if (isSeedanceUpload && !trendPhotoChoicesValid(seedanceChoices, seedanceChoiceSlots)) {
       setError('Проверьте заменяемые фото и заполните варианты одежды.')
+      return
+    }
+    if (genericPhotoFields.length && (!genericPhotoMax || !trendPhotoChoicesValid(genericPhotoFields, genericPhotoSlots)
+      || genericPhotoReferenceCount > genericPhotoMax || userFields.length + genericPhotoFields.length > 6)) {
+      setError('Проверьте количество фото, заменяемые слоты и варианты изображений.')
       return
     }
     const isGenjutsu = trendKind === 'video' && model === 'genjutsu'
@@ -727,6 +747,10 @@ export function TrendsTab() {
             nsfw_enabled: false,
           }
 
+      if (genericPhotoMax && genericPhotoFields.length) {
+        generationSettings.generic_photo_reference_count = genericPhotoReferenceCount
+        generationSettings.generic_photo_choice_fields = genericPhotoFields
+      }
       const created = hasOwnReferences && isSeedanceUpload && ownReferences.identityImageIndex
         ? await publishSeedanceTrendUpload({
             model: model as 'seedance_2' | 'seedance_2_5',
@@ -1071,6 +1095,7 @@ export function TrendsTab() {
             onClick={() => {
               if (submittingRef.current) return
               if (isCreateOpen) {
+                resetGenericPhotoChoices()
                 setWanDraft(null)
                 setOwnReferences(emptySeedanceUploadReferences())
                 setSeedanceChoices([])
@@ -1331,6 +1356,23 @@ export function TrendsTab() {
               return next
             })} />}
 
+          {genericPhotoMax > 0 && <div className="space-y-2">
+            {genericPhotoMax > 1 && <label className="block text-xs">Количество фото для повтора
+              <select aria-label="Количество фото для повтора" className="mt-1 w-full rounded border border-border bg-background px-2 py-1"
+                value={genericPhotoReferenceCount} onChange={event => setGenericPhotoReferenceCount(Number(event.target.value))} disabled={submitting}>
+                {Array.from({ length: genericPhotoMax }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count}</option>)}
+              </select>
+            </label>}
+            <p className="text-xs text-muted-foreground">Количество применяется при добавлении вариантов фото.</p>
+            <TrendPhotoChoiceEditor modelLabel={selectedTrendImageModel?.label || selectedTrendVideoModel?.label || model}
+              keyPrefix="generic_photo_" slotLabelOffset={1} privatePreview slots={genericPhotoSlots} fields={genericPhotoFields}
+              maxFields={Math.max(0, 6 - userFields.length)} disabled={submitting}
+              onChange={setGenericPhotoFields} onBusyChange={(key, busy) => setBusyGenericPhotoFields(old => {
+                const next = new Set(old)
+                if (busy) next.add(key); else next.delete(key)
+                return next
+              })} />
+          </div>}
           {model !== 'genjutsu' && (!isWanUpload || wanScalarFieldsAvailable) && <div className="space-y-3 rounded-2xl border border-border/50 bg-secondary/25 p-3">
             <div>
               <p className="text-xs font-semibold text-foreground">Поля шаблона</p>
@@ -1472,7 +1514,7 @@ export function TrendsTab() {
           <Button
             type="button"
             className="w-full bg-gold text-primary-foreground hover:bg-gold/90"
-            disabled={submitting || uploadingPreview || uploadingOwnReferences || seedanceChoiceBusy.size > 0 || busyWanPhotoFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
+            disabled={submitting || uploadingPreview || uploadingOwnReferences || seedanceChoiceBusy.size > 0 || busyWanPhotoFields.size > 0 || busyGenericPhotoFields.size > 0 || (isWanUpload && (Boolean(wanPublicationIssue) || !validWanDraft || validWanDraft.busy || !!validWanDraft.issue || !validWanDraft.recipe.prompt.trim()))}
             onClick={() => void handleCreate()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}

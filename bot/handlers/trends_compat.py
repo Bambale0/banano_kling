@@ -391,6 +391,11 @@ def _install_miniapp_trends(miniapp_module: Any) -> None:
             if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime", "happywan", "happywan_prime"}:
                 return await miniapp_module._miniapp_publish_wan_trend(body, telegram_id, ctx["user"])
 
+            from bot.services.generic_trend_photo_choices import has_draft
+
+            if has_draft(body.get('generation_settings')):
+                return await miniapp_module._miniapp_publish_generic_photo_trend(body, telegram_id, ctx['user'])
+
             title = str(body.get("title", "") or "").strip()
             prompt_text = str(body.get("prompt_text", "") or body.get("prompt", "") or "").strip()
             preview_url = str(body.get("preview_url", "") or "").strip()

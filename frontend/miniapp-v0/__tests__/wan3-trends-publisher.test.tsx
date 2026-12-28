@@ -6,8 +6,8 @@ import * as wanApi from '@/lib/wan3-prime-api'
 
 const mockState = {
   mode: 'live', user: { isAdmin: true },
-  imageModels: [{ id: 'banana_pro', label: 'Banana', ratios: ['1:1'], qualities: ['2K'] }],
-  videoModels: ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime', 'seedance_2'].map(id => ({ id, label: id, supports: ['imgtxt'], ratios: ['16:9'], durations: [5] })),
+  imageModels: [{ id: 'banana_pro', label: 'Banana', ratios: ['1:1'], qualities: ['2K'], max_references: 4 }],
+  videoModels: ['wan_3', 'wan_3_prime', 'happywan', 'happywan_prime', 'seedance_2', 'v3_pro'].map(id => ({ id, label: id, supports: ['imgtxt'], ratios: ['16:9'], durations: [5], max_image_references: id === 'v3_pro' ? 9 : 0 })),
 }
 jest.mock('@/lib/app-context', () => ({ useApp: () => ({ state: mockState, trendToRun: null, setTrendToRun: jest.fn() }) }))
 jest.mock('@/lib/api', () => ({
@@ -404,4 +404,29 @@ test.each(['wan_3', 'wan_3_prime'] as const)('manual %s keeps an uploaded clothi
   })
   expect(wanMock.quoteWan3Prime).not.toHaveBeenCalled()
   expect(wanMock.generateWan3Prime).not.toHaveBeenCalled()
+})
+
+test.each(['image', 'video'] as const)('ordinary %s trend offers private clothing options for an explicit photo slot', async kind => {
+  render(<TrendsTab />)
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить', exact: true }))
+  if (kind === 'video') {
+    fireEvent.click(screen.getByRole('button', { name: 'Видео-тренд' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Видео-нейросеть' }), { target: { value: 'v3_pro' } })
+  }
+  fireEvent.change(screen.getByPlaceholderText('Название тренда'), { target: { value: 'Style' } })
+  fireEvent.change(screen.getByPlaceholderText('Скрытый prompt, который подставится при повторе'), { target: { value: 'Keep Image1 and use Image2 for clothes' } })
+  fireEvent.change(screen.getByLabelText('Preview тренда'), { target: { files: [file('preview.jpg')] } })
+  await waitFor(() => expect(screen.getByAltText('Preview тренда')).toHaveAttribute('src', 'https://owned/preview.jpg'))
+  fireEvent.change(screen.getByLabelText('Количество фото для повтора'), { target: { value: '2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить параметр' }))
+  fireEvent.change(screen.getByLabelText('Какое фото заменить?'), { target: { value: '1' } })
+  const draft = 'happywan-choice-draft:11111111111111111111111111111111'
+  apiMock.uploadFile.mockResolvedValueOnce({ url: draft } as any)
+  fireEvent.change(screen.getByLabelText('Добавить изображение варианта'), { target: { files: [file('coat.png')] } })
+  await screen.findByAltText('coat')
+  fireEvent.click(screen.getByRole('button', { name: 'Опубликовать тренд' }))
+  expect(apiMock.submitPrompt.mock.calls[0][0].generationSettings).toMatchObject({
+    generic_photo_reference_count: 2,
+    generic_photo_choice_fields: [{ label: 'Одежда', image_slot_index: 1, image_choices: [{ image_url: draft }] }],
+  })
 })

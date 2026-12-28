@@ -84,6 +84,11 @@ def public_trend_settings(prompt: Mapping[str, Any]) -> dict[str, Any]:
         required_video_duration = 0
     if 4 <= required_video_duration <= 30:
         public_settings["required_video_duration_seconds"] = required_video_duration
+    from bot.services import generic_trend_photo_choices as generic_choices
+
+    generic_photo_choices = generic_choices.active(settings) and model not in generic_choices.SPECIAL_MODELS
+    if generic_photo_choices:
+        public_settings[generic_choices.VERSION] = 1
     raw_slots = settings.get("reference_slots")
     if isinstance(raw_slots, list) and 1 <= len(raw_slots) <= 12:
         slots: list[dict[str, Any]] = []
@@ -110,7 +115,13 @@ def public_trend_settings(prompt: Mapping[str, Any]) -> dict[str, Any]:
                 break
             seen.add(key)
             slot = {"media_type": media_type, "position": position, "label": label}
-            if (model in {"seedance_2", "seedance_2_5"} and settings.get("reference_contract") == "seedance_identity_first") or (
+            if generic_photo_choices:
+                try:
+                    slot.update(generic_choices.public_slot_choices({**raw_slot, **slot}, int(prompt["id"])))
+                except (ValueError, KeyError, TypeError):
+                    slots = []
+                    break
+            elif (model in {"seedance_2", "seedance_2_5"} and settings.get("reference_contract") == "seedance_identity_first") or (
                 not model and prompt.get("prompt_hidden") is True
             ):
                 from bot.services.seedance_trend_choices import public_slot_choices

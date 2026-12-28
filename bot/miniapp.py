@@ -4760,6 +4760,37 @@ async def _miniapp_publish_wan_trend(body: dict, telegram_id: int, user) -> web.
     return web.json_response({"ok": True, "prompt": prompt})
 
 
+async def _miniapp_publish_generic_photo_trend(body: dict, telegram_id: int, user) -> web.Response:
+    """Shared admin route for private option groups in ordinary trends."""
+    from bot.services.generic_trend_photo_choices import publish_trend
+    from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
+
+    if not config.is_admin(telegram_id):
+        return web.json_response({"ok": False, "error": "Нет доступа"}, status=403)
+    tags = {str(tag).strip().lower() for tag in body.get("tags", []) or []}
+    if "trend" not in tags:
+        return web.json_response({"ok": False, "error": "Выберите тренд"}, status=400)
+    prompt_text = str(body.get("prompt_text") or body.get("prompt") or "").strip()
+    policy_error = detect_explicit_prompt_policy_violation(prompt_text)
+    if policy_error:
+        return web.json_response({"ok": False, "error": policy_error}, status=400)
+    settings = body.get("generation_settings")
+    try:
+        if not isinstance(settings, dict) or len(json.dumps(settings, ensure_ascii=False).encode("utf-8")) > 64_000:
+            raise ValueError("Слишком большой набор вариантов фото.")
+        prompt = await publish_trend(
+            Wan3PrimeActor(user.id, telegram_id, is_admin=True),
+            model=str(body.get("model") or "").strip(), prompt=prompt_text, settings=settings,
+            title=str(body.get("title") or "").strip(), description=str(body.get("description") or "").strip(),
+            preview_url=str(body.get("preview_url") or "").strip(),
+        )
+    except (ValueError, TrendUserFieldsError) as exc:
+        return web.json_response({"ok": False, "error": str(exc), "code": "invalid_trend_photo_choices"}, status=400)
+    except Exception as exc:  # noqa: BLE001 - never disclose storage/provider errors to a client.
+        return _miniapp_error_response(exc, log_message="Generic trend photo choice publication failed")
+    return web.json_response({"ok": True, "prompt": prompt})
+
+
 async def miniapp_prompt_submit(request: web.Request) -> web.Response:
     try:
         body = await _miniapp_payload(request)
@@ -4776,6 +4807,11 @@ async def miniapp_prompt_submit(request: web.Request) -> web.Response:
 
         if str(body.get("model") or "").strip() in {"wan_3", "wan_3_prime", "happywan", "happywan_prime"}:
             return await _miniapp_publish_wan_trend(body, telegram_id, user)
+
+        from bot.services.generic_trend_photo_choices import has_draft
+
+        if has_draft(body.get('generation_settings')):
+            return await _miniapp_publish_generic_photo_trend(body, telegram_id, user)
 
         raw_generation_settings = body.get("generation_settings")
         generation_settings = (

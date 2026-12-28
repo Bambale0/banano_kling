@@ -328,6 +328,16 @@ def trusted_trend_run(
             "Администратору нужно пересохранить тренд"
         )
 
+    from bot.services import generic_trend_photo_choices as generic_choices
+
+    if generic_choices.active(settings):
+        if settings.get("reference_contract") or model in generic_choices.SPECIAL_MODELS:
+            raise TrendRunValidationError("Рецепт вариантов фото недоступен.")
+        try:
+            prompt = generic_choices.render_photo_choices(prompt, settings, int(trend["id"]), reference_urls, reference_inputs)
+        except ValueError as exc:
+            raise TrendRunValidationError(str(exc)) from exc
+
     reference_contract = str(settings.get("reference_contract") or "").strip()
     template_images: tuple[str, ...] = ()
     template_videos: tuple[str, ...] = ()
@@ -829,6 +839,19 @@ def _preflight_trend_references(trend: TrustedTrendRun, miniapp_module: Any) -> 
             )
 
 
+async def _verify_generic_trend_selection(trend: TrustedTrendRun, telegram_id: int) -> set[str]:
+    from bot.services import generic_trend_photo_choices as generic_choices
+
+    if not generic_choices.active(trend.settings):
+        return set()
+    try:
+        if len(trend.reference_urls) > generic_choices.max_slots(trend.model, trend.kind):
+            raise ValueError("Количество фото больше доступного для этой модели.")
+        return await generic_choices.verify_selection(trend, telegram_id)
+    except ValueError as exc:
+        raise TrendRunValidationError(str(exc)) from exc
+
+
 async def _run_image_trend(
     request: web.Request,
     *,
@@ -872,7 +895,10 @@ async def _run_image_trend(
 
     references = list(trend.reference_urls)
     _validate_uploaded_references(references, miniapp_module)
-    await touch_saved_references(telegram_id, references, kind="image")
+    catalog_choices = await _verify_generic_trend_selection(trend, telegram_id)
+    viewer_references = [url for url in references if url not in catalog_choices]
+    if viewer_references:
+        await touch_saved_references(telegram_id, viewer_references, kind="image")
 
     tariff = await get_actor_tariff(telegram_id)
     cost = estimate_trend_repeat_cost(trend, tariff=tariff)
@@ -1105,7 +1131,14 @@ async def _run_video_trend(
         *trend.provider_audio_urls,
     ]
     _validate_uploaded_references(all_references, miniapp_module)
-    if trend.user_reference_inputs:
+    from bot.services import generic_trend_photo_choices as generic_choices
+
+    if generic_choices.active(trend.settings):
+        catalog_choices = await _verify_generic_trend_selection(trend, telegram_id)
+        viewer_references = [url for url in trend.reference_urls if url not in catalog_choices]
+        if viewer_references:
+            await touch_saved_references(telegram_id, viewer_references, kind="image")
+    elif trend.user_reference_inputs:
         from bot.services.seedance_trend_choices import catalog_choice_urls
 
         allowed_choices = catalog_choice_urls(trend.settings, trend.user_reference_inputs)
@@ -1411,7 +1444,14 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
                 reference_inputs=parsed.reference_inputs,
             )
         else:
-            trend = trusted_trend_run(prompt, parsed.reference_urls, parsed.user_values)
+            from bot.services import generic_trend_photo_choices as generic_choices
+
+            trend = trusted_trend_run(
+                prompt, parsed.reference_urls, parsed.user_values,
+                reference_inputs=parsed.reference_inputs if generic_choices.active(settings) else (),
+            )
+
+        await _verify_generic_trend_selection(trend, telegram_id)
 
         if trend.reference_contract == REFERENCE_CONTRACT:
             typed_by_url = {
