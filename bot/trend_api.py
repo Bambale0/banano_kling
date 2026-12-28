@@ -1432,6 +1432,22 @@ async def miniapp_run_trend(request: web.Request) -> web.Response:
         validation_stage = "validate_recipe"
         raw_settings = prompt.get("generation_settings")
         settings = raw_settings if isinstance(raw_settings, Mapping) else {}
+        model_version = settings.get("model_edit_version")
+        if type(model_version) is int and model_version > 0 and (
+                type(body.get("trend_model_version")) is not int or body["trend_model_version"] != model_version):
+            # Return a prior idempotent result above, but never start a fresh
+            # generation from an older card that may show a different price.
+            response = web.json_response({
+                "ok": False, "code": "trend_model_changed",
+                "error": "Модель тренда изменилась. Закройте повтор, обновите тренды и откройте его заново.",
+                "retry_same_request": False,
+            }, status=409)
+            if claim_reserved and claim_context:
+                await _safe_complete_trend_run_claim(
+                    claim_context=claim_context, status="failed", http_status=409,
+                    response_payload=_trend_response_payload(response),
+                )
+            return response
         template_assets: Sequence[Mapping[str, Any]] = ()
         if str(settings.get("reference_contract") or "").strip():
             template_assets = await list_trend_reference_assets(parsed.trend_id)

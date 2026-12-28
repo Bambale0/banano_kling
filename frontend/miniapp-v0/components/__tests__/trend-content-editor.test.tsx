@@ -63,3 +63,21 @@ test('renames an actual upload slot and reopens its stored caption', async () =>
   expect(await screen.findByText('Изменения сохранены')).toBeInTheDocument()
   expect(screen.getByLabelText('Подпись фото: Фото 3')).toHaveValue('Ваше лицо с макияжем')
 })
+
+test('admin can choose a compatible model and save without changing the preview', async () => {
+  const available = { ...content, model: 'banana_pro', model_label: 'Nano Banana Pro',
+    model_options: [{ id: 'banana_2', label: 'Nano Banana 2', summary: '1:1 · 2K' }] }
+  api.mockResolvedValueOnce(available)
+  const onSaved = jest.fn().mockResolvedValue(undefined)
+  render(<TrendContentEditor trendId={42} disabled={false} onSaved={onSaved} />)
+  const select = await screen.findByLabelText('Модель тренда')
+  expect(select).toHaveValue('banana_pro')
+  fireEvent.change(select, { target: { value: 'banana_2' } })
+  expect(screen.getByText('1:1 · 2K')).toBeInTheDocument()
+  api.mockResolvedValueOnce({ ...available, model: 'banana_2', revision: 'v2', model_label: 'Nano Banana 2', model_options: [] })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить изменения' }))
+  await waitFor(() => expect(api).toHaveBeenLastCalledWith(42, {
+    title: content.title, prompt_text: content.prompt_text, revision: 'v1', model: 'banana_2',
+  }))
+  expect(await screen.findByText('Изменения сохранены')).toBeInTheDocument()
+})

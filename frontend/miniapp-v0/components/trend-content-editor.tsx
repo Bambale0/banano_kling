@@ -13,6 +13,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
   const [original, setOriginal] = useState<TrendContent | null>(null)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [model, setModel] = useState('')
   const [captions, setCaptions] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -27,6 +28,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       setOriginal(content)
       setTitle(content.title)
       setPrompt(content.prompt_text)
+      setModel(content.model || '')
       setCaptions(Object.fromEntries((content.photo_slots || []).map(slot => [slot.key, slot.label])))
     }).catch((reason) => {
       if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить промпт')
@@ -42,12 +44,14 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
     try {
       const updated = await trendContent(trendId, {
         title, revision: original.revision,
+        ...(model !== (original.model || '') ? { model } : {}),
         ...(original.prompt_editable ? { prompt_text: prompt } : {}),
         ...(original.photo_slots?.length ? { photo_slot_labels: Object.fromEntries(original.photo_slots.flatMap(slot => captions[slot.key] !== slot.label ? [[slot.key, captions[slot.key] || '']] : [])) } : {}),
       })
       setOriginal(updated)
       setTitle(updated.title)
       setPrompt(updated.prompt_text)
+      setModel(updated.model || '')
       setCaptions(Object.fromEntries((updated.photo_slots || []).map(slot => [slot.key, slot.label])))
       await onSaved(updated.title)
       setSaved(true)
@@ -67,6 +71,19 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
           onChange={(event) => { setTitle(event.target.value); setSaved(false) }}
           className="mt-1 w-full rounded-lg border border-border bg-background p-2" />
       </label>
+      {original.model ? <label className="block space-y-1 text-sm">Модель тренда
+        <select aria-label="Модель тренда" value={model} disabled={disabled || saving || !original.model_options?.length}
+          onChange={event => { setModel(event.target.value); setSaved(false) }}
+          className="w-full rounded-lg border border-border bg-background p-2">
+          <option value={original.model}>{original.model_label || original.model}</option>
+          {original.model_options?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+        </select>
+        {!original.model_options?.length ? <span className="block text-xs text-muted-foreground">Нет других моделей, совместимых с этим рецептом.</span> : null}
+        {model !== original.model ? <span className="block text-xs text-muted-foreground">
+          <span className="block">{original.model_options?.find(option => option.id === model)?.summary}</span>
+          Новая модель и указанные настройки будут применены к следующим повторам. Цена будет рассчитана заново.
+        </span> : null}
+      </label> : null}
       {original.prompt_editable ? <label className="block text-sm">Промпт тренда — виден только администраторам
         <Textarea aria-label="Промпт тренда" value={prompt} disabled={saving} rows={8} maxLength={original.prompt_max_length ?? 30000}
           onChange={(event) => { setPrompt(event.target.value); setSaved(false) }} />
@@ -82,7 +99,7 @@ export function TrendContentEditor({ trendId, disabled, onSaved }: {
       </section> : null}
       <p className="text-xs text-muted-foreground">Изменения применяются к новым повторам. Сохраните ссылки на референсы и переменные шаблона.</p>
       <Button type="button" disabled={disabled || saving || !title.trim() || (original.prompt_editable && !prompt.trim())}
-        onClick={() => void save()}>{saving ? 'Сохраняю…' : original.photo_slots?.length ? 'Сохранить изменения' : original.prompt_editable ? 'Сохранить название и промпт' : 'Сохранить название'}</Button>
+        onClick={() => void save()}>{saving ? 'Сохраняю…' : original.photo_slots?.length || model !== (original.model || '') ? 'Сохранить изменения' : original.prompt_editable ? 'Сохранить название и промпт' : 'Сохранить название'}</Button>
       {saved ? <p role="status" className="text-sm">Изменения сохранены</p> : null}
     </> : null}
   </div>

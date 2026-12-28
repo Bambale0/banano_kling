@@ -49,6 +49,9 @@ export interface TrendContent {
   id: number
   title: string
   prompt_text: string
+  model?: string
+  model_label?: string
+  model_options?: { id: string; label: string; summary: string }[]
   prompt_editable: boolean
   prompt_max_length?: number
   revision: string
@@ -57,7 +60,7 @@ export interface TrendContent {
 
 export async function trendContent(
   promptId: number,
-  update?: Pick<TrendContent, 'title' | 'revision'> & { prompt_text?: string; photo_slot_labels?: Record<string, string> },
+  update?: Pick<TrendContent, 'title' | 'revision'> & { prompt_text?: string; model?: string; photo_slot_labels?: Record<string, string> },
 ): Promise<TrendContent> {
   const initData = getInitData()
   if (!initData) throw new Error('Откройте Mini App из Telegram')

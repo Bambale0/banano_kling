@@ -139,7 +139,7 @@ def setup_trend_preview_admin_routes(app: web.Application, miniapp_root: str) ->
 
 
 def _content_revision(prompt: dict[str, Any], recipe_raw: str | None = None, slots_raw: str | None = None) -> str:
-    fields = [prompt.get("title"), prompt.get("prompt_text"), prompt.get("generation_settings"), slots_raw]
+    fields = [prompt.get("title"), prompt.get("prompt_text"), prompt.get("model"), prompt.get("generation_settings"), slots_raw]
     if recipe_raw is not None:
         fields.append(recipe_raw)
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -153,7 +153,11 @@ def _has_happywan_recipe(prompt: dict[str, Any]) -> bool:
 
 
 async def _load_editable_recipe(prompt: dict[str, Any]) -> tuple[str | None, dict | None]:
-    if not _has_happywan_recipe(prompt):
+    from bot.services.wan3_models import HAPPYWAN_MODELS, WAN3_MODELS
+
+    settings = prompt.get("generation_settings") or {}
+    if (settings.get("wan3_recipe_version") != 1 or settings.get("genjutsu_recipe_id")
+            or prompt.get("model") not in (*WAN3_MODELS, *HAPPYWAN_MODELS)):
         return None, None
     async with db_backend.connect() as db:
         row = await (await db.execute(
@@ -204,10 +208,16 @@ def _content_payload(
 ) -> dict[str, Any]:
     settings = prompt.get("generation_settings") or {}
     separate_recipe = bool(settings.get("genjutsu_recipe_id") or settings.get("wan3_recipe_version"))
+    from bot.trend_model_edit import model_choices
+
+    model_label, options = model_choices(prompt, recipe)
+    edit_recipe_text = recipe is not None and _has_happywan_recipe(prompt)
     return {
         "id": prompt["id"], "title": prompt["title"],
-        "prompt_text": recipe["prompt"] if recipe is not None else "" if separate_recipe else prompt["prompt_text"],
-        "prompt_editable": recipe is not None or not separate_recipe,
+        "model": prompt.get("model"), "model_label": model_label,
+        "model_options": [option for _, _, option in options.values()],
+        "prompt_text": recipe["prompt"] if edit_recipe_text else "" if separate_recipe else prompt["prompt_text"],
+        "prompt_editable": edit_recipe_text or not separate_recipe,
         "prompt_max_length": _prompt_limit(prompt),
         "photo_slots": _caption_targets(prompt, slots),
         "revision": _content_revision(prompt, recipe_raw, slots_raw),
@@ -229,7 +239,7 @@ def _audit_content(
     slots_raw: str | None = None,
 ) -> dict[str, Any]:
     text = recipe["prompt"] if recipe is not None else str(prompt.get("prompt_text") or "")
-    return {"title": prompt.get("title"), "revision": _content_revision(prompt, recipe_raw, slots_raw),
+    return {"title": prompt.get("title"), "model": prompt.get("model"), "revision": _content_revision(prompt, recipe_raw, slots_raw),
             "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(), "prompt_length": len(text)}
 
 
@@ -303,6 +313,10 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                 _validate_content_prompt({**prompt, "prompt_text": old_text}, text)
             from bot import trend_catalog_audit as audit
 
+            model = body.get("model", prompt.get("model"))
+            if "model" in body and not isinstance(model, str):
+                raise ValueError("Некорректная модель")
+            changing_model = model != prompt.get("model")
             updated_recipe = recipe
             updated_raw = recipe_raw
             public_text = text if recipe is None else prompt["prompt_text"]
@@ -321,14 +335,35 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                     updated_settings = apply_typed_captions(settings, body["photo_slot_labels"], allow_count_only=settings.get("kind") == "image")
                     if updated_settings != settings:
                         updated_settings_raw = json.dumps(updated_settings, ensure_ascii=False)
-            updated_prompt = {**prompt, "title": title.strip(), "prompt_text": public_text, "generation_settings": updated_settings}
+            if changing_model:
+                from bot.trend_model_edit import (
+                    model_choices,
+                    validate_curated_model_change,
+                )
+
+                _, options = model_choices({**prompt, "generation_settings": updated_settings}, recipe)
+                choice = options.get(model)
+                if choice is None:
+                    raise ValueError("Модель несовместима с рецептом или недоступна. Выберите другую модель.")
+                updated_settings, updated_recipe, _ = choice
+                version = settings.get("model_edit_version", 0)
+                if type(version) is not int or version < 0:
+                    raise ValueError("Повреждена версия модели тренда")
+                updated_settings["model_edit_version"] = version + 1
+                updated_settings_raw = json.dumps(updated_settings, ensure_ascii=False)
+                if recipe is not None and updated_recipe is not None:
+                    await validate_curated_model_change(prompt, recipe, {**updated_recipe, "prompt": text})
+                _validate_content_prompt({**prompt, "model": model, "generation_settings": updated_settings,
+                                          "prompt_text": old_text}, text)
+            updated_prompt = {**prompt, "title": title.strip(), "prompt_text": public_text, "model": model,
+                              "generation_settings": updated_settings}
             async with db_backend.connect() as db:
                 await audit.ensure_schema(db)
                 if recipe is not None:
                     # Lock and compare the recipe before the catalog row; the
                     # existing repeat verifier locks in this order as well.
-                    if text != old_text:
-                        updated_recipe = {**recipe, "prompt": text}
+                    if text != old_text or changing_model:
+                        updated_recipe = {**updated_recipe, "prompt": text}
                         updated_raw = json.dumps(updated_recipe, ensure_ascii=False, sort_keys=True)
                     recipe_update = await db.execute(
                         "UPDATE wan3_prime_trend_recipes SET recipe_json = ?, "
@@ -350,10 +385,10 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                         await db.rollback()
                         return web.json_response(conflict, status=409)
                 cursor = await db.execute(
-                    "UPDATE user_prompts SET title = ?, prompt_text = ?, generation_settings = ?, updated_at = CURRENT_TIMESTAMP "
+                    "UPDATE user_prompts SET title = ?, prompt_text = ?, model = ?, generation_settings = ?, updated_at = CURRENT_TIMESTAMP "
                     "WHERE id = ? AND title = ? AND prompt_text = ? AND COALESCE(model, '') = ? "
                     "AND COALESCE(generation_settings, '') = COALESCE(?, '')",
-                    (title.strip(), public_text, updated_settings_raw, prompt_id, prompt["title"], prompt["prompt_text"], prompt.get("model") or "", settings_raw),
+                    (title.strip(), public_text, model, updated_settings_raw, prompt_id, prompt["title"], prompt["prompt_text"], prompt.get("model") or "", settings_raw),
                 )
                 if cursor.rowcount != 1:
                     await db.rollback()
@@ -362,8 +397,9 @@ async def miniapp_admin_trend_content(request: web.Request) -> web.Response:
                                    before=_audit_content(prompt, recipe_raw, recipe, slots_raw),
                                    after=_audit_content(updated_prompt, updated_raw, updated_recipe, updated_slots_raw))
                 await db.commit()
-            logger.info("Trend content updated: prompt_id=%s admin=%s prompt_changed=%s captions_changed=%s",
-                        prompt_id, telegram_id, text != old_text, slots != updated_slots or settings != updated_settings)
+            logger.info("Trend content updated: prompt_id=%s admin=%s prompt_changed=%s captions_changed=%s model_before=%s model_after=%s",
+                        prompt_id, telegram_id, text != old_text, slots != updated_slots or settings != updated_settings,
+                        prompt.get("model"), model)
             content = _content_payload(updated_prompt, updated_raw, updated_recipe, updated_slots_raw, updated_slots)
         elif operation != "get":
             raise ValueError("Неизвестная операция")

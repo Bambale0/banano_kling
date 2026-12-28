@@ -83,9 +83,10 @@ function trendRunFingerprint(
   trendId: number,
   referenceUrls: string[],
   userValues: Record<string, string>,
+  modelEditVersion?: number,
 ): string {
   return JSON.stringify({
-    trendId,
+    trendId, modelEditVersion,
     referenceUrls,
     userValues: Object.fromEntries(
       Object.entries(userValues).sort(([left], [right]) => left.localeCompare(right)),
@@ -129,6 +130,7 @@ export function TrendRunnerDialog({
   const busy = phase === 'uploading' || phase === 'generating'
   const maxPinterestAngles = pinterestModel === 'seedream_5_pro' ? 3 : MAX_PINTEREST_ANGLES
   const isVideoTrend = trend?.generation_settings?.kind === 'video'
+  const modelEditVersion = trend?.generation_settings?.model_edit_version
   const userFields = useMemo(
     () => (trend?.generation_settings?.user_fields || []).slice(0, 6),
     [trend?.generation_settings?.user_fields],
@@ -164,7 +166,7 @@ export function TrendRunnerDialog({
     (reference): reference is UploadedFile => Boolean(reference),
   )
   const currentTrendQuoteFingerprint = trend
-    ? trendRunFingerprint(trend.id, completedReferences.map((reference) => reference.url), userValues)
+    ? trendRunFingerprint(trend.id, completedReferences.map((reference) => reference.url), userValues, modelEditVersion)
     : ''
   const confirmedTrendQuote = approvedTrendQuote?.fingerprint === currentTrendQuoteFingerprint
     ? approvedTrendQuote.quote
@@ -434,7 +436,7 @@ export function TrendRunnerDialog({
 
     let clientRequestId: string | undefined
     if (!pinterestRepeat) {
-      const fingerprint = trendRunFingerprint(trend.id, referenceUrls, userValues)
+      const fingerprint = trendRunFingerprint(trend.id, referenceUrls, userValues, modelEditVersion)
       if (trendRunRequestRef.current?.fingerprint !== fingerprint) {
         setRetryingTrendFingerprint(null)
         trendRunRequestRef.current = {
@@ -450,14 +452,14 @@ export function TrendRunnerDialog({
       refs: string[],
       values: Record<string, string>,
     ) => typedSlots
-      ? runTrendApi(trendId, refs, values, clientRequestId, referenceInputs, confirmedTrendQuote?.quote_hash)
-      : runTrendApi(trendId, refs, values, clientRequestId, [], confirmedTrendQuote?.quote_hash)
+      ? runTrendApi(trendId, refs, values, clientRequestId, referenceInputs, confirmedTrendQuote?.quote_hash, ...(modelEditVersion === undefined ? [] : [modelEditVersion] as const))
+      : runTrendApi(trendId, refs, values, clientRequestId, [], confirmedTrendQuote?.quote_hash, ...(modelEditVersion === undefined ? [] : [modelEditVersion] as const))
 
     try {
       if (!pinterestRepeat && isVideoTrend && !confirmedTrendQuote) {
-        const quote = await quoteTrendVideo(trend.id, referenceUrls, userValues, referenceInputs)
+        const quote = await quoteTrendVideo(trend.id, referenceUrls, userValues, referenceInputs, ...(modelEditVersion === undefined ? [] : [modelEditVersion] as const))
         setApprovedTrendQuote({
-          fingerprint: trendRunFingerprint(trend.id, referenceUrls, userValues),
+          fingerprint: trendRunFingerprint(trend.id, referenceUrls, userValues, modelEditVersion),
           quote,
         })
         setPhase('idle')

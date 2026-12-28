@@ -43,6 +43,9 @@ def public_trend_settings(prompt: Mapping[str, Any]) -> dict[str, Any]:
         ratio = "16:9" if kind == "video" else "1:1"
 
     public_settings: dict[str, Any] = {"kind": kind, "ratio": ratio}
+    model_version = settings.get("model_edit_version")
+    if type(model_version) is int and model_version > 0:
+        public_settings["model_edit_version"] = model_version
     # Public routing discriminator only: model and executable recipe stay private.
     model = str(prompt.get("model") or "").strip()
     if kind == "video" and model in {"happywan", "happywan_prime"}:
