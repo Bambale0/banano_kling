@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp import web
+from bot.config import config
+from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 from PIL import Image
 
 from bot import database, miniapp, trend_api
-from bot.config import config
 from bot.services import generic_trend_photo_choices as generic
 from bot.services import happywan_repeat_choices as choices
 from bot.services import media_input_utils
-from bot.services.wan3_prime_lifecycle import Wan3PrimeActor
 from bot.trend_visibility import sanitize_prompt_for_public
 
 
@@ -29,7 +29,7 @@ async def setup(monkeypatch, tmp_path, model, kind):
     monkeypatch.setattr(type(config), "static_base_url", property(lambda _: "https://owned.test"))
     monkeypatch.setattr(type(config), "mini_app_url", property(lambda _: "https://owned.test/mini-app/"))
     monkeypatch.setattr(media_input_utils, "_static_upload_hosts", lambda: {"owned.test"})
-    from bot.services import trend_catalog_publish_thumbnail, trend_catalog_live_video
+    from bot.services import trend_catalog_live_video, trend_catalog_publish_thumbnail
     monkeypatch.setattr(trend_catalog_publish_thumbnail, "ensure_published_trend_poster", AsyncMock())
     monkeypatch.setattr(trend_catalog_live_video, "schedule_published_live_preview", Mock())
     owner = await database.get_or_create_user(717171)
@@ -51,8 +51,8 @@ async def setup(monkeypatch, tmp_path, model, kind):
     }
     if kind == "video":
         settings.update(scenario="imgtxt", duration=5)
-    kwargs = dict(model=model, prompt="Keep Image1, use Image2 for clothes", settings=settings,
-                  title="Synthetic ordinary trend", description="", preview_url="https://owned.test/preview.jpg")
+    kwargs = {"model": model, "prompt": "Keep Image1, use Image2 for clothes", "settings": settings,
+                  "title": "Synthetic ordinary trend", "description": "", "preview_url": "https://owned.test/preview.jpg"}
     return actor, viewer, kwargs, draft
 
 

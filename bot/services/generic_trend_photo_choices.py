@@ -122,9 +122,9 @@ async def publish_trend(actor, *, model: str, prompt: str, settings: dict,
         sort_keys=True, ensure_ascii=False, separators=(",", ":"),
     ).encode()).hexdigest()
     first_asset = choice_identity(fields[0]["image_choices"][0]["image_url"])[1]
-    from bot.services.wan3_prime_trends import init_trend_schema
-    from bot.services.wan3_prime_storage_policy import lock_storage
     from bot.services.wan3_prime_storage import wan3_prime_storage
+    from bot.services.wan3_prime_storage_policy import lock_storage
+    from bot.services.wan3_prime_trends import init_trend_schema
 
     await wan3_prime_storage.init_schema()
     await init_trend_schema()
@@ -163,8 +163,12 @@ async def publish_trend(actor, *, model: str, prompt: str, settings: dict,
         await db.commit()
     published = await database.get_prompt_by_id(trend_id)
     if published:
-        from bot.services.trend_catalog_publish_thumbnail import ensure_published_trend_poster
-        from bot.services.trend_catalog_live_video import schedule_published_live_preview
+        from bot.services.trend_catalog_live_video import (
+            schedule_published_live_preview,
+        )
+        from bot.services.trend_catalog_publish_thumbnail import (
+            ensure_published_trend_poster,
+        )
 
         await ensure_published_trend_poster(published)
         schedule_published_live_preview(published)
