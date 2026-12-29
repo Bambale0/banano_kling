@@ -384,12 +384,12 @@ async def analyze_text_prompt_v2(message: Message, state: FSMContext) -> None:
         )
         await state.clear()
     except Exception as exc:
-        logger.exception("Unified text prompt analysis failed")
+        logger.exception("Unified text prompt analysis failed: %s", type(exc).__name__)
         await refund_photo_prompt_charge(charge)
         await _safe_edit_or_answer(
             processing,
             message,
-            _clip_text(f"❌ Не удалось составить промпт: {exc}", 700),
+            "❌ Не удалось составить промпт. Попробуйте позже.",
             reply_markup=get_main_menu_button_keyboard(),
         )
         await state.clear()

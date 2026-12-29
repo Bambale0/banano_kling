@@ -144,7 +144,7 @@ class AIAssistantService:
                 json_response=False,
             )
             logger.info(
-                "AI Assistant text response received via %s",
+                "AI Assistant text response received (configured primary=%s)",
                 neironych_text.model,
             )
             return str(response_text or "").strip() or None
