@@ -517,3 +517,110 @@ async def test_postgres_schema_missing_column_still_migrates(monkeypatch):
     assert "ADD COLUMN feed_repeat_reference_selection" in ddl[0]
     assert any("UPDATE generation_tasks" in query for query in queries)
     assert committed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["private", "profile", "feed"])
+async def test_publication_scope_recovers_inaccessible_owner_message(monkeypatch, scope):
+    from aiogram.types import Chat, InaccessibleMessage
+
+    publication = _load_publication_scope_module()
+    message = InaccessibleMessage(chat=Chat(id=123, type="private"), message_id=77, date=0)
+    send = AsyncMock()
+    callback = SimpleNamespace(
+        data="pubscope_task-1", from_user=SimpleNamespace(id=123),
+        message=message, bot=SimpleNamespace(send_message=send), answer=AsyncMock(),
+    )
+    lookup = AsyncMock(return_value=(SimpleNamespace(id=7), {"task_id": "task-1"}))
+    monkeypatch.setattr(publication, "_task_and_user", lookup)
+    monkeypatch.setattr(publication, "get_publication_scope", AsyncMock(return_value=scope))
+
+    await publication.choose_publication_scope(callback)
+
+    lookup.assert_awaited_once_with(callback, "task-1")
+    send.assert_awaited_once()
+    assert send.call_args.kwargs["chat_id"] == 123
+    buttons = [button.callback_data for row in send.call_args.kwargs["reply_markup"].inline_keyboard for button in row]
+    expected = (["feedpub_task-1"] if scope != "feed" else []) + ["profilepub_task-1"]
+    if scope != "private":
+        expected.append("profilehide_task-1")
+    expected.append("pubcancel_task-1")
+    assert buttons == expected
+    callback.answer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id,chat_type", [(456, "private"), (-100123, "supergroup")])
+async def test_publication_scope_inaccessible_other_chat_does_not_send(monkeypatch, chat_id, chat_type):
+    from aiogram.types import Chat, InaccessibleMessage
+
+    publication = _load_publication_scope_module()
+    callback = SimpleNamespace(
+        data="pubscope_task-1", from_user=SimpleNamespace(id=123),
+        message=InaccessibleMessage(chat=Chat(id=chat_id, type=chat_type), message_id=77, date=0),
+        bot=SimpleNamespace(send_message=AsyncMock()), answer=AsyncMock(),
+    )
+    monkeypatch.setattr(publication, "_task_and_user", AsyncMock(return_value=(SimpleNamespace(id=7), {"task_id": "task-1"})))
+    monkeypatch.setattr(publication, "get_publication_scope", AsyncMock(return_value="private"))
+
+    await publication.choose_publication_scope(callback)
+
+    callback.bot.send_message.assert_not_awaited()
+    callback.answer.assert_awaited_once()
+    assert callback.answer.call_args.kwargs["show_alert"] is True
+
+
+@pytest.mark.asyncio
+async def test_publication_scope_accessible_message_keeps_existing_menu(monkeypatch):
+    publication = _load_publication_scope_module()
+    callback = SimpleNamespace(
+        data="pubscope_task-1", from_user=SimpleNamespace(id=123),
+        message=SimpleNamespace(edit_reply_markup=AsyncMock()),
+        bot=SimpleNamespace(send_message=AsyncMock()), answer=AsyncMock(),
+    )
+    monkeypatch.setattr(publication, "_task_and_user", AsyncMock(return_value=(SimpleNamespace(id=7), {"task_id": "task-1"})))
+    monkeypatch.setattr(publication, "get_publication_scope", AsyncMock(return_value="private"))
+    await publication.choose_publication_scope(callback)
+    callback.message.edit_reply_markup.assert_awaited_once()
+    callback.bot.send_message.assert_not_awaited()
+    callback.answer.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_publication_scope_forbidden_private_delivery_alerts_once(monkeypatch):
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+    from aiogram.types import Chat, InaccessibleMessage
+
+    publication = _load_publication_scope_module()
+    send = AsyncMock(side_effect=TelegramForbiddenError(method=SendMessage(chat_id=123, text="test"), message="Forbidden"))
+    callback = SimpleNamespace(
+        data="pubscope_task-1", from_user=SimpleNamespace(id=123),
+        message=InaccessibleMessage(chat=Chat(id=123, type="private"), message_id=77, date=0),
+        bot=SimpleNamespace(send_message=send), answer=AsyncMock(),
+    )
+    monkeypatch.setattr(publication, "_task_and_user", AsyncMock(return_value=(SimpleNamespace(id=7), {"task_id": "task-1"})))
+    monkeypatch.setattr(publication, "get_publication_scope", AsyncMock(return_value="private"))
+    await publication.choose_publication_scope(callback)
+    send.assert_awaited_once()
+    callback.answer.assert_awaited_once()
+    assert callback.answer.call_args.kwargs["show_alert"] is True
+
+
+@pytest.mark.asyncio
+async def test_publication_scope_missing_owner_task_never_sends(monkeypatch):
+    from aiogram.types import Chat, InaccessibleMessage
+
+    publication = _load_publication_scope_module()
+    callback = SimpleNamespace(
+        data="pubscope_task-1", from_user=SimpleNamespace(id=123),
+        message=InaccessibleMessage(chat=Chat(id=123, type="private"), message_id=77, date=0),
+        bot=SimpleNamespace(send_message=AsyncMock()), answer=AsyncMock(),
+    )
+    monkeypatch.setattr(publication, "_task_and_user", AsyncMock(return_value=(SimpleNamespace(id=7), None)))
+    get_scope = AsyncMock()
+    monkeypatch.setattr(publication, "get_publication_scope", get_scope)
+    await publication.choose_publication_scope(callback)
+    get_scope.assert_not_awaited()
+    callback.bot.send_message.assert_not_awaited()
+    callback.answer.assert_awaited_once_with("Генерация не найдена", show_alert=True)
