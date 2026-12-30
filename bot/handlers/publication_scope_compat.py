@@ -12,7 +12,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from aiogram import F, Router, types
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot import database, keyboards
@@ -779,7 +779,27 @@ async def choose_publication_scope(callback: types.CallbackQuery):
         rows.append([InlineKeyboardButton(text="🗑 Убрать публикацию", callback_data=f"profilehide_{task_id}")])
     rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data=f"pubcancel_{task_id}")])
 
-    await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    message = callback.message
+    if message is None or isinstance(message, types.InaccessibleMessage):
+        # Telegram may deliver a callback for an old result without an editable
+        # Message. Reopen the already-authorized owner's menu only in their DM.
+        chat = getattr(message, "chat", None)
+        actor_id = callback.from_user.id
+        if getattr(chat, "type", None) != "private" or chat.id != actor_id:
+            await callback.answer("Откройте результат в личном чате с ботом.", show_alert=True)
+            return
+        try:
+            await callback.bot.send_message(
+                chat_id=actor_id,
+                text="Выберите, где опубликовать работу:",
+                reply_markup=markup,
+            )
+        except (TelegramBadRequest, TelegramForbiddenError):
+            await callback.answer("Откройте результат в личном чате с ботом.", show_alert=True)
+            return
+    else:
+        await message.edit_reply_markup(reply_markup=markup)
     await callback.answer()
 
 
